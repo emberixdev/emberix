@@ -1,89 +1,114 @@
 # Emberix
 
-A free, open-source, consumer-focused operating system written in C: the reference
-implementation of **FLUX** (Fluid Layered User eXecution). Mascot: **Ember**, an orange tabby.
+An x86-64 operating system kernel written from scratch in C. It has its own boot path (UEFI
+and legacy BIOS), a window manager with an Aero-style glass desktop, a Win32 compatibility
+layer, a software OpenGL, a shell, a scripting language, and a TCP/IP network stack.
 
-> *Water takes the shape of the cup. Route, don't emulate.*
+Mascot: **Ember**, an orange tabby. Design idea: *route, don't emulate*. The kernel has one
+small interface (**Spark**), and each kind of program runs in a **Cup** whose view of the
+system is described by a **Shape**.
 
-Emberix has no native application model. A tiny kernel exposes the **Spark** interface, and
-each kind of app lives in a **Cup** whose view of the system is described by a **Shape** (a Lua
-file compiled to flat route tables: Deny, Route, or Synthesize). An **API map** does the same
-for calls: a foreign `CreateFileW` becomes one Spark call, a stand-in, or a clean refusal.
+## Read this first: it has never been booted
 
-## Status: `0.5.25-m5`
+**Version 0.5.25-m5 is host-tested only. It has never been booted, on real hardware or in an
+emulator.** The build sandbox it was written in has no QEMU. Everything below marked "works"
+means the code builds and its tests pass on a development host, not that you will see it run.
 
-| area | state |
-|------|-------|
-| Milestone 1, boot (UEFI loader, BIOS MBR + stage 2, GDT/IDT, console, ACPI, panic screen) | **booted** on the target machine under QEMU, both firmware paths |
-| Milestone 2, memory (buddy PMM, W^X paging, slab heap) | **booted**; paging on |
-| Ember Time (one exact counter, field view, `docs/TIME.md`) | booted |
-| Route engine + Shape compiler (Deny/Route/Synthesize, `docs/SHAPE.md`) | booted |
-| **Spark** (49 calls, one definition in Lua, generated into the kernel, `docs/SPARK.md`) | table verified at boot; the call path dispatches from ring 3 |
-| **API maps** (`win32`, `posix` -> Spark calls, `docs/API-MAP.md`) | compiled, loaded and resolved at boot; no trap dispatches them yet |
-| **Shared core Lua** (`ember.time`, `ember.unixtime`, `ember.path`, `ember.strict`, `ember.spark`, `ember.apimap`) | tested on a real Lua 5.4 |
-| **Cinder**, the scripting language (`docs/LANGUAGE.md`) | compiler + two system scripts + rule tests |
-| Milestone 3, timer + scheduler (LAPIC timer, per-CPU run queues, preemption, `docs/SCHED.md`) | the tick is **booted**: 100 Hz, preemption on, 144 real switches in `0.4.0-m4`. The switch itself is fixed in `0.4.2-m4` (interrupts masked across it) and has not been booted yet |
-| Milestone 4, first program in a Cup (`SYSCALL`/`SYSRET`, ELF loader, ring 3, capability checks, `docs/USERSPACE.md`) | **booted** in `0.4.5-m4`: the demo ran in ring 3, made 41 Spark calls through `syscall`/`sysret`, exited with code 0, and the kernel carried on to the benchmarks |
-| Host tests | 20 C suites under ASan/UBSan, plus the program checks and the Lua suite (550+ checks) |
-| SMP, filesystem, embedded Lua Shape Manager, drivers, desktop | not started (Milestones 5-11) |
+- The tests are real: `make test` runs 62 suites and about 3.9 million checks, all passing.
+- The screenshots below are rendered by the host test code, not captured from a running machine.
+- The last builds recorded as booted (under QEMU) are the 0.4.x-m4 line, up to 0.4.5-m4, which
+  predates the desktop, the Win32 layer and the network stack.
+- If you boot it and it fails, that is expected news, not a surprise. Please open an issue with
+  the serial output.
 
-This build was assembled in an environment with **no QEMU**, so `0.4.3-m4` is host-tested
-only: `make test` passes and the images build. What has booted on the target machine is
-`0.3.0-m3` (all of milestones 1 and 2), `0.4.0-m4` up to the scheduler self-test (a real
-100 Hz tick, real preemption, 144 real context switches), and `0.4.1-m4`'s fallback image
-(a clean boot to `EMBERIX BOOT OK`). The main and `noring3` images of `0.4.1-m4` panicked in
-the switch itself, which `0.4.2-m4` fixes: interrupts are now masked across the whole schedule
-critical section, so a tick can no longer land between `c->current = next` and the stack
-switch, and it does: the user booted `0.4.2-m4` and the self-test passed with 4000 switches in
-133-153 ms. That build then stopped at the ring 3 `iretq` with #GP(0x28), because the frame
-carried selector `0x28` (RPL 0) instead of `0x2B`; `0.4.3-m4` fixes that. Boot with
-`make run-bios` and read the log; every check prints its own line. `make noring3` leaves
-out the ring 3 entry and `make fallback` leaves out both the ring 3 entry and the scheduler
-self-test, so a failure can be bisected.
+## What works today (host-tested)
+
+- **Aero desktop and window manager.** Glass window frames over a live blurred backdrop, a
+  taskbar and side panel on the same blur, a start menu, five themes (Luna, Ember, Graphite,
+  Slate, Paper), a settings window, and Windows-style controls.
+- **Win32 programs.** A PE loader runs small Windows programs. They can run in ring 3 inside
+  their own Cup with fault containment (a bad write is meant to kill the Cup, not the kernel).
+  The ring 3 path is proven on the host as policy only, since it has never executed on a CPU.
+- **opengl32.dll as a native library.** 34 OpenGL 1.1 entry points over a software rasteriser,
+  with textures (nearest filtering), lighting and blending.
+- **A Vulkan shape.** Pipelines, a descriptor set, a command buffer, a fence and a swapchain
+  over the same rasteriser.
+- **The shell (Hearth).** Pipes, redirection (`>`, `>>`), variables, aliases, scripts, history
+  and tab completion. See `docs/SHELL.md`.
+- **Cinder**, a small scripting language with a compiler and VM. See `docs/LANGUAGE.md`.
+- **Network stack.** ARP, IPv4, UDP, DHCP, DNS, TCP and HTTP/1.0, with an e1000 driver, and
+  `wget` that writes the download to disk and prints the md5 of the file that landed. The
+  stack is proven against a scripted server on a simulated link (`tests/test_netstack.c`).
+  On the host build `wget` reports that there is no card, as the screenshot shows.
+
+## What is not done
+
+- **Win32 coverage is tiny.** 19 of the 520 functions that Firefox 2.0.0.20 imports exist
+  (`docs/FIREFOX-GAP.md`). Programs are notepad-class: no relocations, no TLS directory, and a
+  128 KiB size limit.
+- **No TLS**, so `https` is refused by name. No IPv6.
+- **Files are small and live in memory.** The filesystem is a RAM tree of 96 nodes, 20 of them
+  user-written files of up to 10 KiB each, and nothing survives a reboot.
+- The 1 MiB `wget` acceptance download has not been run, and no transfer long enough to move
+  the TCP window has been tested (the host test body is 200 bytes).
+- No SMP, no real disk driver, no audio playback, no GL mipmaps or linear filtering.
+- Details and the full running record are in `docs/STATUS.md`.
+
+## Screenshots
+
+All four are host renders of the 0.5.25-m5 tree.
+
+![Aero desktop](docs/screenshots/aero.png)
+
+The Aero desktop with a shell, a text editor and the Appearance control panel open.
+
+![Start menu](docs/screenshots/start-menu.png)
+
+The start menu over the shell, a file browser of system libraries and an image viewer.
+
+![wget in the shell](docs/screenshots/wget.png)
+
+`wget` in the Hearth shell, saying that a host build has no network card to download through.
+
+![Boot self-test](docs/screenshots/self-test.png)
+
+The boot self-test: 8 pass, 0 fail, 4 unsupported on the host (no network card, audio, ring 3 or fault test).
 
 ## Build and run
 
+Needs gcc, binutils, GNU make and Python 3. Running needs `qemu-system-x86_64`.
+
 ```sh
-make            # kernel, UEFI loader, BIOS disk image   (needs gcc, binutils, python3)
-make test       # C host tests under ASan/UBSan, the Lua suite, and determinism checks
-make lua-test   # just the Lua suite (needs lua5.4, or `pip install lupa`)
-make run        # UEFI under QEMU  (needs qemu-system-x86_64 and OVMF; or OVMF=/path/OVMF.fd)
-make run-bios   # legacy BIOS under QEMU
-make test-qemu  # boots both paths headless, checks serial output for "EMBERIX BOOT OK"
-make run PANIC_TEST=1   # see Ember's panic screen (kernel runs ud2 on purpose)
+make            # kernel, UEFI loader and BIOS disk image
+make test       # C host tests under ASan/UBSan, the Lua suite, determinism checks
+make run-bios   # boot the BIOS image under QEMU
+make run        # boot the UEFI path (needs OVMF; or OVMF=/path/OVMF.fd)
 ```
 
-Everything prints to the serial port (QEMU `-serial stdio`) and to the framebuffer.
-On a non-x86 host use a cross compiler: `make CC=x86_64-elf-gcc LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy`.
+`make run-bios` runs this, which is the command to use with the release image too:
+
+```sh
+qemu-system-x86_64 -drive format=raw,file=emberix-0.5.25-m5.img -m 256M -serial stdio -no-reboot -display gtk
+```
+
+The image is a raw 1 MiB disk image. Everything also prints to the serial port.
+On a non-x86 host, pass a cross compiler: `make CC=x86_64-elf-gcc LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy`.
 
 ## Layout
 
 ```
-include/emberix/   boot protocol, layout, types, spark.h (generated ids live in build/gen)
-boot/uefi/         UEFI loader (C)       boot/bios/   MBR + stage 2 (assembly)
-kernel/            arch/x86_64, console, core, lib, mm, time, route (route + apimap)
-core/lua/          the shared core Lua: ember/*.lua, maps/*.lua, scripts/*.cinder
-tools/             shapec.py, sparkgen.py, apimapc.py, cinderc.py, luatest.py, loaders
-tests/             host C tests (tests/*.c) and the Lua suite (tests/lua/*.lua)
-user/              the first program that runs in a Cup (static ELF, no libc)
-docs/              BOOT, MEMORY, TIME, SHAPE, SPARK, API-MAP, LANGUAGE, SCHED, USERSPACE, THIRD_PARTY
+boot/uefi/         UEFI loader (C)         boot/bios/   MBR and stage 2 (assembly)
+include/emberix/   boot protocol, types, generated Spark ids
+kernel/            arch/x86_64, core, mm, time, route, fs, gui, gpu, drivers, cinder
+core/lua/          shared core Lua: shapes, API maps, system scripts
+tools/             build-time generators and compilers (Python)
+tests/             host C tests and the Lua suite
+user/              the first program that runs in a Cup
+media/             wallpapers
+docs/              design and status notes (start with STATUS.md and BOOT.md)
+docs/screenshots/  the images above
 ```
-
-## Design decisions worth knowing
-
-- **Frame pointers stay on** (`-fno-omit-frame-pointer`): a few percent of speed traded for
-  usable panic backtraces this early. Revisit at the Milestone 11 tuning pass, with numbers.
-- **Kernel uses `-mgeneral-regs-only`**: no SSE/FPU state to save in the kernel, cheaper interrupts.
-- **Stack protector with a global canary**, seeded from RDRAND/TSC before `kmain`.
-- **One list per fact.** Spark is defined in `core/lua/ember/spark.lua` and generated into the
-  kernel, so the two cannot drift. Shapes and API maps are data, loaded in a locked Lua
-  environment, compiled to flat tables the kernel verifies field by field.
-- **Policy: all firmware data is untrusted.** ACPI tables, UEFI/E820 maps and ELF headers are
-  bounds-checked and checksummed; failures stop boot with a specific, human-readable reason.
-- **Numbers are measured, not guessed.** The benchmark harness prints cycles and nanoseconds
-  per operation. Under QEMU (TCG) those numbers are emulator cost, not hardware speed, and
-  the log says so.
 
 ## License
 
-Apache 2.0 (see `LICENSE`); SPDX header on every file. Third-party notes: `docs/THIRD_PARTY.md`.
+Apache 2.0, see `LICENSE`. Third-party notes: `docs/THIRD_PARTY.md`.
