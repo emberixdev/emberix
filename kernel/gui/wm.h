@@ -51,6 +51,10 @@ struct wm_window {
 	/* A menu: no frame, no title bar and no caption buttons. Just a rounded pane of glass with
 	 * a shadow and a footer strip, which is what a start menu is. */
 	bool chromeless;
+	/* A menu owned by the shell: not a window the user opened, so no taskbar button, no entry
+	 * in the window list, no frame, never takes the keyboard focus, and drawn after every
+	 * other window so nothing can be drawn on top of it. */
+	bool overlay;
 	bool no_buttons;            /* a dialog that draws its own rows instead of an OK button */
 	uint32_t client_bg;         /* the colour behind the content, or 0 for the theme's window_bg */
 	char line[WM_MAX_LINES][WM_MAX_COLS + 1];
@@ -173,6 +177,14 @@ bool wm_task_button_rect(unsigned i, int *x, int *w);
 void wm_set_no_buttons(struct wm_window *w, bool on);
 /* A menu's chrome: a rounded pane of glass, no title bar and no caption buttons. */
 void wm_set_chromeless(struct wm_window *w, bool on);
+void wm_set_overlay(struct wm_window *w, bool on);
+/* True while an overlay is open: the shell uses it to close the menu on a click outside it. */
+bool wm_overlay_open(void);
+/* The dismiss hook the shell sets: called when a click lands outside the open overlay. */
+void wm_set_overlay_dismiss(void (*fn)(void));
+/* Point the keyboard at a window without changing the z-order: what a menu does when it opens
+ * so the window the user was typing in keeps the keys. */
+void wm_focus_window(int id);
 /* The desktop's hook for a click on a window's close box, so the app behind it is forgotten. */
 void wm_set_close_hook(void (*fn)(int win));
 /* The desktop's hook for a right click, with where it happened. */

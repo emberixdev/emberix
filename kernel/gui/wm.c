@@ -2,6 +2,9 @@
 #include <kernel.h>
 #include "wm.h"
 #include "theme.h"
+#include "mark.h"
+
+#include <emberix/version.h>
 
 #include "text.h"
 
@@ -22,6 +25,7 @@ static unsigned count;
 static int next_id = 1;
 static int screen_w, screen_h;
 static int focus = -1;                             /* index into windows */
+static void (*overlay_dismiss)(void);               /* the shell's menu-dismiss hook */
 static char status_text[80];
 static char banner[80];
 static char key_debug[24];
@@ -1671,6 +1675,11 @@ static void draw_sidebar(struct surface *s, const struct gui_theme *t)
 		surf_clip_push_intersect(s, px, cy, pw, syh);
 		int ty = cy + 5;
 		fnt_draw(s, &font_ui, px + 6, ty, "System", 6, 0xDCE7F2u);
+		/* the system's own mark and name, on the dark card: the bright cloth colourway */
+		mark_draw(s, px + pw - 26, cy + 4, 18, &mark_ink_bright);
+		/* the name beside the heading, not over the line under it */
+		mark_word(s, px + 6 + 6 * 8 + 10, cy + 5, 1, pw - (6 + 6 * 8 + 10) - 30, 0xFFFFFFu,
+			  0x101820u);
 		ty += font_ui.line_height + 2;
 		int maxl = (cy + syh - 3 - ty) / font_ui.line_height;
 		if (maxl < 1)
@@ -1717,7 +1726,10 @@ static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
 	int tray_w = clock_text[0]
 			     ? fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) + 3 * WM_PAD
 			     : 0;
+	unsigned slot = 0;
 	for (unsigned k = 0; k < count; k++) {
+		if (windows[k].overlay)
+			continue;              /* a menu owned by the bar is not a button */
 		int n = text_len(windows[k].title);
 		bool has_icon = windows[k].icon || title_icon;
 		int w = 2 * WM_PAD + (has_icon ? WM_ICON + 6 : 0) +
@@ -1726,16 +1738,23 @@ static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
 			w = 190;
 		if (x + w > bar_w - WM_PAD - tray_w - WM_PAD)
 			return false;
-		if (k == i) {
+		if (slot == i) {
 			*bx = x;
 			*bw = w;
 			return true;
 		}
 		x += w + 2;
+		slot++;
 	}
 	return false;
 }
 
+/* The Emberix mark: a checkered flag. It is drawn from the size it is given rather than from a
+ * picture, so the same code serves the start orb at 14 px and anything larger, and there is no
+ * image to keep in step. The proportions are chosen for the small sizes: a bold pole, two rows of
+ * three squares and nothing thinner than two pixels, so it still reads as a flag in a 24 px orb
+ * instead of turning to grey mush. The squares alternate white and a deep navy, and the dark ones
+ * sit straight on the orb's blue, so there is no plate behind the mark. */
 /* The taskbar: a glass bar along the bottom of the screen, the start orb at the left, one button
  * per window and the clock in its tray at the right. The bar samples the same blurred wallpaper
  * the window frames use, so it is part of the same glass, and it is dark enough that the white
@@ -1774,16 +1793,12 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		gui_round_rect(s, ox + 3, oy + 2, d - 6, d / 2 - 1, (d / 2) / 2, 0xFFFFFFu, 0xFFFFFFu,
 			       96, GUI_CORNER_ALL);
 		gui_blend_rect(s, ox + 3, oy + 1, d - 6, 1, 0xFFFFFFu, 190);
-		/* the mark: a four-pane window in white, so the orb reads Aero blue whatever the
-		 * theme's accent is */
+		/* the mark: the checkered flag with the ember on it, straight on the orb's blue */
 		{
-			int m = WM_ICON - 2;
-			int mx = ox + (d - m) / 2, my = oy + (d - m) / 2;
-			int gap = 1, pane = (m - gap) / 2, rest = m - pane - gap;
-			gui_fill_rect(s, mx, my, pane, pane, 0xFFFFFFu);
-			gui_fill_rect(s, mx + pane + gap, my, rest, pane, 0xFFFFFFu);
-			gui_fill_rect(s, mx, my + pane + gap, pane, rest, 0xFFFFFFu);
-			gui_fill_rect(s, mx + pane + gap, my + pane + gap, rest, rest, 0xFFFFFFu);
+			int m = d - 6;
+			if (m > 18)
+				m = 18;
+			mark_draw_wave(s, ox + (d - m) / 2, oy + (d - m) / 2, m, &mark_ink_dark);
 		}
 		int n = text_len(start_label);
 		int tw = fnt_width(&font_bold, start_label, (size_t)n);
@@ -1802,10 +1817,14 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		tray_w = fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) + 3 * WM_PAD;
 
 	/* one button per window: the icon, then the title, lit when the window has the keyboard */
+	unsigned slot = 0;
 	for (unsigned i = 0; i < count; i++) {
+		if (windows[i].overlay)
+			continue;
 		int bx = 0, bw = 0;
-		if (!task_button_rect(s->w, i, &bx, &bw))
+		if (!task_button_rect(s->w, slot, &bx, &bw))
 			break;
+		slot++;
 		bool lit = (int)i == focus;
 		bool hov = cur_on && cur_x >= bx && cur_x < bx + bw && cur_y >= ty &&
 			   cur_y < ty + th;
@@ -1900,6 +1919,37 @@ void wm_set_no_buttons(struct wm_window *w, bool on)
 {
 	if (w)
 		w->no_buttons = on;
+}
+
+void wm_set_overlay(struct wm_window *w, bool on)
+{
+	if (!w)
+		return;
+	w->overlay = on;
+	if (on)
+		wm_raise(w->id);
+}
+
+bool wm_overlay_open(void)
+{
+	for (unsigned i = 0; i < count; i++)
+		if (windows[i].overlay)
+			return true;
+	return false;
+}
+
+void wm_set_overlay_dismiss(void (*fn)(void))
+{
+	overlay_dismiss = fn;
+}
+
+void wm_focus_window(int id)
+{
+	for (unsigned i = 0; i < count; i++)
+		if (windows[i].id == id) {
+			focus = (int)i;
+			return;
+		}
 }
 
 void wm_set_chromeless(struct wm_window *w, bool on)
@@ -2026,6 +2076,16 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 	if (!pressed)
 		return;
 
+	/* A menu the shell owns closes on a click anywhere outside it, and that click is spent on
+	 * closing it: Windows does the same, so a stray click cannot also press what is underneath. */
+	if (overlay_dismiss && wm_overlay_open()) {
+		struct wm_window *under = wm_hit(x, y);
+		if (!under || !under->overlay) {
+			overlay_dismiss();
+			return;
+		}
+	}
+
 	int bar_y = screen_h - WM_TASKBAR_H;
 	if (y >= bar_y) {
 		int sw = start_button_width();
@@ -2034,10 +2094,14 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 				start_hook();
 			return;
 		}
+		unsigned slot = 0;
 		for (unsigned i = 0; i < count; i++) {
+			if (windows[i].overlay)
+				continue;
 			int bx = 0, bw = 0;
-			if (!task_button_rect(screen_w, i, &bx, &bw))
+			if (!task_button_rect(screen_w, slot, &bx, &bw))
 				break;
+			slot++;
 			if (inside(x, y, bx, bar_y + 3, bw, WM_TASKBAR_H - 6)) {
 				wm_raise(windows[i].id);
 				return;
@@ -2164,17 +2228,31 @@ void wm_render(struct surface *screen)
 		gui_blit_image(screen, desktop_logo, screen->w - lw - 8,
 			       screen->h - WM_TASKBAR_H - lh - 8, lw, lh);
 	}
-	/* the version banner, a watermark over the desktop's bottom right corner */
-	if (banner[0]) {
-		int n = text_len(banner);
-		int bw = fnt_width(&font_ui, banner, (size_t)n);
-		fnt_draw(screen, &font_ui, screen->w - bw - 10,
-			 screen->h - WM_TASKBAR_H - font_ui.line_height - 8, banner, (size_t)n,
-			 gui_mix(t->desktop, t->deck_text, 2, 5));
+	/* The version label over the desktop's bottom right corner, the way an old game's frame
+	 * counter sat there: the mark, then the public version in the bitmap face, all caps, with a
+	 * hard shadow so it reads over any wallpaper. */
+	{
+		const char *label = emberix_version_label();
+		int scale = 2;
+		int lw = mark_label_width(scale, label);
+		int lh = 16 * scale;
+		/* it sits in the free desktop, not under the sidebar when there is one */
+		int right = screen->w - 14;
+		if (wm_sidebar_width() > 0)
+			right -= wm_sidebar_width() + 8;
+		int lx = right - lw;
+		int ly = screen->h - WM_TASKBAR_H - lh - 12;
+		mark_draw(screen, lx - 22, ly + (lh - 16) / 2, 16, &mark_ink_dark);
+		mark_label(screen, lx, ly, scale, label, 0xFFFFFFu, 0x101820u);
 	}
 	for (unsigned i = 0; i < count; i++)
-		draw_window(screen, &windows[i], (int)i == focus, t);
+		if (!windows[i].overlay)
+			draw_window(screen, &windows[i], (int)i == focus, t);
 	draw_sidebar(screen, t);
 	draw_taskbar(screen, t);
+	/* a menu the shell owns is drawn last, above the bar it belongs to */
+	for (unsigned i = 0; i < count; i++)
+		if (windows[i].overlay)
+			draw_window(screen, &windows[i], 0, t);
 	draw_cursor(screen);
 }

@@ -9,6 +9,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../kernel/gui/surface.h"
+#include "../kernel/gui/mark.h"
+
+#include <emberix/version.h>
 #include "../kernel/gui/wm.h"
 #include "../kernel/gui/theme.h"
 #include "../kernel/gui/text.h"
@@ -271,12 +274,25 @@ int main(void)
 	int od = WM_TASKBAR_H - 6;
 	int ox = WM_PAD, oy = H - WM_TASKBAR_H + 3;
 	uint32_t orb_corner = at(ox, oy);
-	/* the middle of the orb now carries the white start mark, so the blue field is sampled just
-	 * inside its left edge */
-	uint32_t orb_mid = at(ox + 3, oy + od / 2);
+	/* the middle of the orb carries the flag mark, so the blue field is sampled at the top of the
+	 * ball, above it */
+	uint32_t orb_mid = at(ox + od / 2, oy + 2);
 	CHECK(orb_corner != orb_mid);
 	CHECK(blue_of(orb_mid) > red_of(orb_mid) + 30);
 	CHECK(blue_of(orb_mid) > blue_of(orb_corner));
+	/* and the mark itself is on the orb: white squares and near-black ones, both with real area,
+	 * so the flag is actually drawn and not just a blue ball */
+	int flag_light = 0, flag_dark = 0;
+	for (int py = oy; py < oy + od; py++)
+		for (int px = ox; px < ox + od; px++) {
+			uint32_t c = at(px, py);
+			if (c == 0xFFFFFFu)
+				flag_light++;
+			if (c == 0x0B1B2Bu)
+				flag_dark++;
+		}
+	CHECK(flag_light > 20);
+	CHECK(flag_dark > 20);
 	/* the clock is drawn at the right end, in white over the bar */
 	int clock_ink = 0;
 	for (int px = W - 70; px < W - 2; px++)
@@ -284,12 +300,21 @@ int main(void)
 			if (luma(at(px, py)) > luma(bar_mid) + 60)
 				clock_ink++;
 	CHECK(clock_ink > 10);
-	/* the version banner is a watermark on the desktop, above the taskbar */
-	int banner_ink = 0;
-	for (int px = W - 120; px < W - 8; px++)
-		if (at(px, H - WM_TASKBAR_H - 16) != th->desktop)
-			banner_ink++;
-	CHECK(banner_ink > 0);
+	/* The version label sits over the desktop's bottom right corner: the mark and the public
+	 * version in the bitmap face, both hard pixels. Counted over the band rather than one row,
+	 * because a bitmap glyph has blank rows inside its own box. */
+	int label_ink = 0, label_dark = 0;
+	for (int py = H - WM_TASKBAR_H - 50; py < H - WM_TASKBAR_H - 2; py++)
+		for (int px = 0; px < W - 2; px++) {
+			uint32_t c = at(px, py);
+			if (c == 0xFFFFFFu)
+				label_ink++;
+			if (c == 0x0B1B2Bu)
+				label_dark++;
+		}
+	CHECK(label_ink > 50);       /* the letters are there */
+	CHECK(label_dark > 20);      /* and the mark beside them: a dark cloth with the word
+				      * knocked out of its light band */
 
 	/* ---------- rendering: a window ---------- */
 	struct wm_window *w = wm_open("Window", 30, 40, 120, 90, 0, false);
@@ -736,9 +761,11 @@ int main(void)
 			int sw = wm_sidebar_width();
 			CHECK(sw > 0);
 			int px0 = BW - sw - 8;
-			/* none of the panel's own white text is drawn left of the panel */
+			/* none of the panel's own white text is drawn left of the panel. The band at the
+			 * bottom of the desktop is left out: that is the version label, which is drawn in
+			 * the desktop's own corner and is not panel text. */
 			int outside = 0;
-			for (int py = 0; py < BH - WM_TASKBAR_H; py++)
+			for (int py = 0; py < BH - WM_TASKBAR_H - 60; py++)
 				for (int px = 0; px < px0 - 1; px++)
 					if (bs.px[(size_t)py * BW + px] == 0xFFFFFFu)
 						outside++;
@@ -759,6 +786,117 @@ int main(void)
 			CHECK(inside > 20);
 			free(big);
 		}
+	}
+
+	/* The Emberix mark: a checkered flag with an ember on it, drawn from the size it is given.
+	 * The geometry is pinned here, not just "something was drawn", because the whole point of the
+	 * mark is that it stays legible small and never spills outside the box it was handed. */
+	{
+		enum { MW = 48, MH = 48 };
+		uint32_t *mb = malloc(sizeof(uint32_t) * MW * MH);
+		struct surface ms;
+		for (int i = 0; i < MW * MH; i++)
+			mb[i] = 0x123456u;
+		surf_init(&ms, mb, MW, MH, MW);
+		mark_draw(&ms, 10, 10, 18, &mark_ink_dark);
+		int spill = 0;
+		for (int y = 0; y < MH; y++)
+			for (int x = 0; x < MW; x++)
+				if ((x < 10 || x >= 28 || y < 10 || y >= 28) && mb[y * MW + x] != 0x123456u)
+					spill++;
+		CHECK(spill == 0);
+		/* 18 px: a 2 px pole, then three 5 px columns of two rows, so the cloth starts dark at
+		 * the top left and alternates, and the ember sits over the middle of the cloth */
+		CHECK(mb[11 * MW + 11] == 0xFFFFFFu);   /* the pole */
+		CHECK(mb[15 * MW + 14] == 0x0B1B2Bu);   /* cloth, top left */
+		CHECK(mb[20 * MW + 24] == 0xDCE6F1u);   /* the band, below the word */
+		CHECK(mb[24 * MW + 26] == 0x0B1B2Bu);   /* a checker row still shows below the band */
+		int white = 0, black = 0, band = 0, letter = 0;
+		for (int y = 10; y < 28; y++)
+			for (int x = 10; x < 28; x++) {
+				uint32_t c = mb[y * MW + x];
+				if (c == 0xFFFFFFu)
+					white++;
+				if (c == 0x0B1B2Bu)
+					black++;
+				if (c == 0xDCE6F1u)
+					band++;
+			}
+		/* letter ink is the dark ink inside the band, so the checker cannot inflate it */
+		for (int y = 15; y < 22; y++)
+			for (int x = 12; x < 28; x++)
+				if (mb[y * MW + x] == 0x0B1B2Bu)
+					letter++;
+		/* the band runs the cloth's full width, and the word is knocked out of it */
+		CHECK(white >= 20);
+		CHECK(black >= 20);
+		CHECK(band >= 20);
+		CHECK(letter >= 6);
+		CHECK(mb[16 * MW + 11] == 0xFFFFFFu);   /* the pole is still the pole */
+		/* the second colourway flips: the same geometry, the inks swapped */
+		for (int i = 0; i < MW * MH; i++)
+			mb[i] = 0x123456u;
+		mark_draw(&ms, 10, 10, 18, &mark_ink_bright);
+		CHECK(mb[13 * MW + 14] == 0x2E5C8Au);   /* the checker strip above the band */
+		int dark_ember = 0, bright_core = 0;
+		for (int y = 10; y < 28; y++)
+			for (int x = 10; x < 28; x++) {
+				if (mb[y * MW + x] == 0x2E5C8Au)
+					dark_ember++;
+				if (mb[y * MW + x] == 0x14202Eu)
+					bright_core++;
+			}
+		CHECK(dark_ember >= 10);
+		CHECK(bright_core >= 6);   /* and the other colourway's word is its darker one */
+
+		/* the version label: the bitmap face, so the width is exact and every edge is a block */
+		for (int i = 0; i < MW * MH; i++)
+			mb[i] = 0x123456u;
+		int lw = mark_label(&ms, 2, 2, 2, "0.5.26 ALPHA", 0xFFFFFFu, 0x101820u);
+		CHECK(lw == 12 * 8 * 2);
+		CHECK(mark_label_width(2, "0.5.26 ALPHA") == lw);
+		int ink = 0, shade = 0;
+		for (int y = 2; y < 2 + 32; y++)
+			for (int x = 2; x < 2 + lw; x++) {
+				if (mb[y * MW + x] == 0xFFFFFFu)
+					ink++;
+				if (mb[y * MW + x] == 0x101820u)
+					shade++;
+			}
+		CHECK(ink > 200);                       /* the glyphs are there */
+		CHECK(shade > 100);                     /* and the shadow behind them */
+		/* nothing drawn below the label's own box */
+		spill = 0;
+		for (int y = 2 + 38; y < MH; y++)
+			for (int x = 0; x < MW; x++)
+				if (mb[y * MW + x] != 0x123456u)
+					spill++;
+		CHECK(spill == 0);
+
+		/* The wordmark: the longest form that fits, in the fixed order EMBER, EMBR, EMR, and
+		 * never a smaller scale to squeeze a longer word in. */
+		CHECK(strcmp(mark_word_pick(2, 200), "EMBER") == 0);
+		CHECK(strcmp(mark_word_pick(2, 80), "EMBER") == 0);   /* exactly five letters wide */
+		CHECK(strcmp(mark_word_pick(2, 79), "EMBR") == 0);
+		CHECK(strcmp(mark_word_pick(2, 64), "EMBR") == 0);
+		CHECK(strcmp(mark_word_pick(2, 63), "EMR") == 0);
+		CHECK(strcmp(mark_word_pick(2, 8), "EMR") == 0);      /* no smaller scale, ever */
+		CHECK(strcmp(mark_word_pick(1, 40), "EMBER") == 0);
+		for (int i = 0; i < MW * MH; i++)
+			mb[i] = 0x123456u;
+		CHECK(strcmp(mark_word(&ms, 2, 2, 2, 200, 0xFFFFFFu, 0), "EMBER") == 0);
+		int word_ink = 0;
+		for (int y = 2; y < 2 + 32; y++)
+			for (int x = 2; x < 2 + 5 * 16; x++)
+				if (mb[y * MW + x] == 0xFFFFFFu)
+					word_ink++;
+		CHECK(word_ink > 40);                                  /* the letters are drawn */
+		CHECK(strcmp(mark_word(&ms, 2, 2, 2, 60, 0xFFFFFFu, 0), "EMR") == 0);
+
+		/* the public version: the milestone suffix is internal and never reaches a person */
+		CHECK(strcmp(emberix_version_public(), "0.5.26") == 0);
+		CHECK(strcmp(emberix_version_label(), "0.5.26 ALPHA") == 0);
+		free(mb);
 	}
 
 	free(fb);

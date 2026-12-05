@@ -169,8 +169,7 @@ static void ctx_run(int item)
 		wm_set_status("desktop refreshed");
 		break;
 	case CTX_ABOUT:
-		(void)app_open_info("Emberix", "Emberix " EMBERIX_VERSION " - right click: "
-					      "new shell, next theme, refresh, properties.");
+		(void)app_open_about();
 		break;
 	default:
 		break;
@@ -330,9 +329,16 @@ void startmenu_open(void)
 	int h = MENU_ROW * (int)nrows + 8 + WM_MENU_FOOT;
 	/* opened at the top and moved down once its height is known: a menu that starts at the
 	 * taskbar has nowhere to grow, and the last rows fell off the bottom */
+	int was_focused = wm_focused() ? wm_focused()->id : 0;
 	struct wm_window *w = wm_open("Start", 6, 4, MENU_W, h, 0, true);
 	if (!w)
 		return;
+	/* It belongs to the shell, not to the user: no taskbar button, no window-list entry, no
+	 * frame, above everything, and the keys stay where the user was typing. */
+	wm_set_overlay(w, true);
+	wm_set_overlay_dismiss(startmenu_close);
+	if (was_focused)
+		wm_focus_window(was_focused);
 	wm_set_no_buttons(w, true);     /* every row is a menu row: no OK button */
 	wm_set_chromeless(w, true);     /* a menu is a pane of glass, not a framed window */
 	/* How much of a window is frame and title bar is the manager's business, not this file's:

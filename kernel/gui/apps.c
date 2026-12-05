@@ -3,6 +3,9 @@
 #include "vkapp.h"
 #include <kernel.h>
 #include "apps.h"
+#include "mark.h"
+
+#include <emberix/version.h>
 #include "cinderapp.h"
 #include "../fs/vfs.h"
 #include "../core/ntver.h"
@@ -159,6 +162,55 @@ struct app *app_open_info(const char *title, const char *text)
 	}
 	a->win = w->id;
 	wm_write_line(w, text);
+	return a;
+}
+
+
+/* ---------- the about panel ---------- */
+/* The mark, the version in the bitmap face and two lines about what this is. It is painted
+ * rather than written into a text line, because the mark and the label are pictures. */
+static void about_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
+{
+	(void)ctx;
+	uint32_t bg = 0xF0F2F5u;
+	gui_fill_rect(s, x, y, w, h, bg);
+	int plate = 96;
+	int px = x + 20, py = y + 20;
+	if (py + plate > y + h - 10)
+		plate = y + h - 10 - py;
+	if (plate < 40)
+		plate = 40;
+	/* the light page takes the bright-cloth colourway on a dark plate, so the white checks and
+	 * the dark ember both read */
+	mark_draw_badge_wave(s, px, py, plate, &mark_ink_dark, 0xF2F6FAu);
+	const char *label = emberix_version_label();
+	int scale = 3;
+	int lw = mark_label_width(scale, label);
+	int lx = px + plate + 20;
+	if (lx + lw > x + w - 12)
+		lx = x + w - lw - 12;
+	/* the wordmark first, in its longest form that fits, then the version under it */
+	mark_word(s, lx, py + 4, 3, x + w - lx - 12, 0x14202Eu, 0);
+	mark_label(s, lx, py + 4 + 16 * 3 + 8, scale - 1, label, 0x2B3A48u, 0);
+	int ty = py + 4 + 16 * 3 + 8 + 16 * (scale - 1) + 12;
+	fnt_draw(s, &font_ui, lx, ty, "Emberix: a small system of its own.", 34, 0x2B3A48u);
+	fnt_draw(s, &font_ui, lx, ty + font_ui.line_height, "FLUX " FLUX_VERSION ", Cinder and the "
+		 "Ember API.", 38, 0x4A5B6Bu);
+}
+
+struct app *app_open_about(void)
+{
+	struct app *a = apps_open(APP_INFO);
+	if (!a)
+		return NULL;
+	struct wm_window *w = wm_open("About Emberix", 120, WM_TOP_BAR + 40, 480, 250, 0, false);
+	if (!w) {
+		count--;
+		return NULL;
+	}
+	a->win = w->id;
+	wm_set_paint(w, about_paint, NULL);
+	wm_set_status("About Emberix: the mark and the version this build reports");
 	return a;
 }
 
@@ -355,14 +407,18 @@ static bool editor_save(struct app *a)
 }
 
 /* ---------- the image viewer ---------- */
+/* The viewer decodes from one buffer. This is the viewer's own limit, not the file system's:
+ * a writable file can now be megabytes, and the decoder still wants the whole image at once. */
+#define VIEWER_MAX_BYTES (64 * 1024)
+
 struct app *app_open_viewer(int node)
 {
 	if (node < 0)
 		return NULL;
-	static uint8_t bytes[VFS_OWNED_CAP * 4];
+	static uint8_t bytes[VIEWER_MAX_BYTES];
 	size_t size = vfs_size(node);
 	if (size == 0 || size > sizeof(bytes))
-		return app_dialog("Image", "That file is too large for this build's viewer.");
+		return app_dialog("Image", "That image is larger than this build's viewer holds.");
 	size_t got = vfs_read(node, 0, bytes, size);
 	if (got != size)
 		return app_dialog("Image", "The file could not be read.");

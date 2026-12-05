@@ -639,10 +639,20 @@ static void cmd_windows(void)
 	outf("%u window%s:", wm_count(), wm_count() == 1 ? "" : "s");
 	for (unsigned i = 0; i < wm_count(); i++) {
 		struct wm_window *w = wm_at(i);
+		if (w->overlay)
+			continue;              /* a menu the shell owns is not a window the user opened */
 		outf("  %2d %-24s %ux%u at %d,%d%s", w->id, w->title, (unsigned)w->w,
 		     (unsigned)w->h, w->x, w->y, w == wm_focused() ? "  <- focused" : "");
 	}
 }
+
+/* The largest program file the shell will read: 16 MiB, which is past every Win32 program this
+ * system has been asked to run and small enough to fail with a message rather than a panic. */
+#define EXE_FILE_MAX (16u * 1024u * 1024u)
+
+/* One program image at a time: the personality reads its bytes while the program runs, so the
+ * buffer is kept until the next load, and then released. */
+static uint8_t *g_prog_img;
 
 /* A windowed PE .exe: the personality loads it and reports it. It does not run it yet, and
  * the report says why rather than pretending. */
@@ -655,15 +665,34 @@ static void cmd_exe(const char *path, bool ring3)
 		return;
 	}
 	size_t size = vfs_size(node);
-	static uint8_t blob[65536];
-	if (size == 0 || size > sizeof(blob)) {
+	/* Sized for the file, not a fixed buffer. The 64 KiB static buffer that used to live here
+	 * was the cap that stopped anything real from loading: Firefox's own EXE is 7.6 MB. One
+	 * program image is held at a time, because the personality keeps a pointer to it for the
+	 * life of the window, so the previous one is released before the next is read. */
+	if (size == 0) {
 		problem("exe: not a program");
 		return;
 	}
+	if (size > EXE_FILE_MAX) {
+		outf("exe: %s is %u bytes; this loader takes up to %u", p, (unsigned)size,
+		     (unsigned)EXE_FILE_MAX);
+		return;
+	}
+	if (g_prog_img) {
+		kfree(g_prog_img);
+		g_prog_img = NULL;
+	}
+	uint8_t *blob = kmalloc(size);
+	if (!blob) {
+		problem("exe: no room in the heap for that file");
+		return;
+	}
 	if (vfs_read(node, 0, blob, size) != size) {
+		kfree(blob);
 		problem("exe: cannot read it");
 		return;
 	}
+	g_prog_img = blob;
 	struct win32_result r;
 	if (!win32_load(blob, size, &r)) {
 		outf("exe: %s", r.failed);

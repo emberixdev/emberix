@@ -317,23 +317,38 @@ int main(void)
 	}
 	CHECK(vfs_count() <= VFS_MAX_NODES);
 	CHECK(made >= 0);
-	/* the writable pool: 8 files of 8192 bytes, and one byte more */
-	static uint8_t pool[VFS_OWNED_CAP + 16];
+	/* a fresh tree: the loop above filled the node table, so nothing could be created after it */
+	CHECK(vfs_init(NULL, 0));
+	root = vfs_root();
+
+	/* writable files: ten of them, 8 KiB each, and a write past the file's maximum refused */
+	static uint8_t pool[8192];
 	memset(pool, 0x41, sizeof(pool));
 	int owned = 0;
+	int first = -1;
 	for (int i = 0; i < 12 && owned < 10; i++) {
 		char nm[24];
 		(void)snprintf(nm, sizeof(nm), "w%02d", i);
 		int n = vfs_create(root, nm);
 		if (n < 0)
 			break;
-		if (!vfs_set_contents(n, pool, VFS_OWNED_CAP))
+		if (!vfs_set_contents(n, pool, sizeof pool))
 			break;
-		CHECK(vfs_size(n) == VFS_OWNED_CAP);
-		CHECK(!vfs_set_contents(n, pool, VFS_OWNED_CAP + 1));
-		CHECK(vfs_size(n) == VFS_OWNED_CAP);
-		CHECK(vfs_write(n, VFS_OWNED_CAP - 4, pool, 64) <= 4);
+		CHECK(vfs_size(n) == sizeof pool);
+		if (first < 0)
+			first = n;
 		owned++;
+	}
+	CHECK(owned > 0 && owned <= VFS_OWNED_MAX);
+	if (first > 0) {
+		/* a file grows by writing past its end, inside the limit */
+		CHECK(vfs_write(first, 200 * 1024, pool, 16) == 16);
+		CHECK(vfs_size(first) == 200 * 1024 + 16);
+		/* and a write that would take it past its maximum is refused, size unchanged */
+		size_t before = vfs_size(first);
+		CHECK(vfs_write(first, (size_t)VFS_MAX_EXT * VFS_EXT_SIZE, pool, 16) == 0);
+		CHECK(vfs_size(first) == before);
+		CHECK(vfs_read(first, 200 * 1024, pool, 16) == 16);
 	}
 	CHECK(owned <= VFS_OWNED_MAX);
 	CHECK(vfs_read(-1, 0, pool, 4) == 0);

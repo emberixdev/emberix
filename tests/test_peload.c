@@ -26,16 +26,18 @@
 #define ARENA (16 * MIB)
 #define LOAD_BASE (USER_BASE + 0x40000000ULL)   /* deliberately not the preferred base */
 
-/* where things sit in the test DLL (mirrors tools/mkpedll.py) */
-#define DLL_IAT_RVA      0x2130
-#define DLL_INT_RVA      0x2120
-#define DLL_DATA_PTR_RVA 0x3000
-#define DLL_DATA_VAL_RVA 0x3008
-#define DLL_IMPORT_DESC  0x20E0
-#define DLL_DLLNAME_RVA  0x2110
-#define DLL_HINTNAME_RVA 0x2140
-#define DLL_EXPORT_RVA   0x2000
-#define DLL_RELOC_RVA    0x20C0
+/* where things sit in the test DLL: written by the generator, so this cannot drift from it */
+#include "testdll_layout.h"
+
+#define DLL_IAT_RVA      TESTDLL_IAT_RVA
+#define DLL_INT_RVA      TESTDLL_INT_RVA
+#define DLL_DATA_PTR_RVA TESTDLL_DATA_PTR_RVA
+#define DLL_DATA_VAL_RVA TESTDLL_DATA_VAL_RVA
+#define DLL_IMPORT_DESC  TESTDLL_IMPORT_DESC_RVA
+#define DLL_DLLNAME_RVA  TESTDLL_DLLNAME_RVA
+#define DLL_HINTNAME_RVA TESTDLL_HINTNAME_RVA
+#define DLL_EXPORT_RVA   TESTDLL_EXPORT_RVA
+#define DLL_RELOC_RVA    TESTDLL_RELOC_RVA
 
 /* the file offset of an RVA inside .rdata, for patching the image in the test */
 #define RDATA_RVA 0x2000

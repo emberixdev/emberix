@@ -308,11 +308,22 @@ bool netif_get(struct netif *n, uint32_t ip, const char *host, const char *path,
 		if (n->tcp.state == TCP_ESTABLISHED || n->tcp.state == TCP_CLOSE_WAIT) {
 			uint8_t buf[TCP_RX_MAX];
 			size_t got;
+			bool drained = false;
 			while ((got = tcp_read(&n->tcp, buf, sizeof buf)) > 0) {
 				if (!http_feed(&hr, buf, got, sink, ctx)) {
 					set_err(n, hr.why);
 					return false;
 				}
+				drained = true;
+			}
+			/* The receive buffer is empty again, so the window is open again - and the peer
+			 * has to be told, or it sits at the window it last heard about and the transfer
+			 * stops after the first bufferful. That is exactly what a download did. */
+			if (drained) {
+				size_t an = tcp_emit(&n->tcp, out, dmac, n->mac, n->ip, ip, TCP_F_ACK,
+						     (uint16_t)n->id++);
+				if (an)
+					tx(n, out, an);
 			}
 			if (http_complete(&hr)) {
 				if (body_bytes)

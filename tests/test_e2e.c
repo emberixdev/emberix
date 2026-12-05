@@ -172,10 +172,15 @@ int main(void)
 	unsigned base = wm_count();
 
 	/* ---------- the Windows key opens the Start menu, and Enter runs a row ---------- */
+	int focused_before = wm_focused() ? wm_focused()->id : 0;
+	CHECK(focused_before != 0);
 	tap_ext(0x5B);                                  /* the Super key, 0xE0 0x5B */
 	CHECK(startmenu_active());
 	CHECK(startmenu_window() != 0);
-	CHECK(wm_focused() && wm_focused()->id == startmenu_window());
+	/* the menu belongs to the shell: it opens without taking the keyboard from the window the
+	 * user was typing in, and the Down/Enter taps below prove it still answers them */
+	CHECK(wm_focused() && wm_focused()->id == focused_before);
+	CHECK(wm_focused()->id != startmenu_window());
 	/* every row of the menu has to fit inside it: the dialog's OK button and a height that
 	 * forgot the title bar used to push the last rows off the bottom. */
 	int mx = 0, my = 0, mw_ = 0, mh_ = 0;

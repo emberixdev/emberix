@@ -839,5 +839,53 @@ int main(void)
 	CHECK(win_has(sh, "still alive"));
 	CHECK(wm_count() >= 1);
 
+	/* ---------- a program larger than the old 10 KiB file cap, through the shell's exe ---------- */
+	{
+		extern const uint8_t builtin_testnotepad[];
+		extern const size_t builtin_testnotepad_size;
+		int w = shell_window();
+		CHECK(w > 0);
+		int home = vfs_find("/Home");
+		CHECK(home > 0);
+		int big = vfs_child(home, "big.exe");
+		if (big < 0)
+			big = vfs_create(home, "big.exe");
+		CHECK(big > 0);
+		static uint8_t padded[100 * 1024];
+		CHECK(builtin_testnotepad_size < sizeof padded);
+		memcpy(padded, builtin_testnotepad, builtin_testnotepad_size);
+		memset(padded + builtin_testnotepad_size, 0, sizeof padded - builtin_testnotepad_size);
+		CHECK(vfs_set_contents(big, padded, sizeof padded));
+		CHECK(vfs_size(big) == sizeof padded);
+		/* and the bytes really came back: the tail of the padding is still what was written */
+		{
+			uint8_t tail[16];
+			CHECK(vfs_read(big, sizeof padded - sizeof tail, tail, sizeof tail) ==
+			      sizeof tail);
+			for (size_t k = 0; k < sizeof tail; k++)
+				CHECK(tail[k] == 0);
+		}
+		type_line("exe /Home/big.exe");
+		/* the refusal the old buffer gave did not name the file; a load does, so the path
+		 * in the window is what separates "read it" from "refused it" */
+		CHECK(win_has(w, "/Home/big.exe"));
+	}
+	/* ---------- the start menu belongs to the shell, not to the window list ---------- */
+	{
+		type_line("ver");
+		CHECK(!wm_overlay_open());
+		unsigned before = wm_count();
+		int focused_before = wm_focused() ? wm_focused()->id : 0;
+		CHECK(focused_before > 0);
+		startmenu_open();
+		CHECK(wm_overlay_open());
+		CHECK(wm_count() == before + 1);
+		/* it did not take the keyboard from the window the user was typing in */
+		CHECK(wm_focused() && wm_focused()->id == focused_before);
+		startmenu_close();
+		CHECK(!wm_overlay_open());
+		CHECK(wm_count() == before);
+		CHECK(wm_focused() && wm_focused()->id == focused_before);
+	}
 	TEST_DONE();
 }

@@ -116,6 +116,18 @@ static const uint32_t SRV_IP = 0x0A000202u, CLI_IP = 0x0A00020Fu;
 static uint8_t g_served[512];
 static size_t g_served_len = 200;
 static unsigned g_served_sent;
+static int g_status = 200;   /* what the scripted server answers with */
+/* A body too big for one frame: the server sends it a window at a time, on the client's ACKs,
+ * which is the only way to exercise a transfer long enough to move the window. */
+static size_t g_stream_total;
+static size_t g_stream_sent;
+static unsigned g_stream_started;
+static size_t g_stream_head;   /* the head occupies sequence space before the body */
+
+static uint8_t stream_byte(size_t i)
+{
+	return (uint8_t)((i * 7 + 3) & 0xFF);
+}
 
 static void srv_push(const uint8_t *f, size_t n)
 {
@@ -175,23 +187,78 @@ static void srv_tcp(const struct tcp_pkt *p)
 		srv_push(f, n);
 		return;
 	}
+	if (g_stream_total && p->payload_len > 0 && !g_stream_started) {
+		char head[96];
+		const char *pre = "HTTP/1.0 200 OK\r\nContent-Length: ";
+		size_t hl = 0;
+		while (pre[hl]) {
+			head[hl] = pre[hl];
+			hl++;
+		}
+		char digits[12];
+		int dn = 0;
+		size_t v = g_stream_total;
+		if (v == 0)
+			digits[dn++] = '0';
+		while (v) {
+			digits[dn++] = (char)('0' + (v % 10));
+			v /= 10;
+		}
+		while (dn)
+			head[hl++] = digits[--dn];
+		const char *post = "\r\nServer: sim\r\n\r\n";
+		for (size_t i = 0; post[i]; i++)
+			head[hl++] = post[i];
+		size_t n = tcp_build(f, CLI_MAC, SRV_MAC, SRV_IP, CLI_IP, 80, p->sport, 5001, p->seq,
+				     TCP_F_ACK | TCP_F_PSH, 4096, (const uint8_t *)head, hl, 905);
+		srv_push(f, n);
+		g_stream_head = hl;
+		g_stream_started = 1;
+		return;
+	}
+	if (g_stream_total && g_stream_started && p->payload_len == 0 &&
+	    (p->flags & TCP_F_ACK) && g_stream_sent < g_stream_total) {
+		uint8_t chunk[1024];
+		size_t n = g_stream_total - g_stream_sent;
+		size_t win = p->window;              /* never more than the client can hold */
+		if (n > win)
+			n = win;
+		if (n > sizeof chunk)
+			n = sizeof chunk;
+		if (n == 0)
+			return;
+		for (size_t i = 0; i < n; i++)
+			chunk[i] = stream_byte(g_stream_sent + i);
+		size_t frame = tcp_build(f, CLI_MAC, SRV_MAC, SRV_IP, CLI_IP, 80, p->sport,
+					 5001 + (uint32_t)(g_stream_head + g_stream_sent), p->seq,
+					 TCP_F_ACK | TCP_F_PSH, 4096, chunk, n, 906);
+		srv_push(f, frame);
+		g_stream_sent += n;
+		return;
+	}
 	if (p->payload_len > 0 && !g_served_sent) {
 		uint8_t resp[1024];
-		const char *head = "HTTP/1.0 200 OK\r\nContent-Length: 200\r\nServer: sim\r\n\r\n";
+		const char *head = g_status == 200
+			? "HTTP/1.0 200 OK\r\nContent-Length: 200\r\nServer: sim\r\n\r\n"
+			: "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n";
 		size_t hl = 0;
 		while (head[hl])
 			hl++;
 		memcpy(resp, head, hl);
-		for (size_t i = 0; i < g_served_len; i++)
+		size_t body = g_status == 200 ? g_served_len : 0;
+		for (size_t i = 0; i < body; i++)
 			resp[hl + i] = g_served[i];
-		size_t total = hl + g_served_len;
-		size_t first = 120;
+		size_t total = hl + body;
+		size_t first = total < 120 ? total : 120;
 		size_t n = tcp_build(f, CLI_MAC, SRV_MAC, SRV_IP, CLI_IP, 80, p->sport, 5001, p->seq,
 				     TCP_F_ACK | TCP_F_PSH, 4096, resp, first, 903);
 		srv_push(f, n);
-		n = tcp_build(f, CLI_MAC, SRV_MAC, SRV_IP, CLI_IP, 80, p->sport, 5001 + (uint32_t)first,
-			      p->seq, TCP_F_ACK | TCP_F_PSH, 4096, resp + first, total - first, 904);
-		srv_push(f, n);
+		if (total > first) {
+			n = tcp_build(f, CLI_MAC, SRV_MAC, SRV_IP, CLI_IP, 80, p->sport,
+				      5001 + (uint32_t)first, p->seq, TCP_F_ACK | TCP_F_PSH, 4096,
+				      resp + first, total - first, 904);
+			srv_push(f, n);
+		}
 		g_served_sent = 1;
 	}
 }
@@ -920,5 +987,73 @@ int main(void)
 		CHECK_STR(err, "https needs TLS, which this stack does not have");
 		CHECK(vfs_find("/Home/no.bin") < 0);
 	}
+		/* a transfer that stops short leaves no file behind: the server answers 404, so the
+		 * client fails after the file exists, and the partial file must be removed */
+		{
+			static const uint8_t keep2[] = "keep\n";
+			struct vfs_embed embeds2[] = { { "/Home/keep.txt", keep2, sizeof(keep2) - 1 } };
+			CHECK(vfs_init(embeds2, 1));
+			struct netif nif2;
+			struct net_link link2 = { srv_send, srv_recv, 0 };
+			char err2[96], hex2[33];
+			size_t bytes2 = 0;
+			g_status = 404;
+			g_srvq.head = g_srvq.tail = 0;
+			g_served_sent = 0;
+			netif_init(&nif2, &link2, CLI_MAC);
+			err2[0] = '\0';
+			CHECK(!wget_to_file(&nif2, "http://example.com/short.bin", "/Home/short.bin", hex2,
+					    &bytes2, err2, sizeof err2, 2000));
+			CHECK(err2[0] != '\0');
+			CHECK(vfs_find("/Home/short.bin") < 0);
+			CHECK(vfs_find("/Home/keep.txt") > 0);
+			g_status = 200;
+		}
+		/* ---- a download far past the old 10 KiB file cap, a window at a time ---- */
+		{
+			static const uint8_t keep3[] = "keep\n";
+			struct vfs_embed embeds3[] = { { "/Home/keep.txt", keep3, sizeof(keep3) - 1 } };
+			CHECK(vfs_init(embeds3, 1));
+			static struct netif nif3;
+			static struct net_link link3 = { srv_send, srv_recv, 0 };
+			char err3[96], hex3[33];
+			size_t bytes3 = 0;
+			link3.ctx = 0;
+			g_srvq.head = g_srvq.tail = 0;
+			g_served_sent = 0;
+			g_stream_total = 200 * 1024;
+			g_stream_sent = 0;
+			g_stream_started = 0;
+			g_stream_head = 0;
+			netif_init(&nif3, &link3, CLI_MAC);
+			err3[0] = '\0';
+			CHECK(wget_to_file(&nif3, "http://example.com/stream.bin", "/Home/stream.bin",
+					   hex3, &bytes3, err3, sizeof err3, 40000));
+			CHECK(bytes3 == g_stream_total);
+			int node3 = vfs_find("/Home/stream.bin");
+			CHECK(node3 > 0);
+			CHECK(vfs_size(node3) == g_stream_total);
+			/* every byte, read back from the disk in pieces */
+			{
+				static uint8_t chunk[4096];
+				size_t off = 0;
+				bool same = true;
+				while (off < g_stream_total) {
+					size_t want = g_stream_total - off;
+					if (want > sizeof chunk)
+						want = sizeof chunk;
+					if (vfs_read(node3, off, chunk, want) != want) {
+						same = false;
+						break;
+					}
+					for (size_t k = 0; k < want; k++)
+						if (chunk[k] != stream_byte(off + k))
+							same = false;
+					off += want;
+				}
+				CHECK(same);
+			}
+			g_stream_total = 0;
+		}
 	TEST_DONE();
 }

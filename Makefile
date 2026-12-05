@@ -116,8 +116,8 @@ $(B)/dll/%.flxm: core/lua/dll/%.lua tools/apimapc.py $(SPARK_LUA)
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/apimapc.py $< $@ --spark $(SPARK_LUA)
 $(B)/testdll.pe: tools/mkpedll.py
-	@mkdir -p $(dir $@)
-	$(PYTHON) tools/mkpedll.py $@
+	@mkdir -p $(dir $@) $(B)/gen
+	$(PYTHON) tools/mkpedll.py $@ --layout $(B)/gen/testdll_layout.h
 $(B)/testexe.pe: tools/mkpeexe.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/mkpeexe.py $@
@@ -387,14 +387,19 @@ SRC_test_apimap := $(K)/route/apimap.c $(K)/core/spark.c $(B)/gen/spark_table.c
 SRC_test_dll    := $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c $(K)/core/spark.c $(B)/gen/spark_table.c $(K)/core/ntver.c \
   $(B)/gen/dll_builtin.c
 SRC_test_pe     := $(K)/core/pe.c
+SRC_test_pemod  := $(K)/core/pemod.c $(K)/core/pe.c $(K)/lib/format.c $(B)/gen/testdll_bin.c
 SRC_fuzz_parsers := $(K)/core/pe.c $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c
 SRC_test_ntver  := $(K)/core/ntver.c
 SRC_test_cinder := $(K)/cinder/vm.c $(K)/cinder/builtins.c $(B)/gen/cinder_apps_builtin.c
-SRC_test_gui    := $(K)/gui/draw.c $(K)/gui/wm.c $(K)/gui/theme.c $(K)/gui/text.c $(K)/gui/controls.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
+SRC_test_gui    := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/draw.c $(K)/gui/wm.c $(K)/gui/theme.c $(K)/gui/text.c $(K)/gui/controls.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
 SRC_test_sparkgui := $(SRC_test_gui) $(K)/gui/sparkgui.c
-SRC_test_vfs    := $(K)/fs/vfs.c
+# A writable file is held in frames now, so anything that links the tree needs the page
+# allocator, the heap and the memory map beside it.
+VFS_MEM := $(K)/mm/pmm.c $(K)/mm/heap.c $(K)/core/memmap.c
+
+SRC_test_vfs    := $(K)/fs/vfs.c $(VFS_MEM)
 SRC_test_text   := $(K)/gui/text.c $(K)/gui/draw.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
-SRC_test_sysgen := $(K)/core/ntver.c $(K)/fs/sysgen.c $(K)/drivers/inf.c $(K)/fs/vfs.c $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
+SRC_test_sysgen := $(K)/core/ntver.c $(K)/fs/sysgen.c $(K)/drivers/inf.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(K)/lib/format.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
   $(B)/gen/icons_builtin.c $(B)/gen/testexe_bin.c
 SRC_test_theme  := $(K)/gui/theme.c
@@ -404,7 +409,7 @@ SRC_fuzz_mouse  := $(K)/gui/mouse.c $(K)/gui/kbd.c
 SRC_fuzz_kbd    := $(K)/gui/kbd.c
 DRV_SRC := $(K)/drivers/drvmgr.c $(K)/drivers/inf.c $(K)/drivers/display.c \
   $(K)/drivers/net.c $(K)/drivers/e1000.c $(K)/drivers/rtl8139.c $(K)/drivers/ac97.c $(K)/drivers/audio.c $(K)/core/pci.c
-SRC_test_apps   := $(K)/gui/controls.c $(K)/gui/smoke.c $(K)/drivers/netstack.c $(K)/drivers/pcm.c $(K)/gpu/gl.c $(K)/gpu/glapi.c $(K)/gui/glapp.c $(K)/gui/vkapp.c $(K)/gpu/vk.c $(K)/gui/apps.c $(K)/gui/shell.c $(K)/gui/wm.c $(K)/gui/draw.c \
+SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/controls.c $(K)/gui/smoke.c $(K)/drivers/netstack.c $(K)/drivers/pcm.c $(K)/gpu/gl.c $(K)/gpu/glapi.c $(K)/gui/glapp.c $(K)/gui/vkapp.c $(K)/gpu/vk.c $(K)/gui/apps.c $(K)/gui/shell.c $(K)/gui/wm.c $(K)/gui/draw.c \
   $(K)/gui/cinderapp.c $(K)/gui/ember.c $(K)/cinder/vm.c $(K)/cinder/builtins.c $(B)/gen/cinder_apps_builtin.c \
   $(K)/gui/mouse.c $(K)/gui/startmenu.c $(K)/gui/pointer.c $(K)/gui/vmmouse.c \
   $(K)/core/win32.c \
@@ -423,6 +428,7 @@ SRC_test_icons  := $(K)/gui/icons.c $(K)/image/image.c $(K)/image/bmp.c $(K)/ima
 SRC_test_image  := $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(B)/gen/images_builtin.c
 SRC_fuzz_peload = $(SRC_test_peload)
+SRC_test_pemod_disk = $(SRC_test_peload) $(K)/core/pemod.c $(K)/core/pemod_disk.c $(K)/fs/vfs.c $(K)/mm/heap.c $(K)/lib/format.c
 SRC_test_peload := $(K)/core/ntver.c $(K)/core/pe_load.c $(K)/core/pe.c $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c $(B)/gen/testdll_bin.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/vmm.c
@@ -439,9 +445,9 @@ SRC_test_inf    := $(K)/drivers/inf.c $(K)/lib/format.c
 SRC_test_display := $(K)/drivers/display.c $(K)/core/pci.c $(K)/lib/format.c
 SRC_test_gate = $(SRC_mkshot)
 SRC_test_kjmp := 
-SRC_test_netstack := $(K)/drivers/netstack.c $(K)/drivers/netip.c $(K)/drivers/netdhcp.c $(K)/drivers/netdns.c $(K)/drivers/nettcp.c $(K)/drivers/nethttp.c $(K)/drivers/netif.c $(K)/drivers/netwget.c $(K)/lib/md5.c $(K)/fs/vfs.c $(K)/drivers/pcm.c
+SRC_test_netstack := $(K)/drivers/netstack.c $(K)/drivers/netip.c $(K)/drivers/netdhcp.c $(K)/drivers/netdns.c $(K)/drivers/nettcp.c $(K)/drivers/nethttp.c $(K)/drivers/netif.c $(K)/drivers/netwget.c $(K)/lib/md5.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/drivers/pcm.c
 SRC_test_net    := $(K)/drivers/net.c $(K)/core/pci.c $(K)/lib/format.c
-SRC_test_drvmgr := $(DRV_SRC) $(K)/fs/vfs.c $(K)/lib/format.c
+SRC_test_drvmgr := $(DRV_SRC) $(K)/fs/vfs.c $(VFS_MEM) $(K)/lib/format.c
 SRC_mkshot      := $(SRC_test_apps) $(K)/fs/sysgen.c $(K)/gui/keyroute.c 
 SRC_bench_frame := $(SRC_mkshot)
 SRC_test_stress := $(SRC_mkshot)
@@ -458,6 +464,7 @@ SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c
 SRC_test_vk     := $(SRC_test_gl) $(K)/gpu/vk.c
 TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm test_vmm test_heap \
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
+TESTNAMES := $(TESTNAMES) test_pemod
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
 .SECONDEXPANSION:
 $(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h
@@ -510,6 +517,20 @@ check:
 
 size: kernel
 	@size $(B)/kernel.elf; ls -l $(B)/kernel.bin $(B)/BOOTX64.EFI $(B)/emberix-bios.img 2>/dev/null
+
+# The mark's PNG assets in media/mark, rendered by the same drawing code the kernel runs, so an
+# asset can never drift from what the system shows.
+mark-assets: $(B)/tools/mkmark
+	@mkdir -p media/mark
+	@$(B)/tools/mkmark $(B)/tools
+	@for f in $(B)/tools/mark-*.ppm $(B)/tools/social-preview.ppm $(B)/tools/social-preview-wave.ppm; do \
+		ffmpeg -y -loglevel error -i $$f media/mark/$$(basename $$f .ppm).png || exit 1; \
+	done
+	@echo "media/mark: $$(ls media/mark | wc -l) PNGs"
+
+$(B)/tools/mkmark: tools/mkmark.c $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/draw.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
+	@mkdir -p $(B)/tools
+	$(HOSTCC) $(HFLAGS) -DHOST_TEST $^ -o $@
 
 clean:
 	rm -rf build build-selftest

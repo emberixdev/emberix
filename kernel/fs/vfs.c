@@ -1,11 +1,46 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <kernel.h>
 #include "vfs.h"
+#include "../mm/heap.h"
+#include "../mm/pmm.h"
+#ifdef HOST_TEST
+#include "../core/memmap.h"
+#endif
 
 static struct vfs_node nodes[VFS_MAX_NODES];
-static uint8_t pool[VFS_OWNED_MAX][VFS_OWNED_CAP];
-static bool pool_used[VFS_OWNED_MAX];
 static int used;
+
+#ifdef HOST_TEST
+/*
+ * A host test has no boot, so the store's memory is a fixed arena and the page allocator is
+ * pointed at it. It is the same allocator and the same code path the kernel uses; only where
+ * the pages come from differs.
+ */
+#define HOST_STORE_BYTES (16 * 1024 * 1024)
+static uint8_t host_store_arena[HOST_STORE_BYTES] __attribute__((aligned(4096)));
+static void host_store_memory(void)
+{
+	static bool done;
+	if (done || pmm_ready())
+		return;
+	done = true;
+	static struct memmap mm;
+	struct mm_raw raw[] = { { 0x100000ull, HOST_STORE_BYTES, MEM_USABLE } };
+	if (!memmap_build(&mm, raw, 1))
+		return;
+	if (!pmm_init(&mm, (uintptr_t)host_store_arena - 0x100000ull))
+		return;
+	heap_init();
+}
+#else
+static void host_store_memory(void) { }
+#endif
+
+/* The kernel address of an extent: the kernel identity maps RAM, so this is the frame itself. */
+static uint8_t *ext_ptr(uint32_t frame)
+{
+	return (uint8_t *)pmm_p2v((uint64_t)frame << 12);
+}
 
 const char *vfs_kind_name(enum vfs_kind k)
 {
@@ -93,17 +128,70 @@ static int new_node(int parent, const char *name, enum vfs_kind kind)
 	return used++;
 }
 
-static uint8_t *pool_alloc(size_t cap, size_t *got)
+/* Make sure the extent table has room for n entries. Changes nothing on failure. */
+static bool ext_table_room(struct vfs_node *n, size_t need)
 {
-	for (unsigned i = 0; i < VFS_OWNED_MAX; i++) {
-		if (pool_used[i])
-			continue;
-		pool_used[i] = true;
-		if (got)
-			*got = cap > VFS_OWNED_CAP ? VFS_OWNED_CAP : cap;
-		return pool[i];
+	if (need <= n->ext_cap)
+		return true;
+	size_t cap = n->ext_cap ? n->ext_cap : VFS_EXT_INLINE;
+	while (cap < need)
+		cap *= 2;
+	if (cap > VFS_MAX_EXT)
+		cap = VFS_MAX_EXT;
+	uint32_t *t = kmalloc(cap * sizeof *t);
+	if (!t)
+		return false;
+	if (n->ext_n)
+		memcpy(t, n->ext, n->ext_n * sizeof *t);
+	if (n->ext != n->ext_inline)
+		kfree(n->ext);
+	n->ext = t;
+	n->ext_cap = cap;
+	return true;
+}
+
+/*
+ * Make the file big enough for `bytes`. Frames are taken one at a time and given back if one of
+ * them cannot be had, so a file that does not fit leaves the store exactly as it was: no short
+ * file, no half-grown table, nothing for a caller to clean up.
+ */
+static bool ext_reserve(struct vfs_node *n, size_t bytes)
+{
+	if (!n->owned)
+		return false;
+	size_t need = (bytes + VFS_EXT_SIZE - 1) / VFS_EXT_SIZE;
+	if (need > VFS_MAX_EXT)
+		return false;
+	if (need <= n->ext_n)
+		return true;
+	if (!ext_table_room(n, need))
+		return false;
+	size_t k = n->ext_n;
+	for (; k < need; k++) {
+		uint64_t f = pmm_alloc_zero(VFS_EXT_ORDER);
+		if (!f)
+			break;
+		n->ext[k] = (uint32_t)(f >> 12);
 	}
-	return NULL;
+	if (k < need) {
+		for (size_t j = n->ext_n; j < k; j++)
+			pmm_free((uint64_t)n->ext[j] << 12, VFS_EXT_ORDER);
+		return false;
+	}
+	n->ext_n = need;
+	return true;
+}
+
+static void ext_release(struct vfs_node *n)
+{
+	if (pmm_ready())
+		for (size_t k = 0; k < n->ext_n; k++)
+			pmm_free((uint64_t)n->ext[k] << 12, VFS_EXT_ORDER);
+	if (n->ext && n->ext != n->ext_inline)
+		kfree(n->ext);
+	n->ext = NULL;
+	n->ext_n = 0;
+	n->ext_cap = 0;
 }
 
 int vfs_find(const char *path)
@@ -123,7 +211,9 @@ int vfs_find(const char *path)
 			return -1;
 		int found = -1;
 		for (int i = 1; i < used; i++) {
-			if (nodes[i].parent != cur)
+			/* a removed node keeps its name and its index; without this it stays
+			 * findable by path, which is how a deleted file went on opening */
+			if (!nodes[i].used || nodes[i].parent != cur)
 				continue;
 			size_t k = 0;
 			while (k < len && nodes[i].name[k] == p[k])
@@ -184,19 +274,19 @@ int vfs_create(int dir, const char *name)
 		return -1;
 	if (vfs_child(dir, name) >= 0)
 		return -1;
+	unsigned owned = 0;
+	for (int i = 1; i < used; i++)
+		if (nodes[i].used && nodes[i].owned)
+			owned++;
+	if (owned >= VFS_OWNED_MAX)
+		return -1;
 	int n = new_node(dir, name, VFS_FILE);
 	if (n < 0)
 		return -1;
-	size_t cap = 0;
-	uint8_t *buf = pool_alloc(VFS_OWNED_CAP, &cap);
-	if (!buf) {
-		nodes[n].used = false;
-		used--;
-		return -1;
-	}
 	nodes[n].owned = true;
-	nodes[n].buf = buf;
-	nodes[n].cap = cap;
+	nodes[n].ext = nodes[n].ext_inline;
+	nodes[n].ext_cap = VFS_EXT_INLINE;
+	nodes[n].ext_n = 0;
 	nodes[n].size = 0;
 	return n;
 }
@@ -243,26 +333,58 @@ size_t vfs_read(int i, size_t off, void *dst, size_t len)
 	if (i < 0 || i >= used || !dst || nodes[i].kind == VFS_DIR)
 		return 0;
 	const struct vfs_node *n = &nodes[i];
-	const uint8_t *src = n->owned ? n->buf : n->data;
-	if (!src || off >= n->size)
+	if (off >= n->size)
 		return 0;
-	size_t n_left = n->size - off;
-	if (len > n_left)
-		len = n_left;
-	memcpy(dst, src + off, len);
-	return len;
+	size_t left = n->size - off;
+	if (len > left)
+		len = left;
+	uint8_t *d = dst;
+	if (!n->owned) {
+		/* bytes compiled into the image: there is nothing to walk */
+		if (!n->data)
+			return 0;
+		memcpy(d, n->data + off, len);
+		return len;
+	}
+	size_t done = 0;
+	while (done < len) {
+		size_t pos = off + done;
+		size_t k = pos / VFS_EXT_SIZE;
+		size_t within = pos % VFS_EXT_SIZE;
+		size_t chunk = VFS_EXT_SIZE - within;
+		if (chunk > len - done)
+			chunk = len - done;
+		if (k >= n->ext_n)
+			break;
+		memcpy(d + done, ext_ptr(n->ext[k]) + within, chunk);
+		done += chunk;
+	}
+	return done;
 }
 
 size_t vfs_write(int i, size_t off, const void *src, size_t len)
 {
-	if (i < 0 || i >= used || !src)
+	if (i < 0 || i >= used || !src || nodes[i].kind == VFS_DIR)
 		return 0;
 	struct vfs_node *n = &nodes[i];
-	if (!n->owned || off > n->cap)
+	if (!n->owned || len == 0)
 		return 0;
-	if (len > n->cap - off)
-		len = n->cap - off;
-	memcpy(n->buf + off, src, len);
+	if (off + len < off)              /* the range wraps: refuse rather than write elsewhere */
+		return 0;
+	if (!ext_reserve(n, off + len))
+		return 0;                 /* no room: the file is untouched */
+	const uint8_t *s = src;
+	size_t done = 0;
+	while (done < len) {
+		size_t pos = off + done;
+		size_t k = pos / VFS_EXT_SIZE;
+		size_t within = pos % VFS_EXT_SIZE;
+		size_t chunk = VFS_EXT_SIZE - within;
+		if (chunk > len - done)
+			chunk = len - done;
+		memcpy(ext_ptr(n->ext[k]) + within, s + done, chunk);
+		done += chunk;
+	}
 	if (off + len > n->size)
 		n->size = off + len;
 	return len;
@@ -277,6 +399,8 @@ bool vfs_remove(int i)
 			if (nodes[k].used && nodes[k].parent == i)
 				return false;      /* a directory with children stays */
 	}
+	ext_release(&nodes[i]);
+	nodes[i].owned = false;
 	nodes[i].used = false;
 	nodes[i].size = 0;
 	return true;
@@ -287,10 +411,13 @@ bool vfs_set_contents(int i, const void *src, size_t len)
 	if (i < 0 || i >= used)
 		return false;
 	struct vfs_node *n = &nodes[i];
-	if (!n->owned || len > n->cap)
+	if (!n->owned)
 		return false;
-	if (len)
-		memcpy(n->buf, src, len);
+	if (len && !ext_reserve(n, len))
+		return false;              /* the file keeps what it had */
+	n->size = 0;
+	if (len && vfs_write(i, 0, src, len) != len)
+		return false;
 	n->size = len;
 	return true;
 }
@@ -357,8 +484,8 @@ static bool add_embed(const struct vfs_embed *e)
 
 bool vfs_init(const struct vfs_embed *embeds, unsigned count)
 {
+	host_store_memory();
 	memset(nodes, 0, sizeof(nodes));
-	memset(pool_used, 0, sizeof(pool_used));
 	used = 0;
 	/* the root is made by hand: its name is the one name a path cannot contain */
 	nodes[0].used = true;

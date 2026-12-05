@@ -82,11 +82,25 @@ int main(void)
 	CHECK(vfs_create(home, "") < 0);
 	CHECK(vfs_create(vfs_find("/System/Docs/readme.txt"), "x") < 0);  /* not a directory */
 
-	/* a write beyond the capacity is truncated, not overrun */
-	char big[VFS_OWNED_CAP + 100];
-	memset(big, 'z', sizeof(big));
-	CHECK(vfs_write(made, 0, big, sizeof(big)) == VFS_OWNED_CAP);
-	CHECK(vfs_size(made) == VFS_OWNED_CAP);
+	/* a file grows past one extent: 200 KiB, written and read back byte for byte */
+	{
+		static uint8_t big[200 * 1024];
+		static uint8_t back[200 * 1024];
+		for (size_t i = 0; i < sizeof big; i++)
+			big[i] = (uint8_t)(i * 31 + 7);
+		CHECK(vfs_write(made, 0, big, sizeof big) == sizeof big);
+		CHECK(vfs_size(made) == sizeof big);
+		CHECK(vfs_read(made, 0, back, sizeof back) == sizeof big);
+		CHECK(memcmp(back, big, sizeof big) == 0);
+		/* a write that straddles an extent boundary lands in both of them */
+		uint8_t patch[3] = { 0xAA, 0xBB, 0xCC };
+		size_t at = VFS_EXT_SIZE - 1;
+		CHECK(vfs_write(made, at, patch, 3) == 3);
+		CHECK(vfs_read(made, at, back, 3) == 3 && memcmp(back, patch, 3) == 0);
+		CHECK(vfs_size(made) == sizeof big);
+		/* reading past the end returns only what is there */
+		CHECK(vfs_read(made, sizeof big - 5, back, 100) == 5);
+	}
 
 	/* directories on demand */
 	CHECK(vfs_mkdir("/A/B/C") > 0);
@@ -102,5 +116,19 @@ int main(void)
 		made_count++;
 	CHECK(made_count <= VFS_OWNED_MAX);
 
+	/* a removed file is gone by path, and its name can be used again */
+	{
+		int home = vfs_find("/Home");
+		CHECK(home > 0);
+		int f = vfs_create(home, "gone.txt");
+		CHECK(f > 0);
+		CHECK(vfs_find("/Home/gone.txt") == f);
+		CHECK(vfs_remove(f));
+		CHECK(vfs_find("/Home/gone.txt") < 0);
+		CHECK(vfs_child(home, "gone.txt") < 0);
+		int again = vfs_create(home, "gone.txt");
+		CHECK(again > 0);
+		CHECK(vfs_find("/Home/gone.txt") == again);
+	}
 	TEST_DONE();
 }

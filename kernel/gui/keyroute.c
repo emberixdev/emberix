@@ -65,8 +65,10 @@ void keyroute_dispatch(struct kbd_event ev)
 		return;
 	}
 	struct wm_window *f = wm_focused();
-	/* the Start menu takes the keys while it is the focused window */
-	if (f && f->id == startmenu_window() && startmenu_key(to_gui_key(ev.special)))
+	/* The Start menu is the shell's, not the user's: it takes the arrows, Enter and Escape
+	 * while it is open, even though the keys stay with the window the user was typing in.
+	 * Ordinary characters fall through to that window, because the menu has no search box. */
+	if (startmenu_window() && startmenu_key(to_gui_key(ev.special)))
 		return;
 	if (f && f->id == contextmenu_window() && contextmenu_key(to_gui_key(ev.special)))
 		return;

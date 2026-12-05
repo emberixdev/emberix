@@ -136,11 +136,17 @@ int main(void)
 	tap(0x1C);                              /* Enter: the help screen */
 	CHECK(win_has(sh, "Commands (Tab"));
 
-	/* the Windows key opens the Start menu, and the menu runs things with the keyboard */
+	/* The Windows key opens the Start menu. The menu belongs to the shell, so it does NOT take
+	 * the keyboard: the window the user was typing in keeps it, and the menu still answers the
+	 * arrows, Enter and Escape - which is what the taps below prove. */
+	int focused_before_menu = wm_focused() ? wm_focused()->id : 0;
+	CHECK(focused_before_menu > 0);
 	tap_ext(0x5B);
 	CHECK(startmenu_active());
 	int mw = startmenu_window();
-	CHECK(mw != 0 && wm_focused()->id == mw);
+	CHECK(mw != 0);
+	CHECK(wm_focused() && wm_focused()->id == focused_before_menu);
+	CHECK(wm_focused()->id != mw);
 	CHECK(win_has(sh, "Commands"));         /* the shell is still there behind it */
 	key(0xE0);                              /* PageDown is not Down: the menu ignores it */
 	key(0x51);

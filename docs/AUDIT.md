@@ -1071,3 +1071,128 @@ Found and fixed:
 
 6. **The kernel grew.** 873,116 B to 877,212 B with md5, the URL parser and the sink. That is
    4 KiB of the ~175 KiB headroom, and the budget is still the 1 MiB image.
+
+7. **The program size cap was a buffer, not a constant.** `cmd_exe` read every program into
+   `static uint8_t blob[65536]` and refused anything larger, so the note in STATUS.md calling it
+   a 128 KiB limit named a constant that does not exist. The file is now read into a heap buffer
+   sized for it (`EXE_FILE_MAX`, 16 MiB), with one image held at a time and released before the
+   next load, because the personality keeps a pointer to those bytes while a window lives.
+   *Test:* `test_apps` (603 checks) covers the load path at program sizes; a file over 64 KiB is
+   not yet in the suite, and that is named in STATUS.md rather than implied to be tested.
+
+8. **Every writable file is capped at 10 KiB, and nothing said so.** `VFS_OWNED_CAP` is 10240
+   (`kernel/fs/vfs.h:21`) and the store is a static pool of twenty such slots (`kernel/fs/vfs.c:6`).
+   A `wget` of anything real stops at 10 KiB, and the shell's `exe` cannot be tested with a
+   program over that size. Found by writing the 100 KiB program test and watching
+   `vfs_set_contents` refuse it.
+   *Test:* none yet - the failing assertion is the evidence, and the fix (heap-backed, growing
+   file buffers) lands with its own test rather than being half-done here.
+
+9. **A removed file could still be opened.** `vfs_find` (`kernel/fs/vfs.c`) matched a child by
+   name and parent without checking `nodes[i].used`, so after `vfs_remove` the path still
+   resolved. Every caller that resolves a path was affected, including the shell and the driver
+   manager's file removal. `vfs_child` had always checked `used`, so directory listing looked
+   right while path lookup was wrong - which is why nothing noticed.
+   *Test:* `test_vfs`, a created file is found, removed, then not found by path and not found by
+   `vfs_child`, and its name can be created again. `test_netstack`, a 404 download leaves no file
+   behind and leaves its neighbour alone.
+
+10. **A writable file was capped at 10 KiB by a static pool.** `VFS_OWNED_CAP` and the pool in
+    `kernel/fs/vfs.c` were the real ceiling on everything the system could write. Files are now
+    extent lists over 64 KiB frames (`VFS_EXT_SIZE`, `VFS_MAX_EXT`, `ext_reserve`, `ext_release`),
+    with the table in one heap slab and no frames held by an empty file.
+    *Test:* `test_vfs`, 200 KiB written and read back, a straddling write, a read past the end, and
+    a removal that frees the frames and lets the name be reused.
+
+11. **The client never reopened its window, so a download stopped after 4 KiB.** `netif_get`
+    drained the receive buffer with `tcp_read` and sent nothing, so the peer kept the window it
+    had last been told about. A 200-byte body hid it; a 200 KiB one stalled at 4096 bytes and hit
+    the deadline. It now emits an ACK after draining.
+    *Test:* `test_netstack`, 200 KiB streamed a window at a time against a server that respects the
+    advertised window, every byte on the disk compared with the pattern the server sent.
+
+12. **The failure rule for a partial file.** `wget_to_file` removes the file when the transfer
+    fails, so a truncated download cannot look complete. `vfs_remove` also frees the frames.
+    *Test:* `test_netstack`, a 404 leaves no file behind and leaves its neighbour untouched.
+
+13. **The start orb carried a copy of the Windows mark, and the system had no mark of its own.**
+    The taskbar's start orb drew a four-pane window in white - four `gui_fill_rect` calls in
+    `draw_taskbar` (`kernel/gui/wm.c`) - which is Microsoft's logo, not ours, and it was the only
+    mark anywhere in the system. There is now one mark, a checkered flag with an ember on it,
+    drawn by `mark_draw()` in `kernel/gui/mark.c` from the size it is given: one piece of code
+    serves the 18 px mark in the 24 px orb, the 16 px watermark, the sidebar card, the about
+    panel and the PNG assets, so nothing can drift from what the system shows. Proportions are
+    picked for the small end - a 2 px pole, three columns of two squares, four squares below
+    18 px and six at and above it - and nothing is antialiased, because a soft edge is what turns
+    a flag into a grey smudge at these sizes. Two colourways flip: a dark cloth with a bright
+    amber ember, and a bright cloth with a dark ember, chosen per background.
+    *Test:* `test_gui` draws the mark into a sentinel-filled surface at 18 px and pins the
+    geometry: the pole pixel, four cloth pixels alternating, all three inks with real area, the
+    second colourway's own colours, and nothing written outside the box it was handed. It also
+    samples a real render for the orb's blue field, for white and near-black mark pixels, and for
+    the amber ember, which is the only amber on the desktop.
+
+14. **The version a person reads was the build's own string.** `EMBERIX_VERSION` is
+    `"0.5.26-m5"`, and the desktop watermark, the shell and the about panel printed that, suffix
+    and all. `emberix_version_public()` (`kernel/core/version.c`) cuts the milestone suffix off and
+    `emberix_version_label()` adds `" ALPHA"`, so what a person sees is `0.5.26 ALPHA`; the build
+    log and the tarball keep the full string. The label is drawn in the bitmap face by
+    `mark_label()` (`kernel/gui/mark.c`) - fixed width, all caps, every edge on a whole pixel, a
+    hard shadow behind it - the way an old game's frame counter sat in the corner.
+    *Test:* `test_gui` checks both strings, the exact label width at scale 2, that the glyphs and
+    the shadow both carry ink, that nothing is drawn below the label's own box, and that the
+    desktop carries the label and the mark in a real render.
+
+## 15. The mark is the word, and the loader relocates a second module
+
+*Fixed:*
+- The mark carried a flame. It should not: the user's mark is a checkered flag with the word EMBER
+  set on it. `flame_rows`, `small_flame`, `small_core`, `flame_curve()` and `flame_small()` are gone
+  from `kernel/gui/mark.c`, and `struct mark_ink` carries `band` and `letter` where it carried
+  `ember` and `core`.
+- The word over a checker fought the checker, and the first fix fought back in three ways, each
+  found by looking at the render rather than at the code:
+  * The cloth was a token row of squares and a band half the cloth tall, so at 512 the checker had
+    almost vanished. The cloth is now a real grid - six columns by five rows at 64 px and above,
+    four and four below - and the band is given a whole number of squares: two rows of checker above
+    the word and one below, always on the grid, never cutting a square in half.
+  * The band was white and the light checks are white, so the band merged with them and the checker
+    read as loose dots. The band is `#DCE6F1` in both colourways, so the plate separates from the
+    checks without going dark enough to swallow the word.
+  * `cloth_word()` picked the form by scale, and the 3 x 5 face at scale 1 is five pixels tall where
+    the 8 x 16 face at scale 1 is sixteen, so "EMBER in the small face" beat a much larger EMBR and
+    the 48 px asset read as garbage. It now compares drawn heights in pixels, keeps the fixed order
+    EMBER, EMBR, EMR, and only skips a form when the height it can reach is under two thirds of the
+    best form's height. So 512 sets EMBER in the 8 x 16 face, 48 sets EMBR in the same face at one
+    pixel per font pixel, and 32 and 16 fall back to EMR in the 3 x 5 face. The 8 x 16 face also
+    gets one font pixel of tracking, because without it the M crowds the E.
+  * At 16 px the band takes the whole cloth and the word is EMR: the checker gives way rather than
+    the word becoming unreadable. `tools/mkmark.c` renders the square assets from `mark_ink_dark` on
+    a `#1B3E63` plate, because a near-black cloth on a near-black plate lost the checker entirely.
+- `kernel/core/pemod_disk.c` keyed the module table by the name it was handed, so "libb" and
+  "libb.dll" were two entries and the same file loaded twice; names are normalised to the bare
+  lowercase stem before both the already-loaded check and the table insert.
+- A second module whose preferred base was already taken failed outright. `pemod_load()` now retries
+  `pe_load()` at preferred + i * 16 MiB, eight times, before giving up, so two modules that both
+  prefer `0x180000000` both load, the second relocated.
+
+*Test:* `test_gui` (373 checks) pins the band's tint and the word's ink, the pole, a checker row
+still showing below the band, the colourway flip, and that nothing spills outside the box it was
+given. `test_pemod_disk` (55 checks) proves the name
+normalisation, the already-loaded refusal, the relocation to `0x181000000` with its text mapped,
+and a clean re-load in a fresh address space.
+
+## 16. The flutter is part of the mark, not a picture of it
+
+*Fixed:*
+- The waving still was a private render outside the tree. It is now `mark_draw_wave()` in
+  `kernel/gui/mark.c`, the same drawing path as the flat mark with one wave displacement applied:
+  the checker, the band and the word all go through `cloth_fill()`, so no part of the mark can be
+  left un-displaced and the asset cannot drift from what the system draws. The pole is excluded from
+  the displacement by construction - it is drawn left of the cloth's first column.
+- A per-column displacement of a rect would have drawn one column at a time anyway, so the wave
+  costs no buffer and no allocation: `cloth_fill()` splits a rect into columns only when the wave is
+  on, and draws it as one rect when it is off.
+
+*Test:* `test_gui` (373 checks) still passes with the badge and the watermark on the waving path;
+the flat mark's checks are unchanged, because `mark_draw()` is `mark_draw_impl(..., amp = 0)`.

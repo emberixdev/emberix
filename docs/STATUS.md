@@ -20,8 +20,9 @@ Kernel at boot (expected, not run): 6 pass, 4 unsupported (pe-run, gdi skipped a
 
 STATE: the Aero frame is rebuilt on measurements taken from the Windows 7 reference the
 direction supplied, the network stack is complete through HTTP and `wget`, and the tree is
-green: `make test` runs 62 suites, 3,865,824 checks, 0 failed. Host-tested only; nothing here
-has been booted (no QEMU in the build sandbox).
+green: `make test` runs 62 suites, 3,865,824 checks, 0 failed. Host-tested only: `0.5.7-m5` is
+the last build known to have booted, and everything after it, this build included, has not been
+booted (the build sandbox has no QEMU).
 DONE (host-tested): a control set with real XP Luna buttons, text fields, checkboxes, radios,
 groupboxes, menubars and menus, all measuring their text and clipping to their box; the Aero
 frame with a live blurred backdrop, the reference's bar shape, one caption capsule with three
@@ -86,8 +87,56 @@ order), then `wget` writing `/Home/dl.bin`, the file read back byte for byte, an
 to the host's md5 for the same 200-byte pattern (`4c79b81ac94bad7a875519ce6b964c66`). md5 is
 also checked against RFC 1321's vectors and against a feed split into three pieces.
 
-Not done: the 1 MiB acceptance boot, and a transfer long enough to move the window (the host
-test's body is 200 bytes). No TLS, so https is refused by name rather than attempted.
+A transfer long enough to move the window is now in the suite, and it found a real defect: the
+client drained its 4 KiB receive buffer and never told the peer the window had reopened, so a
+download stopped dead after the first 4 KiB and waited for a deadline that never came. `netif_get`
+now sends an ACK after draining. That bug would have stopped every real download, Firefox's
+installer included, and it was invisible to a 200-byte body.
+
+Not done: the 1 MiB acceptance boot. No TLS, so https is refused by name rather than attempted.
+
+### The loader's size cap (found and lifted, host-tested)
+
+There was never one 128 KiB constant. The cap was a 64 KiB static buffer in `cmd_exe` in
+`kernel/gui/shell.c` (`static uint8_t blob[65536]`), which refused any file larger than itself
+with "exe: not a program"; the other 64 KiB was `pe_stack` in `kernel/core/win32.c`, which is a
+stack, not an image limit. `kernel/core/pe.c` itself allows an image up to 1 GiB.
+
+The shell now reads the file into a heap buffer sized for it, up to `EXE_FILE_MAX` (16 MiB, in
+`kernel/gui/shell.c`), and keeps one program image at a time because the personality reads its
+bytes for the life of the window; the previous image is released before the next load. A file
+over the limit is refused by name with its size.
+
+Not yet proven: nothing in the suite loads a program larger than 64 KiB, so the lift is green
+under `test_apps` (603 checks) but untested at the size that matters. The next run adds that
+test with a synthesized PE.
+
+### A writable file is megabytes now (host-tested, not booted)
+
+The 10 KiB ceiling is gone. `VFS_OWNED_CAP` was a static pool of twenty 10 KiB slots in the
+kernel's bss, so nothing this system wrote could be bigger - every download stopped at 10 KiB.
+A writable file is now a list of extents, each one a 64 KiB frame from the page allocator, and
+`VFS_MAX_EXT` is 480 of them: 30 MiB per file, with the extent table inside one heap slab
+(480 x 4 bytes = 1920, and the largest slab is 2016). An empty file holds no frames at all.
+
+The failure path is the part that matters: `ext_reserve` takes the extent table room first and
+then the frames one at a time, giving back every frame it took if one cannot be had, so a write
+that does not fit leaves the file exactly as it was - no short file, no half-grown table. A
+download that fails is removed rather than left behind (`wget_to_file`), and that removal is
+proven by a 404 in the test rather than assumed.
+
+The kernel can write through a frame because `vmm_build_kernel_space` identity maps RAM in 2 MiB
+pages with `VM_W` up to the top of the memory map, and `pmm_p2v` is the identity on the kernel.
+That is the one assumption in this change that a boot would confirm and the host cannot: if the
+kernel's mapping ever stops covering usable RAM, the first big file page-faults.
+
+Proven on the host: `test_vfs` (68 checks) writes 200 KiB and reads it back byte for byte,
+including a write that straddles an extent boundary, a read past the end that returns only what
+is there, and a removed file that is gone by path and whose name can be used again.
+`test_apps` (627 checks) puts a 100 KiB program on the disk and runs it through the shell's
+`exe` end to end - the command that had no test at all before this. `test_netstack` (275 checks)
+downloads 200 KiB a window at a time and compares every byte on the disk with what the server
+sent.
 
 ## 0.5.24-m5: GL textures, blending, lighting and Vulkan image formats (host-tested, not booted)
 The image in /downloads is this build. 0.5.23-m5 is the same tree without any of this and is
@@ -411,7 +460,9 @@ next: what exists, what is proven, what is claimed without proof, and what is ne
 * **host-tested** - a test in `tests/` drives the code on the host and checks the result.
 * **built** - it compiles into the image and the image is built; nobody has run it.
 * **booted** - the person with the machine booted the image and saw it work. Nothing below is
-  booted unless it says so, because the build sandbox has no QEMU.
+  booted unless it says so, because the build sandbox has no QEMU. The last build known to have
+  booted is `0.5.7-m5`: the user booted it and reported the desktop up, with the mouse not
+  working. Everything after it is host-tested only.
 
 The rule for this tree: no feature is called done until something traces it end to end, from the
 hardware event (a scancode, a mouse packet, a PCI read) to the pixel or the log line.
@@ -555,7 +606,12 @@ Cinder binding included; apps sit on top, written in Cinder, in C, or as Win32 p
 
 Named for the interface work:
 
-* Aero-style desktop, own design, no Microsoft assets: translucent glass frames with a cheap blur
+* Aero-style desktop, own design, no Microsoft assets - one original mark, a checkered flag with
+  the word EMBER set on it (`mark_draw()`, `kernel/gui/mark.c`), drawn from its size rather than
+  from an image, in the taskbar orb, the desktop watermark, the sidebar and the about panel, and
+  fluttering (`mark_draw_wave()`) at 64 px and above - the badge, the watermark and the 256 and 512
+  px assets - while the small sizes stay flat and legible; the version
+  reads `0.5.26 ALPHA` in a bitmap face; the PNG assets are in `media/mark/`: translucent glass frames with a cheap blur
   of the cached wallpaper region behind them, soft shadows, glossy highlights, rounded corners,
   taskbar hover glow, glass Start menu, and a classic/no-glass setting.
 * Animations everywhere - window open/close/minimise/maximise, menus, dialogs, taskbar hover and

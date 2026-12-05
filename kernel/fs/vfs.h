@@ -17,8 +17,19 @@
 
 #define VFS_MAX_NODES  96
 #define VFS_NAME_MAX   40
-#define VFS_OWNED_MAX  20
-#define VFS_OWNED_CAP  10240
+#define VFS_OWNED_MAX  20          /* writable files at once */
+
+/*
+ * A writable file is a list of extents, each one 64 KiB frame from the page allocator, covering
+ * the file in order. It used to be a single 10 KiB slot in a static pool, which capped every
+ * file this system could write - including every download - at 10 KiB. 480 extents is 30 MiB,
+ * past any program or installer this system has been asked to hold, and the table itself stays
+ * inside one heap slab (480 * 4 bytes = 1920, and the largest slab is 2016).
+ */
+#define VFS_EXT_SIZE   65536u
+#define VFS_EXT_ORDER  4           /* 2^4 pages = 64 KiB */
+#define VFS_MAX_EXT    480u
+#define VFS_EXT_INLINE 4u          /* extents kept in the node before a table is allocated */
 
 enum vfs_kind { VFS_DIR = 0, VFS_FILE = 1, VFS_MODULE = 2 };
 
@@ -30,8 +41,11 @@ struct vfs_node {
 	char name[VFS_NAME_MAX + 1];
 	const uint8_t *data;    /* read-only bytes, or NULL */
 	size_t size;
-	size_t cap;             /* for an owned file: bytes available */
-	uint8_t *buf;
+	/* an owned file: the frames that hold its bytes, in order */
+	uint32_t ext_inline[VFS_EXT_INLINE];
+	uint32_t *ext;          /* frame numbers, 64 KiB each */
+	size_t ext_cap;         /* entries ext has room for */
+	size_t ext_n;           /* entries in use */
 };
 
 /* A file compiled into the image, placed at a path when the tree is built. */

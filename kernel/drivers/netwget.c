@@ -172,6 +172,9 @@ bool wget_to_file(struct netif *n, const char *url, const char *save_path, char 
 		err_set(err, errcap, n->last_error[0] ? n->last_error : "the transfer did not finish");
 		if (bytes)
 			*bytes = out.bytes;
+		/* A file that stopped short is removed rather than left behind: on a real disk a
+		 * truncated download that looks complete is worse than a clean failure. */
+		vfs_remove(node);
 		return false;
 	}
 	/* the digest of what is on the disk, not of what came off the wire */

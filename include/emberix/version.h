@@ -2,8 +2,13 @@
 #ifndef EMBERIX_VERSION_H
 #define EMBERIX_VERSION_H
 
-#define EMBERIX_VERSION    "0.5.25-m5"
+#define EMBERIX_VERSION    "0.5.26-m5"
 #define FLUX_VERSION       "0.1"
 #define EMBERIX_BANNER     "Emberix " EMBERIX_VERSION " (FLUX " FLUX_VERSION ")"
+
+/* The public form of the version, with the milestone suffix cut off: "0.5.26". */
+const char *emberix_version_public(void);
+/* What the desktop, the about panel and the shell show: "0.5.26 ALPHA". */
+const char *emberix_version_label(void);
 
 #endif

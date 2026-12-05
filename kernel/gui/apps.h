@@ -95,6 +95,7 @@ struct app *app_open_settings(void);
 unsigned settings_version_index(void);
 struct app *app_open_game(enum game_kind kind);
 struct app *app_open_info(const char *title, const char *text);
+struct app *app_open_about(void);
 /* A compiled Cinder app from the tree, run in its own window (kernel/gui/cinderapp.c). */
 struct app *app_open_cinder(int node);
 struct app *app_dialog(const char *title, const char *text);

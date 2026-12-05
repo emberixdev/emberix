@@ -85,6 +85,7 @@ static void mkshot_cube(struct gl_ctx *g, int32_t q)
 	quad3(g, bottom, f[5]);
 }
 
+
 int main(int argc, char **argv)
 {
 	const char *theme = argc > 1 ? argv[1] : "ember";
@@ -94,6 +95,8 @@ int main(int argc, char **argv)
 	bool run_exe = !strcmp(scene, "exe");
 	bool start_menu = !strcmp(scene, "start");
 	bool mines = !strcmp(scene, "mines");
+	bool desk_scene = !strcmp(scene, "desk");
+	bool files_scene = !strcmp(scene, "files");
 	bool scroll = !strcmp(scene, "scroll");
 	bool glass_scene = !strcmp(scene, "glass");
 	bool cinder_scene = !strcmp(scene, "cinder");
@@ -101,6 +104,9 @@ int main(int argc, char **argv)
 	bool note_scene = !strcmp(scene, "notepad");
 	bool shell_scene = !strcmp(scene, "shell");
 	bool wget_scene = !strcmp(scene, "wget");
+	bool brand_scene = !strcmp(scene, "brand");
+	if (brand_scene)
+		start_menu = true;
 	bool gl_scene = !strcmp(scene, "gl");
 	bool ember_scene = !strcmp(scene, "ember");
 	bool glwin_scene = !strcmp(scene, "glwin");
@@ -110,9 +116,9 @@ int main(int argc, char **argv)
 	bool glcube_scene = !strcmp(scene, "glcube");
 	bool aero_scene = !strcmp(scene, "aero");
 	bool panel_scene = !strcmp(scene, "panel");
-	if (smoke_scene || glwin_scene || vk_scene || ember_scene || games || cinder_scene || loop_scene || note_scene || shell_scene || wget_scene || gl_scene || ring3_scene || glcube_scene || aero_scene || panel_scene || start_menu) {
+	if (smoke_scene || glwin_scene || vk_scene || ember_scene || games || cinder_scene || loop_scene || note_scene || shell_scene || wget_scene || brand_scene || gl_scene || ring3_scene || glcube_scene || aero_scene || panel_scene || start_menu || desk_scene || files_scene || mines) {
 		W = 1024;
-		H = 720;
+		H = 768;
 	}
 
 	extern const uint8_t builtin_img_wall_luna_png[], builtin_img_wall_ember_png[];
@@ -291,11 +297,15 @@ int main(int argc, char **argv)
 		/* Minesweeper after two real clicks: the same path a person's mouse takes -
 		 * wm_mouse_buttons -> the window's click hook -> the board - so the picture shows
 		 * cells that were uncovered by clicking, not a board drawn by hand. */
+		wm_close(shell_window());   /* the game alone, not a game behind a shell */
 		struct app *g = app_open_game(GAME_MINES);
 		if (g && wm_find(g->win)) {
 			struct wm_window *w = wm_find(g->win);
-			w->x = 300;
+			w->x = 260;
 			w->y = 40;
+			w->w = 560;
+			w->h = 600;
+			app_redraw(g);      /* the board is drawn to the window it is in, so redraw after a resize */
 			int cx0 = 0, cy0 = 0, cw = 0, ch = 0;
 			wm_content_rect(w, &cx0, &cy0, &cw, &ch);
 			int top = WM_LINE_H + 2;
@@ -614,6 +624,38 @@ int main(int argc, char **argv)
 		type("wget http://example.com/probe.bin");
 		type("wget https://example.com/probe.bin");
 		wm_set_status("Shell: wget - HTTP to the disk, then the md5 of what landed");
+	} else if (brand_scene) {
+		/* the mark where a person meets it: the about panel, the sidebar card, the taskbar orb
+		 * and the version label over the desktop */
+		struct app *ab = app_open_about();
+		if (ab) {
+			struct wm_window *bw = wm_find(ab->win);
+			if (bw) {
+				bw->x = 150;
+				bw->y = 90;
+				bw->w = 480;
+				bw->h = 250;
+			}
+		}
+		wm_set_status("The mark: taskbar orb, sidebar, about panel, version label");
+	} else if (desk_scene) {
+		/* the desktop alone: no windows at all, so the wallpaper, the watermark, the taskbar
+		 * and the sidebar card are the whole picture */
+		wm_close(shell_window());
+		wm_set_status("Emberix " EMBERIX_VERSION " - host-rendered, not booted");
+	} else if (files_scene) {
+		/* Files alone, left open on the system libraries */
+		wm_close(shell_window());
+		struct app *fm = app_open_files(vfs_find("/System/Libraries"));
+		if (fm && wm_find(fm->win)) {
+			struct wm_window *w = wm_find(fm->win);
+			w->x = 60;
+			w->y = 70;
+			w->w = 620;
+			w->h = 440;
+			app_redraw(fm);     /* the list is painted to the window it is in */
+		}
+		wm_set_status("Files: /System/Libraries");
 	} else if (!games && !run_exe) {
 	type("ver");
 	type("dlls");
@@ -674,7 +716,8 @@ int main(int argc, char **argv)
 	struct surface s;
 	surf_init(&s, fb, W, H, W);
 	/* the pointer, where a person would have left it after reading the shell */
-	wm_cursor_show(true);
+	wm_cursor_show(!(desk_scene || files_scene || shell_scene || brand_scene || start_menu ||
+			 mines));
 	wm_mouse_move(430, 180);
 	if (start_menu) {
 		/* the Start menu open, three rows down, the way a person leaves it mid-reach. It is
