@@ -10,7 +10,7 @@ each kind of app lives in a **Cup** whose view of the system is described by a *
 file compiled to flat route tables: Deny, Route, or Synthesize). An **API map** does the same
 for calls: a foreign `CreateFileW` becomes one Spark call, a stand-in, or a clean refusal.
 
-## Status: `0.4.5-m4`
+## Status: `0.5.25-m5`
 
 | area | state |
 |------|-------|
