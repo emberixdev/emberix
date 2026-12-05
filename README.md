@@ -8,18 +8,21 @@ Mascot: **Ember**, an orange tabby. Design idea: *route, don't emulate*. The ker
 small interface (**Spark**), and each kind of program runs in a **Cup** whose view of the
 system is described by a **Shape**.
 
-## Read this first: it has never been booted
+## Read this first: what has and has not been booted
 
-**Version 0.5.25-m5 is host-tested only. It has never been booted, on real hardware or in an
-emulator.** The build sandbox it was written in has no QEMU. Everything below marked "works"
-means the code builds and its tests pass on a development host, not that you will see it run.
+**The current version, 0.5.25-m5, is host-tested only. It has not been booted, in an emulator
+or on hardware.** The build sandbox it is written in has no QEMU, so the project owner boots
+builds separately and reports back.
 
-- The tests are real: `make test` runs 62 suites and about 3.9 million checks, all passing.
+- **Booted under QEMU:** 0.3.0-m3, 0.4.0-m4, 0.4.1-m4, 0.4.5-m4 and 0.5.7-m5.
+- **0.5.7-m5 reached the desktop**, which looked right, but **the mouse did not work**. That
+  is the last build known to have booted.
+- **Not booted:** everything after 0.5.7, including 0.5.25-m5 and the current tree. The
+  features listed below as working were added after that boot, and are proven only by host tests.
+- The host tests are real: `make test` runs 62 suites and about 3.9 million checks, all passing.
 - The screenshots below are rendered by the host test code, not captured from a running machine.
-- The last builds recorded as booted (under QEMU) are the 0.4.x-m4 line, up to 0.4.5-m4, which
-  predates the desktop, the Win32 layer and the network stack.
-- If you boot it and it fails, that is expected news, not a surprise. Please open an issue with
-  the serial output.
+- If you boot it and something fails, that is expected news. Please open an issue with the
+  serial output.
 
 ## What works today (host-tested)
 
@@ -28,7 +31,7 @@ means the code builds and its tests pass on a development host, not that you wil
   Slate, Paper), a settings window, and Windows-style controls.
 - **Win32 programs.** A PE loader runs small Windows programs. They can run in ring 3 inside
   their own Cup with fault containment (a bad write is meant to kill the Cup, not the kernel).
-  The ring 3 path is proven on the host as policy only, since it has never executed on a CPU.
+  The Win32 ring 3 path is proven on the host as policy only, and has not run on a CPU.
 - **opengl32.dll as a native library.** 34 OpenGL 1.1 entry points over a software rasteriser,
   with textures (nearest filtering), lighting and blending.
 - **A Vulkan shape.** Pipelines, a descriptor set, a command buffer, a fence and a swapchain
