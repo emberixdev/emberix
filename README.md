@@ -1,3 +1,5 @@
+<p align="center"><img src="media/mark/mark-512-wave.png" width="160" alt="Emberix mark: a waving checkered flag with EMBER on a pale band"></p>
+
 # Emberix
 
 An x86-64 operating system kernel written from scratch in C. It has its own boot path (UEFI
@@ -10,14 +12,14 @@ system is described by a **Shape**.
 
 ## Read this first: what has and has not been booted
 
-**The current version, 0.5.25-m5, is host-tested only. It has not been booted, in an emulator
+**The current version, 0.5.26-m5, is host-tested only. It has not been booted, in an emulator
 or on hardware.** The build sandbox it is written in has no QEMU, so the project owner boots
 builds separately and reports back.
 
 - **Booted under QEMU:** 0.3.0-m3, 0.4.0-m4, 0.4.1-m4, 0.4.5-m4 and 0.5.7-m5.
 - **0.5.7-m5 reached the desktop**, which looked right, but **the mouse did not work**. That
   is the last build known to have booted.
-- **Not booted:** everything after 0.5.7, including 0.5.25-m5 and the current tree. The
+- **Not booted:** everything after 0.5.7, including 0.5.25-m5, 0.5.26-m5 and the current tree. The
   features listed below as working were added after that boot, and are proven only by host tests.
 - The host tests are real: `make test` runs 62 suites and about 3.9 million checks, all passing.
 - The screenshots below are rendered by the host test code, not captured from a running machine.
@@ -59,23 +61,41 @@ builds separately and reports back.
 
 ## Screenshots
 
-All four are host renders of the 0.5.25-m5 tree.
-
-![Aero desktop](docs/screenshots/aero.png)
-
-The Aero desktop with a shell, a text editor and the Appearance control panel open.
+All five are rendered on the host by the Emberix desktop code from the 0.5.26-m5 tree. None of them is captured from a booted machine, and nothing here has been booted.
 
 ![Start menu](docs/screenshots/start-menu.png)
 
-The start menu over the shell, a file browser of system libraries and an image viewer.
+The desktop with Hearth Shell, a file list and an image viewer open and the Start menu showing, rendered on the host and not booted.
 
-![wget in the shell](docs/screenshots/wget.png)
+![Hearth shell](docs/screenshots/hearth-shell.png)
 
-`wget` in the Hearth shell, saying that a host build has no network card to download through.
+A shell session using a pipe into `wc`, redirects, a variable, an alias, a sourced script and a look at a DLL, rendered on the host and not booted.
 
-![Boot self-test](docs/screenshots/self-test.png)
+![Files](docs/screenshots/files.png)
 
-The boot self-test: 8 pass, 0 fail, 4 unsupported on the host (no network card, audio, ring 3 or fault test).
+The Files window on /System/Libraries listing test.dll, kernel32.dll and user32.dll, rendered on the host and not booted.
+
+![Minesweeper](docs/screenshots/minesweeper.png)
+
+Minesweeper part-way through a game, driven through the mouse input path of the host test code, rendered on the host and not booted.
+
+![About Emberix](docs/screenshots/about.png)
+
+The About Emberix panel with the mark, rendered on the host and not booted.
+
+## The mark
+
+A checkered flag with EMBER on a pale band. There is no flame in it. The header uses the waving
+version; the flat version is used at small sizes. See `docs/BRAND.md`. The word is EMBER wherever
+it fits, and EMBR or EMR only where the space cannot take the full word. It never shrinks to fit.
+
+| size | word | files in `media/mark/` |
+| --- | --- | --- |
+| 256 px and 512 px | EMBER | `mark-256.png`, `mark-512.png` (flat), `mark-256-wave.png`, `mark-512-wave.png` (waving) |
+| 48 px | EMBR | `mark-48.png` |
+| 32 px and 16 px | EMR | `mark-32.png`, `mark-16.png` |
+
+`social-preview.png` (1280x640) in the repository root is the card for the GitHub repository settings.
 
 ## Build and run
 
@@ -91,7 +111,7 @@ make run        # boot the UEFI path (needs OVMF; or OVMF=/path/OVMF.fd)
 `make run-bios` runs this, which is the command to use with the release image too:
 
 ```sh
-qemu-system-x86_64 -drive format=raw,file=emberix-0.5.25-m5.img -m 256M -serial stdio -no-reboot -display gtk
+qemu-system-x86_64 -drive format=raw,file=emberix-0.5.26-m5.img -m 256M -serial stdio -no-reboot -display gtk
 ```
 
 The image is a raw 1 MiB disk image. Everything also prints to the serial port.
