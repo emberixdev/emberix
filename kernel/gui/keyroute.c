@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <kernel.h>
+#include "keyroute.h"
+#include "apps.h"
+#include "shell.h"
+#include "startmenu.h"
+#include "wm.h"
+#include "../core/win32.h"
+
+static enum gui_key to_gui_key(enum kbd_special k)
+{
+	switch (k) {
+	case KBD_ENTER: return GUI_KEY_ENTER;
+	case KBD_BACKSPACE: return GUI_KEY_BACKSPACE;
+	case KBD_TAB: return GUI_KEY_TAB;
+	case KBD_ESC: return GUI_KEY_ESC;
+	case KBD_UP: return GUI_KEY_UP;
+	case KBD_DOWN: return GUI_KEY_DOWN;
+	case KBD_LEFT: return GUI_KEY_LEFT;
+	case KBD_RIGHT: return GUI_KEY_RIGHT;
+	case KBD_PAGEUP: return GUI_KEY_PAGEUP;
+	case KBD_PAGEDOWN: return GUI_KEY_PAGEDOWN;
+	case KBD_F1: return GUI_KEY_F1;
+	case KBD_F2: return GUI_KEY_F2;
+	case KBD_F3: return GUI_KEY_F3;
+	case KBD_F4: return GUI_KEY_F4;
+	case KBD_F5: return GUI_KEY_F5;
+	case KBD_F6: return GUI_KEY_F6;
+	case KBD_F7: return GUI_KEY_F7;
+	case KBD_F8: return GUI_KEY_F8;
+	case KBD_F9: return GUI_KEY_F9;
+	case KBD_F11: return GUI_KEY_F11;
+	case KBD_F12: return GUI_KEY_F12;
+	default: return GUI_KEY_NONE;
+	}
+}
+
+void keyroute_dispatch(struct kbd_event ev)
+{
+	/* Shift+Up/Down and Ctrl+Up/Down scroll, the way PageUp/PageDown do. A machine whose Page
+	 * keys do not arrive as we expect still has a way to scroll, and plain Up/Down keep their
+	 * meaning (history in the shell). */
+	if ((ev.ctrl || ev.shift) && ev.special == KBD_UP) {
+		ev.special = KBD_PAGEUP;
+		ev.ctrl = false;
+	} else if ((ev.ctrl || ev.shift) && ev.special == KBD_DOWN) {
+		ev.special = KBD_PAGEDOWN;
+		ev.ctrl = false;
+	}
+	/* the Windows key opens the Start menu, which is what it is for */
+	if (ev.special == KBD_SUPER) {
+		startmenu_open();
+		return;
+	}
+	/* Space arrives as a special key, but to an app it is just a character: the shell needs it
+	 * to separate words, and the editor to type one. This is what made Space do nothing. */
+	if (ev.special == KBD_SPACE) {
+		ev.special = KBD_NONE;
+		ev.ch = ' ';
+	}
+	/* Tab belongs to the focused app (the shell completes a command with it). Ctrl+Tab and
+	 * Alt+Tab are the window switcher, which is what Tab used to be. */
+	if (ev.special == KBD_TAB && (ev.ctrl || ev.alt)) {
+		wm_focus_next();
+		return;
+	}
+	struct wm_window *f = wm_focused();
+	/* the Start menu takes the keys while it is the focused window */
+	if (f && f->id == startmenu_window() && startmenu_key(to_gui_key(ev.special)))
+		return;
+	if (f && f->id == contextmenu_window() && contextmenu_key(to_gui_key(ev.special)))
+		return;
+	struct app *a = f ? apps_find_window(f->id) : NULL;
+	if (!a) {
+		/* a window a Win32 program opened has no app behind it: the character goes to its
+		 * window procedure as WM_CHAR (Backspace and Return are characters too) */
+		if (f && f->owner == WIN32_CUP_OWNER) {
+			unsigned ch = ev.ch;
+			if (ev.special == KBD_BACKSPACE)
+				ch = 0x08;
+			else if (ev.special == KBD_ENTER)
+				ch = 0x0D;
+			if (ch && (ev.special == KBD_NONE || ev.special == KBD_BACKSPACE ||
+				   ev.special == KBD_ENTER))
+				(void)win32_type(ch);
+		}
+		return;
+	}
+	enum gui_key k = to_gui_key(ev.special);
+	if (a->kind == APP_SHELL) {
+		if (ev.ctrl && ev.ch && (ev.ch == 'c' || ev.ch == 'C' || ev.ch == 'l' || ev.ch == 'L')) {
+			shell_ctrl(ev.ch);
+			return;
+		}
+		if (k != GUI_KEY_NONE)
+			shell_special(k);
+		else if (ev.special == KBD_NONE && ev.ch)
+			shell_key(ev.ch);
+		return;
+	}
+	if (k != GUI_KEY_NONE && app_special(a, k))
+		return;
+	if (ev.special == KBD_NONE && ev.ch) {
+		if (ev.ctrl && (ev.ch == 's' || ev.ch == 'S'))
+			(void)app_key(a, 19);          /* Ctrl+S saves in the editor */
+		else
+			(void)app_key(a, ev.ch);
+	}
+}

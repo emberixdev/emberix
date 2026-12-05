@@ -1,0 +1,766 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The drawing library and the window manager, on a buffer instead of a screen.
+ *
+ * Every check here reads pixels back out of the surface, so "it drew the window" means the
+ * right pixels changed and the pixels outside it did not.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include "../kernel/gui/surface.h"
+#include "../kernel/gui/wm.h"
+#include "../kernel/gui/theme.h"
+#include "../kernel/gui/text.h"
+#include "../kernel/gui/controls.h"
+#include "harness.h"
+
+#define W 320
+#define H 200
+
+static uint32_t *fb;
+static struct surface screen;
+
+static void reset(void)
+{
+	memset(fb, 0xAA, (size_t)W * H * 4);
+	surf_init(&screen, fb, W, H, W);
+}
+
+static uint32_t at(int x, int y)
+{
+	return fb[(size_t)y * W + (size_t)x];
+}
+
+/* Colour parts, for the checks that care about a colour's character rather than its exact
+ * value: glass is a blur of what is behind it, so "brighter", "bluer" and "not the desktop" are
+ * the properties that can be asserted honestly. */
+static int luma(uint32_t c)
+{
+	return (int)((((c >> 16) & 0xFF) * 30 + ((c >> 8) & 0xFF) * 59 + (c & 0xFF) * 11) / 100);
+}
+
+static int red_of(uint32_t c)
+{
+	return (int)((c >> 16) & 0xFF);
+}
+
+static int blue_of(uint32_t c)
+{
+	return (int)(c & 0xFF);
+}
+
+/* Pixels of exactly one colour in a rectangle: the mark a control draws, as opposed to the
+ * face it draws it on. */
+static int count_colour(int x0, int y0, int w, int h, uint32_t c)
+{
+	int n = 0;
+	for (int py = y0; py < y0 + h; py++)
+		for (int px = x0; px < x0 + w; px++)
+			if (px >= 0 && px < W && py >= 0 && py < H && at(px, py) == c)
+				n++;
+	return n;
+}
+
+/* Pixels in a rectangle that are not the buffer's reset value: "did anything get drawn here". */
+static int ink_in(int x0, int y0, int w, int h)
+{
+	int n = 0;
+	for (int py = y0; py < y0 + h; py++)
+		for (int px = x0; px < x0 + w; px++)
+			if (px >= 0 && px < W && py >= 0 && py < H && at(px, py) != 0xAAAAAAAAu)
+				n++;
+	return n;
+}
+
+int main(void)
+{
+	fb = malloc((size_t)W * H * 4);
+	if (!fb) {
+		fprintf(stderr, "  out of memory\n");
+		return 1;
+	}
+
+	/* ---------- colours ---------- */
+	CHECK(gui_rgb(0x12, 0x34, 0x56) == 0x123456);
+	CHECK(gui_mix(gui_rgb(0, 0, 0), gui_rgb(255, 255, 255), 1, 2) == gui_rgb(127, 127, 127));
+	CHECK(gui_mix(gui_rgb(10, 20, 30), gui_rgb(255, 255, 255), 0, 4) == gui_rgb(10, 20, 30));
+	CHECK(gui_mix(gui_rgb(1, 2, 3), gui_rgb(9, 9, 9), 4, 0) == gui_rgb(1, 2, 3));
+
+	/* ---------- pixels and clipping ---------- */
+	reset();
+	gui_pixel(&screen, 5, 5, 0xFF0000);
+	CHECK(at(5, 5) == 0xFF0000);
+	gui_pixel(&screen, -1, 5, 0x00FF00);
+	gui_pixel(&screen, W, 5, 0x00FF00);
+	gui_pixel(&screen, 5, H, 0x00FF00);
+	CHECK(at(0, 5) != 0x00FF00);                 /* off-screen writes are dropped */
+
+	reset();
+	surf_clip_set(&screen, 10, 10, 20, 20);
+	gui_fill_rect(&screen, 0, 0, 100, 100, 0x112233);
+	CHECK(at(10, 10) == 0x112233);
+	CHECK(at(29, 29) == 0x112233);
+	CHECK(at(30, 30) == 0xAAAAAAAA);             /* outside the clip */
+	CHECK(at(9, 10) == 0xAAAAAAAA);
+	CHECK(at(0, 0) == 0xAAAAAAAA);
+	surf_clip_reset(&screen);
+	gui_fill(&screen, 0x445566);
+	CHECK(at(0, 0) == 0x445566 && at(W - 1, H - 1) == 0x445566);
+
+	/* ---------- frames and lines ---------- */
+	reset();
+	gui_frame(&screen, 10, 10, 11, 11, 0x00FF00);
+	CHECK(at(10, 10) == 0x00FF00 && at(20, 10) == 0x00FF00);
+	CHECK(at(10, 20) == 0x00FF00 && at(20, 20) == 0x00FF00);
+	CHECK(at(15, 10) == 0x00FF00 && at(15, 15) == 0xAAAAAAAA);   /* hollow */
+	reset();
+	gui_line(&screen, 0, 5, 9, 5, 0xFF00FF);
+	CHECK(at(0, 5) == 0xFF00FF && at(9, 5) == 0xFF00FF && at(10, 5) == 0xAAAAAAAA);
+	gui_line(&screen, 3, 0, 3, 4, 0xFFFF00);
+	CHECK(at(3, 0) == 0xFFFF00 && at(3, 4) == 0xFFFF00);
+
+	/* ---------- text ---------- */
+	CHECK(gui_text_width("abc", 3) == 24);
+	CHECK(gui_text_fit(80) == 10);
+	CHECK(gui_text_fit(7) == 0);
+	reset();
+	gui_text(&screen, 0, 0, "A", 1, 0xFFFFFF, 0x000000);
+	/* the glyph covers its whole 8x16 cell: background and ink both land */
+	int lit = 0;
+	for (int y = 0; y < GUI_FONT_H; y++)
+		for (int x = 0; x < GUI_FONT_W; x++) {
+			CHECK(at(x, y) == 0xFFFFFF || at(x, y) == 0x000000);
+			if (at(x, y) == 0xFFFFFF)
+				lit++;
+		}
+	CHECK(lit > 10 && lit < 100);
+	CHECK(at(8, 0) == 0xAAAAAAAA);                /* the next cell is untouched */
+
+	reset();
+	gui_text(&screen, 0, 0, " ", 1, 0xFFFFFF, GUI_TRANSPARENT);
+	CHECK(at(0, 0) == 0xAAAAAAAA);                /* transparent background leaves it alone */
+	/* a character outside ASCII prints as '?' rather than nothing */
+	reset();
+	gui_text(&screen, 0, 0, "\x01", 1, 0xFFFFFF, 0x000000);
+	CHECK(at(0, 0) == 0x000000 || at(0, 0) == 0xFFFFFF);
+
+	/* ---------- windows: geometry ---------- */
+	wm_init(W, H);
+	CHECK(wm_screen_width() == W && wm_screen_height() == H);
+	CHECK(wm_count() == 0);
+	CHECK(wm_focused() == NULL);
+	struct wm_window *a = wm_open("one", 20, 30, 100, 80, 0, false);
+	CHECK(a != NULL);
+	CHECK(a->id == 1 && a->x == 20 && a->y == 30 && a->w == 100 && a->h == 80);
+	CHECK(wm_focused() == a);
+	/* a window that can scroll reserves the scrollbar's strip, so text never wraps under it */
+	CHECK(wm_content_cols(a) == (100 - 2 * WM_PAD - 2 * WM_BORDER - WM_SCROLL_W) / GUI_FONT_W);
+	CHECK(wm_visible_rows(a) == (80 - WM_TITLE_H - 2 * WM_PAD - 2 * WM_BORDER) / WM_LINE_H);
+
+	/* a window is never left hanging off the screen */
+	struct wm_window *off = wm_open("edge", W - 5, H - 5, 100, 80, 0, false);
+	CHECK(off->x + off->w <= W);
+	CHECK(off->y + off->h <= H - WM_STATUS_H);
+	CHECK(off->y >= WM_TOP_BAR);
+	wm_close(off->id);
+	struct wm_window *neg = wm_open("negative", -50, -50, 100, 80, 0, false);
+	CHECK(neg->x == 0 && neg->y == WM_TOP_BAR);
+	wm_close(neg->id);
+
+	/* a title longer than the window is truncated, not overflowed */
+	struct wm_window *t = wm_open("a title that is far too long for the window", 0, 0, 60, 60, 0, false);
+	CHECK(strlen(t->title) == WM_TITLE_MAX);
+	wm_close(t->id);
+
+	/* ---------- windows: z-order, hit testing, focus ---------- */
+	CHECK(wm_count() == 1);
+	struct wm_window *b = wm_open("two", 40, 50, 100, 80, 0, false);
+	CHECK(wm_count() == 2);
+	CHECK(wm_at(0) == a && wm_at(1) == b);
+	CHECK(wm_hit(45, 55) == b);                    /* the top window wins */
+	CHECK(wm_hit(25, 35) == a);
+	CHECK(wm_hit(5, 5) == NULL);                   /* the bar is not a window */
+	/* raising moves the struct, so from here on the test finds windows by id */
+	int a_id = a->id, b_id = b->id;
+	wm_raise(a_id);
+	CHECK(wm_at(1)->id == a_id && wm_at(0)->id == b_id);
+	CHECK(wm_hit(45, 55)->id == a_id);
+	CHECK(wm_focused()->id == a_id);
+	wm_focus_next();
+	CHECK(wm_focused()->id == b_id);
+	CHECK(wm_close(b_id));
+	CHECK(wm_count() == 1);
+	CHECK(wm_focused()->id == a_id);
+	CHECK(!wm_close(999));
+	a = wm_find(a_id);
+	CHECK(a != NULL);
+
+	/* ---------- windows: text, wrapping, scrolling ---------- */
+	wm_clear(a);
+	wm_write_line(a, "hello");
+	CHECK(strcmp(a->line[0], "hello") == 0);
+	CHECK(a->lines == 1);
+	CHECK(!a->typing);
+	wm_write_line(a, "world");
+	CHECK(a->lines == 2 && strcmp(a->line[1], "world") == 0);
+	CHECK(strcmp(a->line[0], "hello") == 0);       /* the first line is still there */
+
+	unsigned cols = wm_content_cols(a);
+	char long_line[200];
+	memset(long_line, 'x', sizeof(long_line) - 1);
+	long_line[sizeof(long_line) - 1] = '\0';
+	wm_clear(a);
+	wm_write(a, long_line, cols + 5);
+	CHECK(strlen(a->line[0]) == cols);              /* wrapped at the content width */
+	CHECK(a->lines >= 2);
+	CHECK(a->col == 5);
+
+	wm_clear(a);
+	for (int i = 0; i < (int)WM_MAX_LINES + 10; i++) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "line %d", i);
+		wm_write_line(a, buf);
+	}
+	CHECK(a->lines <= WM_MAX_LINES);
+	CHECK(a->first > 0);                            /* it scrolled to the end */
+	CHECK(strncmp(a->line[a->lines - 1], "line ", 5) == 0);
+
+	/* typing and backspace */
+	wm_clear(a);
+	wm_begin_line(a);
+	wm_putc(a, 'a');
+	wm_putc(a, 'b');
+	CHECK(strcmp(a->line[a->lines - 1], "ab") == 0);
+	wm_backspace(a);
+	CHECK(strcmp(a->line[a->lines - 1], "a") == 0);
+	wm_backspace(a);
+	wm_backspace(a);
+	CHECK(strcmp(a->line[a->lines - 1], "") == 0);
+
+	/* ---------- owners ---------- */
+	struct wm_window *o1 = wm_open("cup 7", 0, 0, 80, 60, 7, false);
+	struct wm_window *o2 = wm_open("cup 7 again", 0, 0, 80, 60, 7, false);
+	CHECK(o1 && o2 && wm_owner_window(7) == o1);
+	wm_close_owner(7);
+	CHECK(wm_owner_window(7) == NULL);
+	wm_close_owner(0);                              /* the kernel's own windows are not closed */
+
+	/* ---------- rendering: the desktop and the taskbar ---------- */
+	wm_init(W, H);
+	theme_init();
+	wm_set_banner("Emberix");
+	wm_set_status("ready");
+	wm_set_clock("12:00");
+	wm_set_start("Hearth", NULL);
+	CHECK(strcmp(wm_status_text(), "ready") == 0);
+	const struct gui_theme *th = theme_current();
+	reset();
+	wm_render(&screen);
+	CHECK(at(W / 2, H / 2) == th->desktop);                 /* the desktop */
+	/* The taskbar is glass: the blurred wallpaper under it, tinted with the theme's bar
+	 * gradient and lit along its top edge. A glass pixel is a blur of whatever is behind it, so
+	 * the checks below are the properties that matter rather than a formula that would have to
+	 * be rewritten whenever the blur changes. */
+	uint32_t bar_mid = at(W / 2, H - WM_TASKBAR_H + 15);
+	CHECK(bar_mid != th->desktop);                    /* the bar is not the bare desktop */
+	CHECK(luma(at(W / 2, H - WM_TASKBAR_H)) > luma(bar_mid) + 10);   /* the lit top edge */
+	CHECK(wm_sidebar_width() == 0);                          /* too narrow a screen for one */
+	/* the start orb is round and blue: its own corner is the bar behind it, its middle is not
+	 * the bar and leans blue */
+	int od = WM_TASKBAR_H - 6;
+	int ox = WM_PAD, oy = H - WM_TASKBAR_H + 3;
+	uint32_t orb_corner = at(ox, oy);
+	/* the middle of the orb now carries the white start mark, so the blue field is sampled just
+	 * inside its left edge */
+	uint32_t orb_mid = at(ox + 3, oy + od / 2);
+	CHECK(orb_corner != orb_mid);
+	CHECK(blue_of(orb_mid) > red_of(orb_mid) + 30);
+	CHECK(blue_of(orb_mid) > blue_of(orb_corner));
+	/* the clock is drawn at the right end, in white over the bar */
+	int clock_ink = 0;
+	for (int px = W - 70; px < W - 2; px++)
+		for (int py = H - WM_TASKBAR_H + 5; py < H - 4; py++)
+			if (luma(at(px, py)) > luma(bar_mid) + 60)
+				clock_ink++;
+	CHECK(clock_ink > 10);
+	/* the version banner is a watermark on the desktop, above the taskbar */
+	int banner_ink = 0;
+	for (int px = W - 120; px < W - 8; px++)
+		if (at(px, H - WM_TASKBAR_H - 16) != th->desktop)
+			banner_ink++;
+	CHECK(banner_ink > 0);
+
+	/* ---------- rendering: a window ---------- */
+	struct wm_window *w = wm_open("Window", 30, 40, 120, 90, 0, false);
+	wm_write_line(w, "inside");
+	reset();
+	wm_render(&screen);
+	/* rounded corners: the window's outer corner pixels show no frame */
+	CHECK(at(30, 40) == th->desktop);
+	CHECK(at(30 + 120 - 1, 40) != th->frame_focus &&
+	      at(30 + 120 - 1, 40) != th->title_focus_top);
+	/* the focused border ring runs down the sides */
+	CHECK(at(30, 40 + 50) == th->frame_focus);
+	CHECK(at(30 + 120 - 1, 40 + 50) == th->frame_focus);
+	/* the title bar is the focused gradient, light end at the top, inside the frame */
+	CHECK(at(90, 40 + WM_BORDER) == th->title_focus_top);
+	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == th->title_focus_bottom);
+	/* the body keeps the window colour */
+	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H + 30) == th->window_bg);
+	/* a soft shadow sits to the right and below: darker than the desktop */
+	uint32_t sh = at(30 + 120 + 2, 40 + 45);
+	CHECK(sh != th->desktop);
+	CHECK((sh & 0xFF) < (th->desktop & 0xFF));
+	CHECK(((sh >> 8) & 0xFF) <= ((th->desktop >> 8) & 0xFF));
+	/* nothing was painted past the shadow's reach */
+	CHECK(at(29, 40) == th->desktop);
+	CHECK(at(30 + 120 + 6, 40 + 45) == th->desktop);
+	CHECK(at(60, 40 + 90 + 6) == th->desktop);
+	/* the text landed in the content area */
+	int cx, cy, cw, ch;
+	wm_content_rect(w, &cx, &cy, &cw, &ch);
+	int ink = 0;
+	for (int py = cy; py < cy + WM_LINE_H; py++)
+		for (int px = cx; px < cx + 60; px++)
+			if (at(px, py) != th->window_bg)
+				ink++;
+	CHECK(ink > 20);
+
+	/* an unfocused window draws with the plain frame and the quiet title gradient */
+	struct wm_window *u = wm_open("Other", 100, 100, 100, 70, 0, false);
+	CHECK(wm_focused() == u);
+	reset();
+	wm_render(&screen);
+	CHECK(at(100, 100 + 40) == th->frame_focus);            /* the focused one is now this */
+	CHECK(at(30, 40 + 50) == th->frame);                    /* the other is not */
+	CHECK(at(90, 40 + WM_BORDER) == th->title_top);
+	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == th->title_bottom);
+	wm_close(u->id);
+
+	/* a dialog takes the dialog border and draws a right-aligned OK button */
+	struct wm_window *d = wm_open("Error", 50, 60, 140, 80, 0, true);
+	CHECK(d->dialog);
+	reset();
+	wm_render(&screen);
+	CHECK(at(50 + 70, 60) == th->dialog_frame);             /* top edge, off the corners */
+	int bw = fnt_width(&font_ui, "OK", 2) + 24;
+	int bx = 50 + 140 - WM_BORDER - WM_PAD - bw;
+	int by = 60 + 80 - WM_BORDER - WM_PAD - (WM_BTN_ROW - 8);
+	CHECK(at(bx + bw / 2, by + 2) ==
+	      gui_mix(th->button_hi, th->button_lo, 1, WM_BTN_ROW - 8 - 3));
+	CHECK(at(60, 60 + 80 - WM_BORDER - WM_PAD - 4) == th->window_bg); /* left of the button */
+	wm_close(d->id);
+
+	/* a row icon draws at the left of its line and the text shifts right */
+	static uint32_t icon_px[16 * 16];
+	for (int i = 0; i < 16 * 16; i++)
+		icon_px[i] = 0xFFFF0000u;
+	struct image icon = { 16, 16, icon_px, 16 * 16 };
+	wm_clear(w);
+	wm_write_line(w, "file.txt");
+	wm_set_line_icon(w, &icon);
+	reset();
+	wm_render(&screen);
+	wm_content_rect(w, &cx, &cy, &cw, &ch);
+	CHECK(at(cx + 8, cy + 8) == 0xFFFF0000u);
+	int moved = 0;
+	for (int py = cy; py < cy + WM_LINE_H; py++)
+		for (int px = cx + WM_ICON + WM_PAD; px < cx + 70; px++)
+			if (at(px, py) != th->window_bg)
+				moved++;
+	CHECK(moved > 10);                                  /* the text moved right */
+	/* the caret follows the proportional width of what is typed */
+	wm_clear(w);
+	wm_begin_line(w);
+	wm_putc(w, 'i');
+	wm_putc(w, 'w');
+	reset();
+	wm_render(&screen);
+	int caret_x = cx + fnt_width(&font_mono, "iw", 2);
+	CHECK(at(caret_x, cy + WM_LINE_H - 3) == th->accent);
+
+	/* ---------- the glass primitives: a translucent fill and a box blur ---------- */
+	{
+		static uint32_t px[64 * 64];
+		static uint32_t buf[64];
+		struct surface s2;
+		surf_init(&s2, px, 64, 64, 64);
+		gui_fill(&s2, 0x000000u);
+		gui_blend_rect(&s2, 0, 0, 8, 8, 0xFFFFFFu, 0);
+		CHECK(px[0] == 0x000000u);
+		gui_blend_rect(&s2, 0, 0, 8, 8, 0xFFFFFFu, 255);
+		CHECK(px[0] == 0xFFFFFFu);
+		gui_fill(&s2, 0x000000u);
+		gui_blend_rect(&s2, 0, 0, 8, 8, 0xFFFFFFu, 128);
+		CHECK(((px[0] >> 16) & 0xFF) >= 120 && ((px[0] >> 16) & 0xFF) <= 136);
+		gui_fill(&s2, 0x000000u);
+		surf_clip_set(&s2, 0, 0, 4, 4);
+		gui_blend_rect(&s2, 0, 0, 16, 16, 0xFFFFFFu, 255);
+		CHECK(px[0] == 0xFFFFFFu);
+		CHECK(px[5] == 0x000000u);
+		surf_clip_reset(&s2);
+
+		/* an edge inside the blurred rectangle is what a blur acts on: the rectangle's own
+		 * border is replicated, so it stays as it was */
+		gui_fill(&s2, 0x000000u);
+		gui_fill_rect(&s2, 26, 26, 12, 12, 0xFFFFFFu);
+		gui_box_blur(&s2, 16, 16, 32, 32, 4, buf);
+		uint32_t just_out = px[28 * 64 + 24];      /* beside the white square */
+		CHECK(just_out != 0x000000u);              /* black picked up some white */
+		CHECK(((just_out >> 16) & 0xFF) < 0xC0);   /* but it is not white either */
+		CHECK(px[32 * 64 + 32] == 0xFFFFFFu);      /* the middle of the square holds */
+		CHECK(px[15 * 64 + 15] == 0x000000u);      /* outside the rectangle: untouched */
+		CHECK(px[50 * 64 + 50] == 0x000000u);
+		/* radius 0 and a negative radius do nothing */
+		gui_fill(&s2, 0x000000u);
+		gui_fill_rect(&s2, 26, 26, 12, 12, 0xFFFFFFu);
+		gui_box_blur(&s2, 16, 16, 32, 32, 0, buf);
+		CHECK(px[28 * 64 + 24] == 0x000000u);
+		gui_box_blur(&s2, 16, 16, 32, 32, -3, buf);
+		CHECK(px[28 * 64 + 24] == 0x000000u);
+		/* a huge radius is clamped and still works */
+		gui_box_blur(&s2, 16, 16, 32, 32, 9999, buf);
+		CHECK(px[28 * 64 + 24] != 0x000000u);
+		gui_box_blur(&s2, 16, 16, 32, 32, 4, NULL);
+		gui_box_blur(&s2, -100, -100, 4, 4, 4, buf);
+		gui_box_blur(NULL, 0, 0, 4, 4, 4, buf);
+	}
+
+	/* ---------- the glass frame ---------- */
+	{
+		static uint32_t wp[64 * 48];
+		for (int y = 0; y < 48; y++)
+			for (int x = 0; x < 64; x++)
+				wp[y * 64 + x] = 0xFF000000u | ((uint32_t)(x * 4) << 16) |
+						 ((uint32_t)(y * 5) << 8) | 0x20u;
+		struct image wall = { 64, 48, wp, 64 * 48 };
+		uint32_t *gp = malloc(640 * 480 * 4);
+		struct surface g;
+		CHECK(gp != NULL);
+		surf_init(&g, gp, 640, 480, 640);
+		wm_init(640, 480);
+		wm_set_wallpaper(&wall);
+		CHECK(wm_glass() == false);            /* off until it is asked for */
+		wm_render(&g);
+		uint32_t bare_corner = gp[30 * 640 + 40];   /* the wallpaper, no window on it */
+		uint32_t bare_ring = gp[60 * 640 + 42];
+		struct wm_window *gw = wm_open("Glass", 40, 30, 320, 200, 0, false);
+		CHECK(gw != NULL);
+		wm_render(&g);
+		uint32_t classic_corner = gp[30 * 640 + 40];
+		uint32_t classic_ring = gp[60 * 640 + 42];
+		uint32_t classic_bar = gp[40 * 640 + 200];
+		uint32_t classic_inside = gp[34 * 640 + 44];
+		wm_set_glass(true);
+		CHECK(wm_glass() == true);
+		wm_render(&g);
+		uint32_t glass_corner = gp[30 * 640 + 40];
+		uint32_t glass_ring = gp[60 * 640 + 42];
+		uint32_t glass_bar = gp[40 * 640 + 200];
+		uint32_t glass_inside = gp[34 * 640 + 44];
+		/* the desktop's own wallpaper sampling, for comparison with the cached copy */
+		CHECK(bare_corner == wp[3 * 64 + 4]);
+		/* the classic frame's rounded corner is transparent, so the wallpaper shows there too */
+		CHECK(classic_corner == bare_corner);
+		CHECK(glass_ring != classic_ring);     /* the frame is the wallpaper now */
+		CHECK(glass_bar != classic_bar);       /* so is the title bar */
+		/* The rounded corner is a cut in the glass: the pixel saved from the screen before the
+		 * window was drawn shows through unchanged, which is the desktop that was there. */
+		CHECK(glass_corner == bare_corner);
+		/* a pixel inside the round is glass, not the picture */
+		CHECK(glass_inside != wp[4 * 64 + 4]);
+		CHECK(glass_inside != classic_inside);
+		/* and the ring is neither the wallpaper nor the opaque frame: it is blurred and tinted */
+		CHECK(glass_ring != bare_ring);
+		/* switching it off draws exactly what it drew before */
+		wm_set_glass(false);
+		wm_render(&g);
+		CHECK(gp[60 * 640 + 42] == classic_ring);
+		CHECK(gp[40 * 640 + 200] == classic_bar);
+		CHECK(gp[34 * 640 + 44] == classic_inside);
+		/* with no wallpaper there is nothing to blur: the classic frame comes back */
+		wm_set_wallpaper(NULL);
+		wm_set_glass(true);
+		wm_render(&g);
+		CHECK(gp[60 * 640 + 42] == classic_ring);
+		CHECK(gp[40 * 640 + 200] == classic_bar);
+		free(gp);
+	}
+
+	/* ---------- the animations ---------- */
+	{
+		wm_init(640, 480);
+		wm_set_glass(false);
+		wm_set_animations(false);
+		struct wm_window *still = wm_open("Still", 100, 100, 200, 120, 0, false);
+		CHECK(still != NULL);
+		CHECK(!wm_animating());                /* off: nothing moves */
+		int ax = 0, ay = 0, aw = 0, ah = 0;
+		wm_draw_rect(still, &ax, &ay, &aw, &ah);
+		CHECK(ax == still->x && aw == still->w);
+
+		wm_set_animations(true);
+		CHECK(wm_animations() == true);
+		wm_tick(1000);
+		struct wm_window *moves = wm_open("Moves", 200, 120, 240, 160, 0, false);
+		CHECK(moves != NULL);
+		CHECK(wm_animating());
+		wm_draw_rect(moves, &ax, &ay, &aw, &ah);
+		CHECK(aw < moves->w && ah < moves->h); /* it opens from a smaller frame */
+		CHECK(ax > moves->x && ay > moves->y); /* about its own centre */
+		CHECK(ax + aw < moves->x + moves->w);
+		wm_tick(1075);                         /* half way */
+		int bx = 0, by = 0, bw = 0, bh = 0;
+		wm_draw_rect(moves, &bx, &by, &bw, &bh);
+		CHECK(bw > aw && bw < moves->w);       /* growing towards the final size */
+		CHECK(bh > ah && bh < moves->h);
+		wm_tick(1000 + 150);                   /* the animation's own length */
+		CHECK(!wm_animating());
+		wm_draw_rect(moves, &ax, &ay, &aw, &ah);
+		CHECK(ax == moves->x && ay == moves->y && aw == moves->w && ah == moves->h);
+
+		/* closing: the window stays while it shrinks, and leaves when it is done */
+		int id = moves->id;
+		int final_w = moves->w;
+		CHECK(wm_close_animated(id));
+		CHECK(wm_find(id) != NULL);
+		CHECK(wm_animating());
+		wm_tick(1000 + 150 + 40);
+		struct wm_window *shrinking = wm_find(id);
+		CHECK(shrinking != NULL);
+		wm_draw_rect(shrinking, &ax, &ay, &aw, &ah);
+		CHECK(aw < final_w);
+		wm_tick(1000 + 150 + 150);
+		CHECK(wm_find(id) == NULL);
+		CHECK(!wm_animating());
+
+		/* switching animations off mid-flight leaves every window at its own rectangle */
+		wm_tick(2000);
+		struct wm_window *mid = wm_open("Mid", 60, 60, 200, 120, 0, false);
+		CHECK(mid != NULL);
+		CHECK(wm_animating());
+		wm_set_animations(false);
+		CHECK(!wm_animating());
+		wm_draw_rect(mid, &ax, &ay, &aw, &ah);
+		CHECK(ax == mid->x && aw == mid->w);
+
+		/* a window that is already closing leaves at once when the animations are switched off:
+		 * nothing would ever move it again */
+		wm_set_animations(true);
+		wm_tick(3500);
+		struct wm_window *stuck = wm_open("Stuck", 70, 70, 200, 120, 0, false);
+		CHECK(stuck != NULL);
+		int stuck_id = stuck->id;
+		wm_tick(4000);
+		CHECK(wm_close_animated(stuck_id));
+		CHECK(wm_find(stuck_id) != NULL);
+		wm_set_animations(false);
+		CHECK(wm_find(stuck_id) == NULL);
+		CHECK(!wm_animating());
+		wm_set_animations(false);
+
+		/* a window with animations off closes at once, and one that is already closing closes
+		 * at once too */
+		int still_id = still->id;
+		CHECK(wm_close(still_id));
+		CHECK(wm_find(still_id) == NULL);
+		wm_set_animations(true);
+		wm_tick(3000);
+		struct wm_window *twice = wm_open("Twice", 80, 80, 200, 120, 0, false);
+		CHECK(twice != NULL);
+		int tid = twice->id;
+		CHECK(wm_close_animated(tid));
+		CHECK(wm_close_animated(tid));         /* asking twice must not leave a ghost */
+		wm_tick(3000 + 400);
+		CHECK(wm_find(tid) == NULL);
+		wm_set_animations(false);
+	}
+
+	/* ---------- the controls ---------- */
+	{
+		reset();
+		ui_button(&screen, 10, 10, 90, 24, "OK", UI_BTN_NORMAL);
+		uint32_t face = at(55, 22);
+		CHECK(face != 0xAAAAAAAAu);
+		CHECK(ink_in(101, 8, 80, 30) == 0);        /* nothing outside the button */
+		reset();
+		ui_button(&screen, 10, 10, 90, 24, "OK", UI_BTN_PRESSED);
+		CHECK(at(55, 22) != face);                  /* the pressed face is a different colour */
+		/* a label too long for its box is cut at a character boundary, never drawn past it */
+		reset();
+		ui_button(&screen, 10, 10, 50, 24, "a label far too long for this button", UI_BTN_NORMAL);
+		CHECK(ink_in(62, 8, 60, 30) == 0);
+		/* the text field: white inside, a dark 1 px border, a caret only when focused */
+		reset();
+		ui_textfield(&screen, 10, 10, 120, 22, "hello", 5, 5, true);
+		CHECK(at(70, 20) == 0xFFFFFFu);
+		CHECK(at(10, 20) == 0x7C848Eu);
+		/* the caret is ink of its own: the focused field has more non-white pixels in it */
+		int field_focused = count_colour(11, 11, 118, 20, 0xFFFFFFu);
+		reset();
+		ui_textfield(&screen, 10, 10, 120, 22, "hello", 5, -1, false);
+		CHECK(count_colour(11, 11, 118, 20, 0xFFFFFFu) > field_focused);
+		/* a value longer than the box shows its tail, inside the box */
+		reset();
+		ui_textfield(&screen, 10, 10, 60, 22, "a very long value indeed", 24, 24, true);
+		CHECK(ink_in(71, 8, 40, 26) == 0);
+		/* the check box and the radio put their mark inside their own box */
+		reset();
+		ui_checkbox(&screen, 10, 10, "on", false, false);
+		CHECK(count_colour(10, 10, 15, 22, 0x1E5F9Eu) == 0);   /* no tick when clear */
+		reset();
+		ui_checkbox(&screen, 10, 10, "on", true, false);
+		CHECK(count_colour(10, 10, 15, 22, 0x1E5F9Eu) > 8);    /* a tick when checked */
+		reset();
+		ui_radio(&screen, 10, 10, "x", false, false);
+		CHECK(count_colour(10, 10, 15, 22, 0x1E5F9Eu) == 0);   /* no dot when unchosen */
+		reset();
+		ui_radio(&screen, 10, 10, "x", true, false);
+		CHECK(count_colour(10, 10, 15, 22, 0x1E5F9Eu) > 8);    /* a dot when chosen */
+		/* a menu panel grows with its rows and draws its own border */
+		reset();
+		const char *const items[] = {"New", "-", "Close"};
+		int mh = ui_menu(&screen, 10, 10, 100, items, 3, 0);
+		CHECK(mh > 2 * UI_ROW_H);
+		CHECK(at(10, 10) != 0xAAAAAAAAu);
+	}
+
+	/* ---------- the Aero frame, the caption buttons and maximise ---------- */
+	{
+		static uint32_t wall[64 * 48];
+		for (int i = 0; i < 64 * 48; i++)
+			wall[i] = gui_rgb((uint8_t)(i & 0xFF), 0x30, 0x60);
+		struct image wimg;
+		memset(&wimg, 0, sizeof(wimg));
+		wimg.w = 64;
+		wimg.h = 48;
+		wimg.px = wall;
+		wimg.cap_px = 64 * 48;
+		wm_init(W, H);
+		wm_set_wallpaper(&wimg);
+		wm_set_glass(true);
+		wm_set_banner("Emberix");
+		wm_set_clock("12:00");
+		wm_set_start("Hearth", NULL);
+		struct wm_window *g = wm_open("Glass", 20, 20, 180, 120, 0, false);
+		CHECK(g != NULL);
+		int gid = g->id;
+		reset();
+		wm_render(&screen);
+		/* The frame is glass over the wallpaper and the bar carries the shape measured off the
+		 * Windows 7 reference: a dark top edge, a light band two thirds down, a shade darker
+		 * again where it meets the client. Sampled left of the centred title. */
+		int sx = 20 + WM_BORDER + 10;
+		uint32_t f_top = at(sx, 20 + WM_BORDER + 1);
+		uint32_t f_mid = at(sx, 20 + WM_BORDER + WM_TITLE_H * 3 / 5);
+		uint32_t f_bot = at(sx, 20 + WM_BORDER + WM_TITLE_H - 2);
+		CHECK(f_top != th->window_bg);
+		CHECK(luma(f_mid) > luma(f_top));
+		CHECK(luma(f_mid) > luma(f_bot));
+		CHECK(at(110, 20 + WM_BORDER + WM_TITLE_H + 50) == th->window_bg);
+		/* three separate caption buttons in the bar, in Windows' order, and the close one is
+		 * the rightmost */
+		int bx0, by0, bw0, bh0, bx1, by1, bw1, bh1, bx2, by2, bw2, bh2;
+		CHECK(wm_caption_rect(gid, 0, &bx0, &by0, &bw0, &bh0));
+		CHECK(wm_caption_rect(gid, 1, &bx1, &by1, &bw1, &bh1));
+		CHECK(wm_caption_rect(gid, 2, &bx2, &by2, &bw2, &bh2));
+		CHECK(bx0 < bx1 && bx1 < bx2);
+		CHECK(bx2 + bw2 <= 20 + 180);
+		CHECK(by0 >= 20 && by0 + bh0 <= 20 + WM_BORDER + WM_TITLE_H);
+		/* three buttons side by side in one capsule: adjacent, never overlapping, and each
+		 * one wide enough to hold its glyph */
+		CHECK(bx1 >= bx0 + bw0 && bx2 >= bx1 + bw1);
+		CHECK(bw0 >= 20 && bw1 >= 20 && bw2 >= 20);
+		/* the pointer over the close button turns it red */
+		wm_mouse_move(bx2 + bw2 / 2, by2 + bh2 / 3);
+		reset();
+		wm_render(&screen);
+		uint32_t close_face = at(bx2 + bw2 / 2, by2 + bh2 / 4);
+		CHECK(red_of(close_face) > blue_of(close_face) + 60);
+		/* and a click there closes the window */
+		wm_mouse_buttons(bx2 + bw2 / 2, by2 + bh2 / 2, true, false);
+		wm_mouse_buttons(bx2 + bw2 / 2, by2 + bh2 / 2, false, false);
+		CHECK(wm_find(gid) == NULL);
+		/* the maximise button fills the desktop, and the same click puts it back */
+		struct wm_window *m = wm_open("Max", 40, 30, 120, 100, 0, false);
+		CHECK(m != NULL);
+		int mid = m->id;
+		int mx, my, mw, mh;
+		CHECK(wm_caption_rect(mid, 1, &mx, &my, &mw, &mh));
+		wm_mouse_buttons(mx + mw / 2, my + mh / 2, true, false);
+		wm_mouse_buttons(mx + mw / 2, my + mh / 2, false, false);
+		struct wm_window *mm = wm_find(mid);
+		CHECK(mm != NULL && wm_maximized(mm));
+		CHECK(mm && mm->x == 0 && mm->y == 0 && mm->w == W && mm->h == H - WM_TASKBAR_H);
+		CHECK(wm_caption_rect(mid, 1, &mx, &my, &mw, &mh));
+		wm_mouse_buttons(mx + mw / 2, my + mh / 2, true, false);
+		wm_mouse_buttons(mx + mw / 2, my + mh / 2, false, false);
+		mm = wm_find(mid);
+		CHECK(mm && !wm_maximized(mm));
+		CHECK(mm && mm->x == 40 && mm->y == 30 && mm->w == 120 && mm->h == 100);
+		/* an unfocused window's glass is not the focused one's */
+		struct wm_window *f2 = wm_open("Other", 30, 60, 120, 80, 0, false);
+		CHECK(f2 != NULL);
+		reset();
+		wm_render(&screen);
+		/* the same point of the bar on each: the unfocused window's glass is the greyed
+		 * one, so the two frames cannot be the same colour */
+		CHECK(at(40 + WM_BORDER + 10, 30 + WM_BORDER + 6) !=
+		      at(30 + WM_BORDER + 10, 60 + WM_BORDER + 6));
+		wm_close(mid);
+		wm_close(f2->id);
+		wm_set_glass(false);
+		wm_set_wallpaper(NULL);
+	}
+
+	/* ---------- the sidebar: inside its panel, and no line on top of another ---------- */
+	{
+		enum { BW = 800, BH = 480 };
+		uint32_t *big = malloc((size_t)BW * BH * 4);
+		CHECK(big != NULL);
+		if (big) {
+			struct surface bs;
+			surf_init(&bs, big, BW, BH, BW);
+			wm_init(BW, BH);
+			wm_set_glass(false);
+			wm_set_banner("Emberix 0.5.25-m5");
+			wm_set_clock("12:00");
+			wm_set_status("a status line long enough that it has to wrap several times inside "
+				      "its card, which is exactly the case that used to run out of the "
+				      "panel and over the wallpaper behind it");
+			wm_set_mods("shift ctrl");
+			wm_set_perf("61 fps");
+			wm_set_key_debug("sc 1e");
+			wm_render(&bs);
+			int sw = wm_sidebar_width();
+			CHECK(sw > 0);
+			int px0 = BW - sw - 8;
+			/* none of the panel's own white text is drawn left of the panel */
+			int outside = 0;
+			for (int py = 0; py < BH - WM_TASKBAR_H; py++)
+				for (int px = 0; px < px0 - 1; px++)
+					if (bs.px[(size_t)py * BW + px] == 0xFFFFFFu)
+						outside++;
+			CHECK(outside == 0);
+			/* and none below it */
+			int below = 0;
+			for (int py = 8 + (BH - WM_TASKBAR_H - 16); py < BH - WM_TASKBAR_H; py++)
+				for (int px = px0; px < BW; px++)
+					if (bs.px[(size_t)py * BW + px] == 0xFFFFFFu)
+						below++;
+			CHECK(below == 0);
+			/* the panel did draw its text: white ink inside the status card */
+			int inside = 0;
+			for (int py = 70; py < 185; py++)
+				for (int px = px0; px < BW; px++)
+					if (bs.px[(size_t)py * BW + px] == 0xFFFFFFu)
+						inside++;
+			CHECK(inside > 20);
+			free(big);
+		}
+	}
+
+	free(fb);
+	TEST_DONE();
+}

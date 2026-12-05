@@ -1,0 +1,1862 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <kernel.h>
+#include "win32.h"
+#include "pe.h"
+#include "../gui/apps.h"
+#include "../gui/wm.h"
+#include "../gui/surface.h"
+#include "msgq.h"
+#include "ltrans.h"
+#include "dll.h"
+#include "../route/apimap.h"
+#include "../gpu/glapi.h"
+
+#ifdef HOST_TEST
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#endif
+
+#ifndef HOST_TEST
+#include "pe_load.h"
+#include "dll.h"
+#include "../mm/vmm.h"
+#include "../mm/heap.h"
+/*
+ * The kernel runs a Win32 program the way the test bed does: its own code, in ring 0, with
+ * every import bound to the personality's functions below. That is NOT isolated: a program can
+ * write anywhere. It lives in one fixed arena the linker maps read/write/execute (the rest of
+ * memory is never executable), and runs on a stack of its own. The ring-3 route (win32_start_in_cup)
+ * is still there for programs whose imports are `syscall` stubs.
+ */
+#define snprintf ksnprintf
+#include "kjmp.h"
+#define jmp_buf kjmp_buf
+#define setjmp ksetjmp
+#define longjmp klongjmp
+extern char __pexec_start[], __pexec_end[];
+static uint8_t pe_stack[65536] __attribute__((aligned(16)));
+#endif
+
+/* ---------- the import table, walked the same way in both paths ---------- */
+
+struct win32_import {
+	char dll[32];
+	char name[48];
+	uint32_t iat_rva;
+	uint32_t slot;                 /* which entry of that DLL's IAT */
+};
+
+static void read_name(const uint8_t *image, size_t size, const struct pe_image *img, uint32_t rva,
+		      char *out, size_t cap)
+{
+	size_t n = 0;
+	for (;;) {
+		uint32_t off = pe_rva_to_off(img, rva + (uint32_t)n, 1);
+		if (off == PE_OFF_NONE || off >= size || n + 1 >= cap)
+			break;
+		char c = (char)image[off];
+		if (!c)
+			break;
+		out[n++] = c;
+	}
+	out[n] = '\0';
+}
+
+/* Fill `list` with every imported function, in the order the image lists them. */
+/* How many imports one image may have. A hand-written test program uses about 32; a real GL
+ * program imports a good many more, and a silent truncation here would leave IAT entries pointing
+ * at nothing, so the number is stated once and the loader refuses to bind past it. */
+#define WIN32_MAX_IMPORTS 48
+
+static unsigned walk_imports(const uint8_t *image, size_t size, const struct pe_image *img,
+			     struct win32_import *list, unsigned max)
+{
+	uint32_t dsz = 0;
+	uint32_t dir = pe_dir_off(img, PE_DIR_IMPORT, &dsz);
+	if (dir == PE_OFF_NONE || dir >= size)
+		return 0;
+	unsigned n = 0;
+	for (unsigned d = 0; d < 32 && n < max; d++) {
+		uint32_t at = dir + d * 20;
+		if (at + 20 > size)
+			break;
+		uint32_t int_rva = (uint32_t)image[at] | ((uint32_t)image[at + 1] << 8) |
+				   ((uint32_t)image[at + 2] << 16) | ((uint32_t)image[at + 3] << 24);
+		uint32_t name_rva = (uint32_t)image[at + 12] | ((uint32_t)image[at + 13] << 8) |
+				    ((uint32_t)image[at + 14] << 16) |
+				    ((uint32_t)image[at + 15] << 24);
+		uint32_t iat_rva = (uint32_t)image[at + 16] | ((uint32_t)image[at + 17] << 8) |
+				   ((uint32_t)image[at + 18] << 16) |
+				   ((uint32_t)image[at + 19] << 24);
+		if (!name_rva && !iat_rva)
+			break;                        /* the null descriptor */
+		char dll[32];
+		read_name(image, size, img, name_rva, dll, sizeof(dll));
+		uint32_t thunk_rva = int_rva ? int_rva : iat_rva;
+		for (unsigned s = 0; s < 64 && n < max; s++) {
+			uint32_t off = pe_rva_to_off(img, thunk_rva + s * 8, 8);
+			if (off == PE_OFF_NONE || off + 8 > size)
+				break;
+			uint64_t e = 0;
+			for (int k = 7; k >= 0; k--)
+				e = (e << 8) | image[off + (unsigned)k];
+			if (!e)
+				break;
+			if (e & 0x8000000000000000ull) {
+				list[n].dll[0] = '\0';   /* an import by ordinal */
+				list[n].name[0] = '\0';
+			} else {
+				uint32_t hn = pe_rva_to_off(img, (uint32_t)e, 3);
+				if (hn == PE_OFF_NONE || hn + 3 > size)
+					break;
+				size_t len = 0;
+				while (hn + 2 + len < size && image[hn + 2 + len] && len < 47) {
+					list[n].name[len] = (char)image[hn + 2 + len];
+					len++;
+				}
+				list[n].name[len] = '\0';
+			}
+			size_t dl = 0;
+			while (dll[dl] && dl < sizeof(list[n].dll) - 1) {
+				list[n].dll[dl] = dll[dl];
+				dl++;
+			}
+			list[n].dll[dl] = '\0';
+			list[n].iat_rva = iat_rva + s * 8;
+			list[n].slot = s;
+			n++;
+		}
+	}
+	return n;
+}
+
+/* The shared import check: every import the image declares, asked of the personality's binding
+ * table (and the Lua translator behind it), exactly as a run binds them. The same code answers in
+ * the kernel and on the host, so what it says is what a run would find. */
+uint64_t host_import_thunk(const char *dll, const char *name);
+
+bool win32_check_imports(const uint8_t *image, size_t size, struct win32_import_check *out)
+{
+	memset(out, 0, sizeof(*out));
+	struct pe_image img;
+	if (!image || pe_parse(&img, image, size) != PE_OK)
+		return false;
+	struct win32_import list[WIN32_MAX_IMPORTS];
+	out->declared = walk_imports(image, size, &img, list, WIN32_MAX_IMPORTS);
+	for (unsigned i = 0; i < out->declared; i++) {
+		if (host_import_thunk(list[i].dll, list[i].name)) {
+			out->resolved++;
+			continue;
+		}
+		out->unresolved++;
+		if (!out->first_missing[0])
+			snprintf(out->first_missing, sizeof(out->first_missing), "%.24s!%.36s", list[i].dll,
+				 list[i].name[0] ? list[i].name : "#ordinal");
+	}
+	return true;
+}
+
+#ifndef HOST_TEST
+/* ---------- the kernel's load report ---------- */
+
+bool win32_load(const uint8_t *image, size_t size, struct win32_result *out)
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	if (!image || size < 0x40) {
+		snprintf(out->failed, sizeof(out->failed), "no image");
+		return false;
+	}
+	struct pe_image img;
+	enum pe_err e = pe_parse(&img, image, size);
+	if (e != PE_OK) {
+		snprintf(out->failed, sizeof(out->failed), "parse: %s", pe_err_str(e));
+		return false;
+	}
+	struct win32_import_check ic;
+	(void)win32_check_imports(image, size, &ic);
+	out->imports = ic.declared;
+	out->denied = ic.unresolved;
+	out->base = img.image_base;
+	out->entry = img.image_base + img.entry_rva;
+	if (ic.unresolved) {
+		snprintf(out->failed, sizeof(out->failed), "unsupported import %s", ic.first_missing);
+		return false;
+	}
+	out->loaded = true;
+	return true;
+}
+#else
+/* The kernel's path needs address spaces to map into; a host build has none, so the same
+ * call parses the image and reports what it would load, which keeps the shell linkable in
+ * the host tests. */
+bool win32_load(const uint8_t *image, size_t size, struct win32_result *out)
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	if (!image || size < 0x40) {
+		snprintf(out->failed, sizeof(out->failed), "no image");
+		return false;
+	}
+	struct pe_image img;
+	enum pe_err e = pe_parse(&img, image, size);
+	if (e != PE_OK) {
+		snprintf(out->failed, sizeof(out->failed), "parse: %s", pe_err_str(e));
+		return false;
+	}
+	struct win32_import list[WIN32_MAX_IMPORTS];
+	out->imports = walk_imports(image, size, &img, list, WIN32_MAX_IMPORTS);
+	out->base = img.image_base;
+	out->entry = img.image_base + img.entry_rva;
+	out->loaded = true;
+	return true;
+}
+#endif
+
+/* ---------- the test bed's path: the program's own code runs ---------- */
+
+
+
+#ifdef HOST_TEST
+static void *exec_alloc(size_t n)
+{
+	void *m = mmap(NULL, n, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	return m == MAP_FAILED ? NULL : m;
+}
+static void exec_free(void *m, size_t n) { munmap(m, n); }
+static size_t exec_cap(void) { return (size_t)1 << 30; }
+#else
+static void *exec_alloc(size_t n)
+{
+	size_t cap = (size_t)(__pexec_end - __pexec_start);
+	if (n > cap)
+		return NULL;
+	memset(__pexec_start, 0, n);
+	return __pexec_start;
+}
+static void exec_free(void *m, size_t n) { (void)m; (void)n; }
+static size_t exec_cap(void) { return (size_t)(__pexec_end - __pexec_start); }
+#endif
+
+#ifdef HOST_TEST
+static void *gate_alloc(size_t n) { return calloc(1, n); }
+static void gate_free(void *p) { free(p); }
+#else
+static void *gate_alloc(size_t n) { return kzalloc(n); }
+static void gate_free(void *p) { kfree(p); }
+#endif
+
+static jmp_buf back_to_runner;
+static bool in_run;                 /* an entry point is on the stack: ExitProcess may unwind to it */
+static struct win32_result last_run; /* what the program's callbacks report into after its entry returned */
+static struct win32_result *current;
+static const uint8_t *loaded_image;
+static uint64_t loaded_base;
+static size_t loaded_size;
+static void *kept_image;          /* the last image, still mapped for its windows to paint from */
+static size_t kept_span;
+
+/* What the last win32_run() bound, and where, so a host test can see the import address table
+ * after the fact - a program that jumps to a bad slot dies inside its own code and there is no
+ * stack to read. Debug aid only; nothing in the kernel path uses it. */
+static struct {
+	char dll[32];
+	char name[48];
+	uint32_t iat_rva;
+	uint64_t thunk;
+} dbg_bindings[WIN32_MAX_IMPORTS];
+static unsigned dbg_bind_count;
+
+/* What the last run's image holds at an RVA, for a test that needs to read a program's data
+ * after its loop has ended (the image stays mapped for its windows). Debug aid only. */
+static uint8_t *img_at(uint64_t va);
+/* Ring-3 gate state: when gate_ok is set, every pointer a program hands in is a user address of
+ * the Cup it runs in, and is checked against that Cup's ranges before the kernel touches it. */
+static bool (*gate_ok)(uint64_t va, uint64_t len);
+/* a writable page in the program's own space, for glGetString; 0 outside a Cup */
+static uint64_t gate_scratch_va;
+static void (*gate_exit_fn)(int code);
+
+static uint8_t *img_at_n(uint64_t va, uint64_t n);
+
+uint64_t win32_dbg_peek(uint32_t rva)
+{
+	uint64_t v = 0;
+	uint8_t *p = img_at(loaded_base + rva);
+	if (!p)
+		return 0;
+	memcpy(&v, p, 8);
+	return v;
+}
+
+unsigned win32_dbg_bind_count(void)
+{
+	return dbg_bind_count;
+}
+
+uint32_t win32_dbg_bind_rva(unsigned i)
+{
+	return i < dbg_bind_count ? dbg_bindings[i].iat_rva : 0;
+}
+
+uint64_t win32_dbg_bind_thunk(unsigned i)
+{
+	return i < dbg_bind_count ? dbg_bindings[i].thunk : 0;
+}
+
+const char *win32_dbg_bind_name(unsigned i)
+{
+	return i < dbg_bind_count ? dbg_bindings[i].name : "";
+}
+
+/* The eight bytes an import slot holds in the mapped image, or 0 when it is out of range. */
+uint64_t win32_dbg_slot(uint32_t rva)
+{
+	if (!loaded_image || (size_t)rva + 8 > loaded_size)
+		return 0;
+	uint64_t v = 0;
+	for (int k = 7; k >= 0; k--)
+		v = (v << 8) | loaded_image[rva + (unsigned)k];
+	return v;
+}
+
+/* A UTF-16 string inside the loaded image, as ASCII the window manager can draw. */
+static void wide_at(uint64_t va, char *out, size_t cap)
+{
+	size_t n = 0;
+	if (gate_ok) {
+		for (;;) {
+			uint8_t *q = n + 1 < cap ? img_at_n(va + n * 2, 2) : NULL;
+			if (!q)
+				break;
+			unsigned ch = q[0] | ((unsigned)q[1] << 8);
+			if (ch == 0)
+				break;
+			out[n++] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : '?';
+		}
+		goto done;
+	}
+	if (va < loaded_base)
+		goto done;
+	uint64_t off = va - loaded_base;
+	while (off + 1 < loaded_size && n + 1 < cap) {
+		unsigned lo = loaded_image[off], hi = loaded_image[off + 1];
+		unsigned ch = lo | (hi << 8);
+		if (ch == 0)
+			break;
+		out[n++] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : '?';
+		off += 2;
+	}
+done:
+	out[n] = '\0';
+}
+
+/* The program calls with the Win64 convention (rcx, rdx, r8, r9), so the stubs that stand in
+ * for its imports are declared ms_abi: a plain C function would read rdi and rsi instead. */
+
+/* user32!MessageBoxW(hwnd, text, caption, type) -> IDOK */
+static uint64_t __attribute__((ms_abi)) host_message_box(uint64_t hwnd, uint64_t text, uint64_t caption, uint64_t type)
+{
+	char t[160], c[80];
+	(void)hwnd;
+	(void)type;
+	wide_at(text, t, sizeof(t));
+	wide_at(caption, c, sizeof(c));
+	if (app_dialog(c[0] ? c : "Program", t))
+		current->windows++;
+	return 1;
+}
+
+/* The windows a running program owns, with the queue each one reads its messages from. The
+ * window procedure is the program's own code address, taken from the class it registered: the
+ * personality never calls a procedure the program did not hand it. */
+/* The owner id a Win32 window carries. In the kernel that is the cup the program runs in; the
+ * test bed has no cups, so it uses one constant id, which is the same value the kernel path will
+ * pass once a program's imports have a ring-3 gate. */
+
+#define WIN32_WINDOWS 4
+#define WIN32_CLASSES 4
+
+struct win32_class {
+	bool used;
+	char name[40];
+	uint64_t wndproc;
+};
+
+struct win32_window {
+	bool used;
+	uint64_t hwnd;
+	uint64_t wndproc;
+	int win;                        /* the Hearth window id */
+	int menu;                       /* index into wmenus, -1 for none */
+	struct msgq q;
+	uint32_t *back;                 /* ring-3 programs: the window's retained pixels */
+	struct surface bsurf;
+	int bw, bh;
+	bool paint_queued;
+};
+
+/* A menu in this personality is one flat bar of items, which is what a Notepad-class program
+ * actually uses: CreateMenu, AppendMenuW with MF_STRING, SetMenu. MF_POPUP submenus are not
+ * modelled and AppendMenuW says so by keeping only the label and the command id. */
+#define WIN32_MENUS 4
+#define WIN32_MENU_ITEMS 8
+#define WIN32_MENU_H 20
+struct win32_menu {
+	bool used;
+	int count;
+	uint32_t id[WIN32_MENU_ITEMS];
+	char label[WIN32_MENU_ITEMS][24];
+};
+
+static struct win32_class wclasses[WIN32_CLASSES];
+static struct win32_window wwindows[WIN32_WINDOWS];
+static struct win32_menu wmenus[WIN32_MENUS];
+
+static struct win32_menu *menu_at(uint64_t h)
+{
+	uint64_t i = h - 0x200;
+	if (h < 0x200 || i >= WIN32_MENUS || !wmenus[i].used)
+		return NULL;
+	return &wmenus[i];
+}
+static uint64_t next_hwnd = 0x00010001;
+static bool quit_posted;
+static uint32_t quit_code;
+static const unsigned *pending_keys;
+static unsigned pending_count, pending_at;
+static const int *pending_clicks;      /* x0, y0, x1, y1, ... */
+static unsigned pending_click_count, pending_click_at;
+static uint32_t tick_ms;
+
+/* The host test bed runs the program's own code in this process, so the program's stack is this
+ * thread's stack: a MSG, a WNDCLASSEXW or a buffer the program built on its stack is a valid
+ * pointer that is simply not inside the image. Everything else must be inside the image, which
+ * is what the kernel's own address space would enforce. */
+#ifdef HOST_TEST
+static uintptr_t host_stack_lo, host_stack_hi;
+#endif
+
+static bool click_to_message(struct win32_window *sw, int x, int y);
+
+static void note_host_stack(void)
+{
+#ifdef HOST_TEST
+	struct rlimit rl;
+	uintptr_t here = (uintptr_t)&rl;      /* a local: inside this thread's stack */
+	uint64_t lim = 8u << 20;
+	if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY &&
+	    rl.rlim_cur > (1u << 20))
+		lim = rl.rlim_cur;
+	/* A program's stack frame during a paint is often ABOVE the frame that started the run: the
+	 * paint happens inside a later wm_render() from a shallower caller, so a window that only
+	 * reached a page past this frame refused the PAINTSTRUCT and TextOutW then drew nothing.
+	 * The stack grows down, so everything from a megabyte above this frame to the rlimit below
+	 * it belongs to the program. */
+	host_stack_hi = here + (1u << 20);
+	host_stack_lo = here > lim ? here - lim : 0;
+#endif
+}
+
+/* Every run starts the way a fresh process would: no registered classes, no windows, nothing
+ * posted. The keys the test bed was handed are the one thing that survives, because they are
+ * given to win32_run() before it starts. */
+static void reset_run_state(void)
+{
+	if (kept_image) {
+		exec_free(kept_image, kept_span);
+		kept_image = NULL;
+		kept_span = 0;
+		loaded_image = NULL;
+		loaded_base = 0;
+		loaded_size = 0;
+	}
+	/* the windows the last program opened belong to it: close them, so no window is left
+	 * painting from a slot this run is about to reuse */
+	wm_close_owner(WIN32_CUP_OWNER);
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].back)
+			gate_free(wwindows[i].back);
+	memset(wclasses, 0, sizeof(wclasses));
+	memset(wwindows, 0, sizeof(wwindows));
+	memset(wmenus, 0, sizeof(wmenus));
+	next_hwnd = 0x00010001;
+	quit_posted = false;
+	quit_code = 0;
+	tick_ms = 0;
+	glapi_reset();
+}
+
+static uint8_t *img_at_n(uint64_t va, uint64_t n);
+static uint8_t *img_at(uint64_t va)
+{
+	return img_at_n(va, 80);
+}
+
+static uint8_t *img_at_n(uint64_t va, uint64_t n)
+{
+	if (gate_ok)
+		return gate_ok(va, n) ? (uint8_t *)(uintptr_t)va : NULL;
+	if (loaded_image && va >= loaded_base) {
+		uint64_t off = va - loaded_base;
+		if (off < loaded_size)
+			return (uint8_t *)(uintptr_t)(loaded_image + off);
+	}
+#ifdef HOST_TEST
+	if (host_stack_lo && va >= host_stack_lo && va < host_stack_hi)
+		return (uint8_t *)(uintptr_t)va;
+#else
+	/* a pointer into the stack the program is running on (its locals, a PAINTSTRUCT, a MSG):
+	 * within a few KiB below this frame or the callers above it */
+	uintptr_t fa = (uintptr_t)__builtin_frame_address(0);
+	if (va + 4096 >= fa && va < fa + 65536)
+		return (uint8_t *)(uintptr_t)va;
+#endif
+	return NULL;
+}
+
+static struct win32_window *win_by_hwnd(uint64_t hwnd)
+{
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].hwnd == hwnd)
+			return &wwindows[i];
+	return NULL;
+}
+
+static struct win32_window *win_first(void)
+{
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used)
+			return &wwindows[i];
+	return NULL;
+}
+
+/* ---- GDI: what a program draws into, and where -------------------------------------------------
+ *
+ * A window is painted by the desktop, not by the program's own timing: wm_render calls the paint
+ * callback below for the window's client rectangle, and that is where the program's WndProc gets
+ * WM_PAINT. While it runs, the device context is the surface being drawn into plus the origin of
+ * that client area, and the GDI calls below draw through it. Outside a paint there is no device
+ * context, and a GDI call returns 0 rather than drawing somewhere arbitrary.
+ */
+static struct surface *paint_surface;
+static int paint_ox, paint_oy, paint_w, paint_h;
+static bool paint_in;
+uint32_t dbg_paints, dbg_glyphs;
+static uint32_t gdi_text_colour, gdi_bk_colour;
+
+static uint32_t gdi_rgb_from_colorref(uint32_t c)
+{
+	/* COLORREF is 0x00BBGGRR */
+	return gui_rgb((uint8_t)(c & 0xFF), (uint8_t)((c >> 8) & 0xFF), (uint8_t)((c >> 16) & 0xFF));
+}
+
+static void win32_paint_window(struct surface *s, void *ctx, int x, int y, int w, int h)
+{
+	struct win32_window *sw = ctx;
+	if (!sw || !sw->used || !sw->wndproc || (!loaded_image && !sw->back))
+		return;
+	int top = y, hh = h;
+	if (sw->menu >= 0 && wmenus[sw->menu].used) {
+		/* the menu bar is the personality's: it is drawn above the program's client area and
+		 * a click on it becomes WM_COMMAND, which is what a real program expects */
+		struct win32_menu *m = &wmenus[sw->menu];
+		gui_fill_rect(s, x, y, w, WIN32_MENU_H, gui_rgb(0xEC, 0xE9, 0xD8));
+		gui_fill_rect(s, x, y + WIN32_MENU_H - 1, w, 1, gui_rgb(0xC4, 0xC0, 0xAC));
+		int tx = x + 8;
+		for (int i = 0; i < m->count; i++) {
+			int drawn = gui_text(s, tx, y + 3, m->label[i], strlen(m->label[i]),
+					     gui_rgb(0x20, 0x20, 0x20), GUI_TRANSPARENT);
+			tx += drawn * 8 + 16;
+		}
+		top = y + WIN32_MENU_H;
+		hh = h - WIN32_MENU_H;
+		if (hh < 1)
+			hh = 1;
+	}
+	if (sw->back) {
+		/* the program painted into its own pixels when it handled WM_PAINT; show them */
+		int rows = hh < sw->bh ? hh : sw->bh;
+		int cols = w < sw->bw ? w : sw->bw;
+		for (int r = 0; r < rows; r++)
+			for (int cc = 0; cc < cols; cc++) {
+				int dx = x + cc, dy = top + r;
+				if (dx >= s->cx0 && dx < s->cx1 && dy >= s->cy0 && dy < s->cy1)
+					s->px[(size_t)dy * (size_t)s->pitch + (size_t)dx] =
+						sw->back[(size_t)r * (size_t)sw->bw + (size_t)cc];
+			}
+		return;
+	}
+	paint_surface = s;
+	paint_ox = x;
+	paint_oy = top;
+	paint_w = w;
+	paint_h = hh;
+	paint_in = true;
+	gdi_text_colour = gui_rgb(0x20, 0x20, 0x20);
+	gdi_bk_colour = gui_rgb(0xFF, 0xFF, 0xFF);
+	typedef uint64_t (*wndproc_fn)(uint64_t, uint64_t, uint64_t, uint64_t) __attribute__((ms_abi));
+	wndproc_fn proc = (wndproc_fn)(uintptr_t)sw->wndproc;
+	if (current)
+		current->paints++;
+	dbg_paints++;
+	(void)proc(sw->hwnd, 0x000F, 1, 0);      /* WM_PAINT, wParam is the device context */
+	paint_in = false;
+	paint_surface = NULL;
+}
+
+static uint64_t class_wndproc(const char *name)
+{
+	for (unsigned i = 0; i < WIN32_CLASSES; i++)
+		if (wclasses[i].used && !strcmp(wclasses[i].name, name))
+			return wclasses[i].wndproc;
+	return 0;
+}
+
+/* user32!RegisterClassExW(&WNDCLASSEXW) -> an atom. The procedure the program put in the
+ * structure at +8 is the one its windows will be dispatched to. */
+static uint64_t __attribute__((ms_abi)) host_register_class(uint64_t wc)
+{
+	uint8_t *p = img_at(wc);
+	if (!p)
+		return 0;
+	uint64_t proc = 0;
+	memcpy(&proc, p + 8, 8);
+	char name[40];
+	uint64_t namep = 0;
+	memcpy(&namep, p + 64, 8);
+	wide_at(namep, name, sizeof(name));
+	for (unsigned i = 0; i < WIN32_CLASSES; i++) {
+		if (wclasses[i].used && !strcmp(wclasses[i].name, name)) {
+			wclasses[i].wndproc = proc;
+			return i + 1;
+		}
+	}
+	for (unsigned i = 0; i < WIN32_CLASSES; i++) {
+		if (wclasses[i].used)
+			continue;
+		wclasses[i].used = true;
+		wclasses[i].wndproc = proc;
+		snprintf(wclasses[i].name, sizeof(wclasses[i].name), "%s", name);
+		return i + 1;
+	}
+	return 0;
+}
+
+/* user32!CreateWindowExW(exstyle, class, title, style, x, y, w, h, parent, menu, inst, param)
+ * The window manager is the personality's: the call opens a Hearth window with the title and
+ * size the program asked for, owned by the cup the program runs in, and answers with a handle.
+ * Messages posted to that handle are queued for the program and reach its window procedure. */
+static uint64_t __attribute__((ms_abi)) host_create_window(uint64_t exstyle, uint64_t cls,
+							   uint64_t title, uint64_t style,
+							   uint64_t x, uint64_t y, uint64_t w,
+							   uint64_t h, uint64_t parent,
+							   uint64_t menu, uint64_t inst,
+							   uint64_t param)
+{
+	char t[80], k[80];
+	(void)exstyle;
+	(void)style;
+	(void)parent;
+	(void)menu;
+	(void)inst;
+	(void)param;
+	wide_at(title, t, sizeof(t));
+	wide_at(cls, k, sizeof(k));
+	int width = (int)(int32_t)w, height = (int)(int32_t)h;
+	if (width < 120 || width > 1000)
+		width = 420;
+	if (height < 80 || height > 700)
+		height = 220;
+	struct wm_window *win = wm_open(t[0] ? t : "Window", (int)(int32_t)x, (int)(int32_t)y, width,
+					height, WIN32_CUP_OWNER, false);
+	if (!win)
+		return 0;
+	wm_write_line(win, "opened by a PE .exe: user32!CreateWindowExW");
+	struct win32_window *sw = NULL;
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (!wwindows[i].used) {
+			sw = &wwindows[i];
+			break;
+		}
+	if (!sw) {
+		wm_close(win->id);
+		return 0;
+	}
+	memset(sw, 0, sizeof(*sw));
+	sw->used = true;
+	sw->hwnd = next_hwnd++;
+	sw->win = win->id;
+	sw->wndproc = class_wndproc(k);
+	msgq_init(&sw->q);
+	sw->menu = -1;
+	if (gate_ok) {
+		/* a ring-3 program cannot be called from the desktop's paint, so what it draws is kept */
+		sw->back = gate_alloc((size_t)width * (size_t)height * 4);
+		if (!sw->back) {
+			wm_close(win->id);
+			sw->used = false;
+			return 0;
+		}
+		sw->bw = width;
+		sw->bh = height;
+		for (int i = 0; i < width * height; i++)
+			sw->back[i] = gui_rgb(0xFF, 0xFF, 0xFF);
+		surf_init(&sw->bsurf, sw->back, width, height, width);
+	}
+	wm_set_paint(win, win32_paint_window, sw);
+	current->windows++;
+	return sw->hwnd;
+}
+
+/* user32!ShowWindow(hwnd, cmd) / user32!UpdateWindow(hwnd): the window is already on the
+ * screen, so these say "it is visible" and let the program get on with its loop. */
+/* A ring-3 program paints when its own loop gets WM_PAINT, so a window that needs painting is
+ * given that message (once; the flag clears when the loop takes it). */
+static void queue_paint(struct win32_window *sw)
+{
+	if (!sw || !sw->back || sw->paint_queued)
+		return;
+	struct msg m;
+	m.hwnd = sw->hwnd;
+	m.id = 0x000F;
+	m.wparam = 0;
+	m.lparam = 0;
+	if (msgq_push(&sw->q, &m))
+		sw->paint_queued = true;
+}
+
+static uint64_t __attribute__((ms_abi)) host_show_window(uint64_t hwnd, uint64_t cmd)
+{
+	struct win32_window *sw = win_by_hwnd(hwnd);
+	(void)cmd;
+	if (!sw)
+		return 0;
+	wm_raise(sw->win);
+	queue_paint(sw);
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_update_window(uint64_t hwnd)
+{
+	struct win32_window *uw = win_by_hwnd(hwnd);
+	queue_paint(uw);
+	return uw ? 1 : 0;
+}
+
+/* user32!GetMessageW(&msg, hwnd, min, max) -> 0 ends the loop, non-zero means "handle this".
+ * The test bed has nothing to block on, so an empty queue ends the run; the keys the test bed
+ * was given are handed over one at a time before that happens, which is the same path a real
+ * key takes: the queue, then the loop, then the window procedure. */
+static uint64_t __attribute__((ms_abi)) host_get_message(uint64_t msgp, uint64_t hwnd, uint64_t min,
+							 uint64_t max)
+{
+	(void)hwnd;
+	(void)min;
+	(void)max;
+	struct win32_window *sw = win_first();
+	struct msg m;
+	if (sw && msgq_pop(&sw->q, &m)) {
+		if (m.id == 0x000F)
+			sw->paint_queued = false;
+		uint8_t *p = img_at(msgp);
+		if (!p) {
+			snprintf(current->failed, sizeof(current->failed),
+				 "GetMessageW: bad MSG pointer");
+			current->queue_ended = true;
+			return 0;
+		}
+		memset(p, 0, 48);
+		memcpy(p + 0, &m.hwnd, 8);
+		memcpy(p + 8, &m.id, 4);
+		memcpy(p + 16, &m.wparam, 8);
+		memcpy(p + 24, &m.lparam, 8);
+		uint32_t t = tick_ms;
+		memcpy(p + 32, &t, 4);
+		current->messages++;
+		return 1;
+	}
+	if (quit_posted) {
+		current->queue_ended = true;
+		return 0;
+	}
+	if (sw && pending_at < pending_count) {
+		struct msg k;
+		k.id = 0x0100;                  /* WM_KEYDOWN */
+		k.wparam = pending_keys[pending_at++];
+		k.lparam = 1;
+		k.hwnd = sw->hwnd;
+		if (msgq_push(&sw->q, &k)) {
+			current->keys++;
+			return host_get_message(msgp, hwnd, min, max);
+		}
+	}
+	if (sw && pending_click_at < pending_click_count) {
+		int cx = pending_clicks[pending_click_at * 2];
+		int cy = pending_clicks[pending_click_at * 2 + 1];
+		pending_click_at++;
+		if (click_to_message(sw, cx, cy))
+			return host_get_message(msgp, hwnd, min, max);
+	}
+	current->queue_ended = true;
+	return 0;
+}
+
+/* user32!TranslateMessage(&msg): a key press becomes the character it types. This is the step a
+ * text control depends on - WM_KEYDOWN is the key, WM_CHAR is the character - and it is queued
+ * behind the key, so the loop sees the key first and the character after it. */
+static uint64_t __attribute__((ms_abi)) host_translate_message(uint64_t msgp)
+{
+	uint8_t *p = img_at(msgp);
+	if (!p)
+		return 0;
+	uint64_t hwnd = 0;
+	uint32_t id = 0, vk = 0;
+	memcpy(&hwnd, p + 0, 8);
+	memcpy(&id, p + 8, 4);
+	memcpy(&vk, p + 16, 4);
+	/* printable keys type themselves; Backspace and Return are the two control keys a text
+	 * field needs, and Windows turns both into WM_CHAR */
+	if (id != 0x0100 || (vk < 0x20 && vk != 0x08 && vk != 0x0D) || vk > 0x7E)
+		return 0;
+	struct win32_window *sw = win_by_hwnd(hwnd);
+	if (!sw)
+		return 0;
+	struct msg c;
+	c.id = 0x0102;                                   /* WM_CHAR */
+	c.wparam = vk;
+	c.lparam = 1;
+	c.hwnd = hwnd;
+	if (!msgq_push(&sw->q, &c))
+		return 0;
+	current->chars++;
+	return 1;
+}
+
+/* user32!DispatchMessageW(&msg): the window procedure the program registered, called with the
+ * program's own code address. This is the call that makes a WndProc a real callback. */
+static uint64_t __attribute__((ms_abi)) host_dispatch_message(uint64_t msgp)
+{
+	uint8_t *p = img_at(msgp);
+	if (!p)
+		return 0;
+	uint64_t hwnd = 0, wparam = 0, lparam = 0;
+	uint32_t id = 0;
+	memcpy(&hwnd, p + 0, 8);
+	memcpy(&id, p + 8, 4);
+	memcpy(&wparam, p + 16, 8);
+	memcpy(&lparam, p + 24, 8);
+	struct win32_window *sw = win_by_hwnd(hwnd);
+	if (!sw || !sw->wndproc)
+		return 0;
+	/* the program's own code, so its calling convention: the first argument is RCX, not RDI */
+	typedef uint64_t (*wndproc_fn)(uint64_t, uint64_t, uint64_t, uint64_t)
+		__attribute__((ms_abi));
+	wndproc_fn proc = (wndproc_fn)(uintptr_t)sw->wndproc;
+	current->dispatched++;
+	return proc(hwnd, id, wparam, lparam);
+}
+
+static uint64_t __attribute__((ms_abi)) host_post_quit_message(uint64_t code)
+{
+	quit_posted = true;
+	quit_code = (uint32_t)code;
+	current->quit_code = quit_code;
+	return 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_def_window_proc(uint64_t hwnd, uint64_t msg,
+							     uint64_t wparam, uint64_t lparam)
+{
+	(void)hwnd;
+	(void)wparam;
+	(void)lparam;
+	if (msg == 0x0010) {                    /* WM_CLOSE: the default is to close the window */
+		quit_posted = true;
+		current->quit_code = quit_code;
+	}
+	return 0;
+}
+
+bool win32_post_key(uint64_t hwnd, unsigned vk, uint64_t lparam)
+{
+	struct win32_window *sw = win_by_hwnd(hwnd);
+	if (!sw)
+		return false;
+	struct msg m;
+	m.id = 0x0100;                          /* WM_KEYDOWN */
+	m.wparam = vk;
+	m.lparam = lparam ? lparam : 1;
+	m.hwnd = hwnd;
+	return msgq_push(&sw->q, &m);
+}
+
+void win32_pending_keys(const unsigned *vks, unsigned count)
+{
+	pending_keys = vks;
+	pending_count = count;
+	pending_at = 0;
+}
+
+void win32_pending_clicks(const int *xy, unsigned count)
+{
+	pending_clicks = xy;
+	pending_click_count = count;
+	pending_click_at = 0;
+}
+
+/* A command line for GetCommandLineW: the program's own name, as a real program would see.
+ * It lives in the test bed's memory and stays valid for the whole run. */
+static uint16_t cmdline_w[] = { 'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', 0 };
+
+/* kernel32!GetCommandLineW() -> a pointer to the wide command line */
+static uint64_t __attribute__((ms_abi)) host_get_command_line(void)
+{
+	return (uint64_t)(uintptr_t)cmdline_w;
+}
+
+/* kernel32!GetTickCount() -> milliseconds since the program started.
+ * There is no scheduler underneath this yet, so the count is a monotonic counter the test bed
+ * keeps: it never goes backwards and it never claims time the machine did not spend. */
+static uint64_t __attribute__((ms_abi)) host_get_tick_count(void)
+{
+	tick_ms += 16;          /* one frame's worth per call, so a spin loop still ends */
+	return tick_ms;
+}
+
+/* kernel32!Sleep(ms): nothing to yield to yet. It returns at once and says so in the log. */
+static uint64_t __attribute__((ms_abi)) host_sleep(uint64_t ms)
+{
+	(void)ms;
+	return 0;
+}
+
+/* kernel32!GetModuleHandleW(name): the program itself when the name is NULL, and the same
+ * handle for its own module name, which is all a program of this size asks for. */
+static uint64_t __attribute__((ms_abi)) host_get_module_handle(uint64_t name)
+{
+	char n[80];
+	wide_at(name, n, sizeof(n));
+	if (!n[0])
+		return loaded_base;
+	return loaded_base;
+}
+
+/* user32!MessageBoxA(hwnd, text, caption, type): the ANSI twin of MessageBoxW */
+static uint64_t __attribute__((ms_abi)) host_message_box_a(uint64_t hwnd, uint64_t text, uint64_t caption, uint64_t type)
+{
+	char t[160], c[80];
+	(void)hwnd;
+	(void)type;
+	size_t i = 0;
+	if (text >= loaded_base) {
+		uint64_t off = text - loaded_base;
+		while (off < loaded_size && i + 1 < sizeof(t) && loaded_image[off]) {
+			t[i++] = (char)loaded_image[off++];
+		}
+	}
+	t[i] = '\0';
+	i = 0;
+	if (caption >= loaded_base) {
+		uint64_t off = caption - loaded_base;
+		while (off < loaded_size && i + 1 < sizeof(c) && loaded_image[off])
+			c[i++] = (char)loaded_image[off++];
+	}
+	c[i] = '\0';
+	if (app_dialog(c[0] ? c : "Program", t[0] ? t : "(empty)"))
+		current->windows++;
+	return 1;
+}
+
+/* kernel32!OutputDebugStringW(text): the program's log line, into the kernel's log */
+static uint64_t __attribute__((ms_abi)) host_output_debug_string(uint64_t text)
+{
+	char t[200];
+	wide_at(text, t, sizeof(t));
+	if (t[0]) {
+#ifdef HOST_TEST
+		fprintf(stderr, "[exe] %s\n", t);
+#else
+		kprintf("[exe] %s\n", t);
+#endif
+	}
+	return 0;
+}
+
+/* kernel32!ExitProcess(code): the program is done, and the run returns to the test bed. */
+static uint64_t __attribute__((ms_abi)) host_exit_process(uint64_t code)
+{
+	current->exit_code = (int)code;
+	current->ran = true;
+	if (!in_run) {            /* called from a window procedure after the entry returned */
+		quit_posted = true;
+		return 0;
+	}
+	longjmp(back_to_runner, 1);
+	return 0;
+}
+
+/* Every import the test bed can bind, in one table: the shell's `peimports` command reads the
+ * same table, so what it reports and what a run binds cannot drift apart. */
+struct win32_binding {
+	const char *dll;
+	const char *name;
+	uint64_t (*fn)(void);
+	const char *note;
+	/* 0: integer arguments only. 1: the Windows OpenGL convention, where the float arguments
+	 * arrive in xmm0-xmm3 and have to be spilled before the call - see kernel/gpu/glapi.h. */
+	uint8_t abi;
+};
+
+#define MSABI_CAST(f) ((uint64_t(*)(void))(uintptr_t)(f))
+
+/* ---- the GDI calls a text editor uses ----------------------------------------------------------
+ * Text goes through the same 8x16 font the console draws with, and shapes are one-pixel frames and
+ * solid fills. Colour comes from SetTextColor and SetBkColor; there is no font selection, no
+ * clipping region of the program's own, and no bitmap drawing. */
+static uint64_t __attribute__((ms_abi)) host_begin_paint(uint64_t hwnd, uint64_t ps)
+{
+	uint8_t *p = img_at(ps);
+	struct win32_window *bw_ = win_by_hwnd(hwnd);
+	if (p && bw_ && bw_->back) {
+		/* a ring-3 program paints into its window's retained pixels */
+		for (int i = 0; i < bw_->bw * bw_->bh; i++)
+			bw_->back[i] = gui_rgb(0xFF, 0xFF, 0xFF);
+		paint_surface = &bw_->bsurf;
+		paint_ox = 0;
+		paint_oy = 0;
+		paint_w = bw_->bw;
+		paint_h = bw_->bh - (bw_->menu >= 0 ? WIN32_MENU_H : 0);
+		paint_in = true;
+		gdi_text_colour = gui_rgb(0x20, 0x20, 0x20);
+		gdi_bk_colour = gui_rgb(0xFF, 0xFF, 0xFF);
+		if (current)
+			current->paints++;
+		dbg_paints++;
+	}
+	if (!p || !paint_in)
+		return 0;
+	memset(p, 0, 72);                        /* PAINTSTRUCT */
+	uint64_t hdc = 1;
+	memcpy(p + 0, &hdc, 8);                  /* hdc */
+	int32_t rc[4] = { 0, 0, paint_w, paint_h };
+	memcpy(p + 40, rc, sizeof(rc));          /* rcPaint, in client coordinates */
+	return hdc;
+}
+
+static uint64_t __attribute__((ms_abi)) host_end_paint(uint64_t hwnd, uint64_t ps)
+{
+	struct win32_window *ew = win_by_hwnd(hwnd);
+	if (ew && ew->back) {
+		paint_in = false;
+		paint_surface = NULL;
+	}
+	(void)ps;
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_client_rect(uint64_t hwnd, uint64_t rc)
+{
+	(void)hwnd;
+	uint8_t *p = img_at(rc);
+	if (!p)
+		return 0;
+	int32_t r[4] = { 0, 0, paint_w, paint_h };
+	memcpy(p, r, sizeof(r));
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_text_out(uint64_t hdc, uint64_t x, uint64_t y,
+						      uint64_t text, uint64_t len)
+{
+	if (!paint_in || !paint_surface || hdc != 1)
+		return 0;
+	/* exactly the characters the program asked for: a text field's buffer is not NUL-terminated
+	 * at the end of a line, and drawing past the count is how a line shows the rest of the file */
+	char t[512];
+	size_t cap = sizeof(t) - 1;
+	size_t want = len < cap ? (size_t)len : cap;
+	size_t got = 0;
+	for (; got < want; got++) {
+		uint8_t *q = img_at_n(text + got * 2, 2);
+		if (!q)
+			break;
+		unsigned lo = q[0], hi = q[1];
+		unsigned ch = lo | (hi << 8);
+		if (ch == 0)
+			break;
+		t[got] = (char)(ch < 0x80 ? ch : '?');
+	}
+	t[got] = '\0';
+	int drawn = gui_text(paint_surface, paint_ox + (int)(int32_t)x, paint_oy + (int)(int32_t)y,
+			     t, got, gdi_text_colour, GUI_TRANSPARENT);
+	if (current)
+		current->glyphs += (uint32_t)drawn;
+	dbg_glyphs += (uint32_t)drawn;
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_rectangle(uint64_t hdc, uint64_t l, uint64_t t,
+						       uint64_t r, uint64_t b)
+{
+	if (!paint_in || !paint_surface || hdc != 1)
+		return 0;
+	int x0 = paint_ox + (int)(int32_t)l, y0 = paint_oy + (int)(int32_t)t;
+	int x1 = paint_ox + (int)(int32_t)r, y1 = paint_oy + (int)(int32_t)b;
+	gui_frame(paint_surface, x0, y0, x1 - x0, y1 - y0, gdi_text_colour);
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_fill_rect(uint64_t hdc, uint64_t rc, uint64_t brush)
+{
+	if (!paint_in || !paint_surface || hdc != 1)
+		return 0;
+	uint8_t *p = img_at(rc);
+	if (!p)
+		return 0;
+	int32_t r[4];
+	memcpy(r, p, sizeof(r));
+	/* a brush handle in this personality is the colour it was made from */
+	gui_fill_rect(paint_surface, paint_ox + r[0], paint_oy + r[1], r[2] - r[0], r[3] - r[1],
+		      gdi_rgb_from_colorref((uint32_t)brush));
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_create_solid_brush(uint64_t colour)
+{
+	return colour & 0x00FFFFFF;
+}
+
+static uint64_t __attribute__((ms_abi)) host_delete_object(uint64_t obj)
+{
+	(void)obj;
+	return 1;
+}
+
+/* ---- the pixel-format path ------------------------------------------------------------------
+ * Every Windows OpenGL program walks this before it can have a context: ChoosePixelFormat with a
+ * PIXELFORMATDESCRIPTOR, SetPixelFormat on the window, then wglCreateContext. There is exactly one
+ * format here, RGBA with 32 colour bits and a 24-bit depth buffer, which is what the rasteriser
+ * and the window layer can actually give a program. DescribePixelFormat writes the descriptor
+ * back into the program's own memory, through img_at, so a ring-3 program gets a pointer it can
+ * read and nothing outside its arena is touched. */
+#define PFD_BYTES 40
+#define PFD_DRAW_TO_WINDOW 0x00000004u
+#define PFD_SUPPORT_OPENGL 0x00000020u
+#define PFD_DOUBLEBUFFER   0x00000001u
+
+static void pfd_put(uint8_t *p, unsigned off, uint32_t v, unsigned bytes)
+{
+	for (unsigned i = 0; i < bytes; i++)
+		p[off + i] = (uint8_t)(v >> (8 * i));
+}
+
+static void pfd_fill(uint8_t *p, unsigned n)
+{
+	unsigned cap = n < PFD_BYTES ? n : PFD_BYTES;
+	memset(p, 0, cap);
+	pfd_put(p, 0, PFD_BYTES, 2);                 /* nSize */
+	pfd_put(p, 2, 1, 2);                         /* nVersion */
+	pfd_put(p, 4, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, 4);
+	pfd_put(p, 9, 32, 1);                        /* cColorBits */
+	pfd_put(p, 10, 8, 1);                        /* cRedBits */
+	pfd_put(p, 11, 16, 1);                       /* cRedShift */
+	pfd_put(p, 12, 8, 1);                        /* cGreenBits */
+	pfd_put(p, 13, 8, 1);                        /* cGreenShift */
+	pfd_put(p, 14, 8, 1);                        /* cBlueBits */
+	pfd_put(p, 23, 24, 1);                       /* cDepthBits */
+}
+
+static uint64_t __attribute__((ms_abi)) host_choose_pixel_format(uint64_t hdc, uint64_t pfd)
+{
+	(void)hdc;
+	if (!pfd)
+		return 0;
+	/* the descriptor is read, not written: a program that passes a bad pointer gets 0 */
+	uint8_t *p = img_at(pfd);
+	if (!p)
+		return 0;
+	uint32_t flags = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) |
+			 ((uint32_t)p[7] << 24);
+	uint16_t nsize = (uint16_t)(p[0] | (p[1] << 8));
+	if (nsize < PFD_BYTES)
+		return 0;
+	if (!(flags & PFD_SUPPORT_OPENGL))
+		return 0;                    /* a program that does not ask for GL gets no format */
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_set_pixel_format(uint64_t hdc, uint64_t format,
+							     uint64_t pfd)
+{
+	(void)hdc;
+	(void)pfd;
+	return format == 1 ? 1 : 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_describe_pixel_format(uint64_t hdc, uint64_t format,
+								  uint64_t nbytes, uint64_t pfd)
+{
+	(void)hdc;
+	if (format != 1 || !pfd || nbytes < PFD_BYTES)
+		return 0;
+	uint8_t *p = img_at(pfd);
+	if (!p)
+		return 0;
+	pfd_fill(p, (unsigned)nbytes);
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_set_text_colour(uint64_t hdc, uint64_t colour)
+{
+	(void)hdc;
+	uint32_t old = gdi_text_colour;
+	gdi_text_colour = gdi_rgb_from_colorref((uint32_t)colour);
+	return old;
+}
+
+static uint64_t __attribute__((ms_abi)) host_set_bk_colour(uint64_t hdc, uint64_t colour)
+{
+	(void)hdc;
+	uint32_t old = gdi_bk_colour;
+	gdi_bk_colour = gdi_rgb_from_colorref((uint32_t)colour);
+	return old;
+}
+
+/* user32!CreateMenu() -> a menu handle. */
+static uint64_t __attribute__((ms_abi)) host_create_menu(void)
+{
+	for (unsigned i = 0; i < WIN32_MENUS; i++) {
+		if (!wmenus[i].used) {
+			memset(&wmenus[i], 0, sizeof(wmenus[i]));
+			wmenus[i].used = true;
+			return 0x200 + i;
+		}
+	}
+	return 0;
+}
+
+/* user32!AppendMenuW(menu, flags, id, text): one item on the bar. */
+static uint64_t __attribute__((ms_abi)) host_append_menu(uint64_t menu, uint64_t flags,
+							 uint64_t id, uint64_t text)
+{
+	(void)flags;
+	struct win32_menu *m = menu_at(menu);
+	if (!m || m->count >= WIN32_MENU_ITEMS)
+		return 0;
+	wide_at(text, m->label[m->count], sizeof(m->label[0]));
+	if (!m->label[m->count][0])
+		return 0;
+	m->id[m->count] = (uint32_t)id;
+	m->count++;
+	return 1;
+}
+
+/* user32!SetMenu(hwnd, menu): put that bar on that window. */
+static uint64_t __attribute__((ms_abi)) host_set_menu(uint64_t hwnd, uint64_t menu)
+{
+	struct win32_window *sw = win_by_hwnd(hwnd);
+	struct win32_menu *m = menu_at(menu);
+	if (!sw || !m)
+		return 0;
+	sw->menu = (int)(m - wmenus);
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_invalidate_rect(uint64_t hwnd, uint64_t rc,
+							     uint64_t erase)
+{
+	(void)rc;
+	(void)erase;
+	queue_paint(win_by_hwnd(hwnd));
+	return 1;                                /* the desktop repaints every window on its next frame */
+}
+
+static const struct win32_binding bindings[] = {
+	{ "user32.dll", "MessageBoxW", MSABI_CAST(host_message_box), "a Hearth dialog", 0 },
+	{ "user32.dll", "MessageBoxA", MSABI_CAST(host_message_box_a), "a Hearth dialog", 0 },
+	{ "user32.dll", "CreateWindowExW", MSABI_CAST(host_create_window), "a Hearth window", 0 },
+	{ "user32.dll", "RegisterClassExW", MSABI_CAST(host_register_class), "the program's WndProc", 0 },
+	{ "user32.dll", "ShowWindow", MSABI_CAST(host_show_window), "raises the window", 0 },
+	{ "user32.dll", "UpdateWindow", MSABI_CAST(host_update_window), "true", 0 },
+	{ "user32.dll", "GetMessageW", MSABI_CAST(host_get_message), "the window's queue", 0 },
+	{ "user32.dll", "TranslateMessage", MSABI_CAST(host_translate_message), "true, no accelerators", 0 },
+	{ "user32.dll", "DispatchMessageW", MSABI_CAST(host_dispatch_message), "calls the WndProc", 0 },
+	{ "user32.dll", "PostQuitMessage", MSABI_CAST(host_post_quit_message), "ends the loop", 0 },
+	{ "user32.dll", "DefWindowProcW", MSABI_CAST(host_def_window_proc), "the default handling", 0 },
+	{ "kernel32.dll", "ExitProcess", MSABI_CAST(host_exit_process), "ends the run", 0 },
+	{ "kernel32.dll", "GetCommandLineW", MSABI_CAST(host_get_command_line), "the program's name", 0 },
+	{ "kernel32.dll", "GetTickCount", MSABI_CAST(host_get_tick_count), "a monotonic count", 0 },
+	{ "kernel32.dll", "Sleep", MSABI_CAST(host_sleep), "returns at once", 0 },
+	{ "kernel32.dll", "GetModuleHandleW", MSABI_CAST(host_get_module_handle), "the program itself", 0 },
+	{ "kernel32.dll", "OutputDebugStringW", MSABI_CAST(host_output_debug_string), "the log", 0 },
+	{ "user32.dll", "BeginPaint", MSABI_CAST(host_begin_paint), "the surface a window paints into", 0 },
+	{ "user32.dll", "EndPaint", MSABI_CAST(host_end_paint), "the paint is done", 0 },
+	{ "user32.dll", "GetClientRect", MSABI_CAST(host_get_client_rect), "the client area", 0 },
+	{ "user32.dll", "FillRect", MSABI_CAST(host_fill_rect), "a solid rectangle", 0 },
+	{ "user32.dll", "InvalidateRect", MSABI_CAST(host_invalidate_rect), "repaint on the next frame", 0 },
+	{ "user32.dll", "SetTextColor", MSABI_CAST(host_set_text_colour), "the text colour", 0 },
+	{ "user32.dll", "SetBkColor", MSABI_CAST(host_set_bk_colour), "the background colour", 0 },
+	{ "user32.dll", "CreateMenu", MSABI_CAST(host_create_menu), "a menu bar", 0 },
+	{ "user32.dll", "AppendMenuW", MSABI_CAST(host_append_menu), "an item on the bar", 0 },
+	{ "user32.dll", "SetMenu", MSABI_CAST(host_set_menu), "the bar on a window", 0 },
+	{ "gdi32.dll", "TextOutW", MSABI_CAST(host_text_out), "text at a point", 0 },
+	{ "gdi32.dll", "Rectangle", MSABI_CAST(host_rectangle), "a one-pixel frame", 0 },
+	{ "gdi32.dll", "CreateSolidBrush", MSABI_CAST(host_create_solid_brush), "a brush is its colour", 0 },
+	{ "gdi32.dll", "DeleteObject", MSABI_CAST(host_delete_object), "nothing to free", 0 },
+	{ "gdi32.dll", "ChoosePixelFormat", MSABI_CAST(host_choose_pixel_format),
+	  "the one RGBA format with a depth buffer", 0 },
+	{ "gdi32.dll", "SetPixelFormat", MSABI_CAST(host_set_pixel_format), "accept it on the window", 0 },
+	{ "gdi32.dll", "DescribePixelFormat", MSABI_CAST(host_describe_pixel_format),
+	  "fill the descriptor", 0 },
+	/* opengl32.dll: the native OpenGL 1.1 subset in kernel/gpu/glapi.c, driving the software
+	 * rasteriser in kernel/gpu/gl.c. No Cinder machine, no translator, no interpreter. */
+	{ "opengl32.dll", "glClear", MSABI_CAST(api_gl_clear), "the drawable, colour and depth", 1 },
+	{ "opengl32.dll", "glClearColor", MSABI_CAST(api_gl_clear_color), "the colour glClear fills with", 1 },
+	{ "opengl32.dll", "glClearDepth", MSABI_CAST(api_gl_clear_depth), "the depth glClear leaves", 1 },
+	{ "opengl32.dll", "glViewport", MSABI_CAST(api_gl_viewport), "the pixel rectangle to draw in", 1 },
+	{ "opengl32.dll", "glMatrixMode", MSABI_CAST(api_gl_matrix_mode), "modelview or projection", 1 },
+	{ "opengl32.dll", "glLoadIdentity", MSABI_CAST(api_gl_load_identity), "the current matrix", 1 },
+	{ "opengl32.dll", "glPushMatrix", MSABI_CAST(api_gl_push_matrix), "save the current matrix", 1 },
+	{ "opengl32.dll", "glPopMatrix", MSABI_CAST(api_gl_pop_matrix), "restore it", 1 },
+	{ "opengl32.dll", "glFrustum", MSABI_CAST(api_gl_frustum), "a perspective projection", 1 },
+	{ "opengl32.dll", "glOrtho", MSABI_CAST(api_gl_ortho), "an orthographic projection", 1 },
+	{ "opengl32.dll", "glTranslatef", MSABI_CAST(api_gl_translatef), "move the current matrix", 1 },
+	{ "opengl32.dll", "glRotatef", MSABI_CAST(api_gl_rotatef), "turn it about an axis", 1 },
+	{ "opengl32.dll", "glScalef", MSABI_CAST(api_gl_scalef), "scale it", 1 },
+	{ "opengl32.dll", "glBegin", MSABI_CAST(api_gl_begin), "start a primitive", 1 },
+	{ "opengl32.dll", "glEnd", MSABI_CAST(api_gl_end), "draw it", 1 },
+	{ "opengl32.dll", "glVertex2f", MSABI_CAST(api_gl_vertex2f), "a vertex, z = 0", 1 },
+	{ "opengl32.dll", "glVertex3f", MSABI_CAST(api_gl_vertex3f), "a vertex", 1 },
+	{ "opengl32.dll", "glColor3f", MSABI_CAST(api_gl_color3f), "the colour of the vertices after it", 1 },
+	{ "opengl32.dll", "glColor4f", MSABI_CAST(api_gl_color4f), "the same, alpha ignored", 1 },
+	{ "opengl32.dll", "glNormal3f", MSABI_CAST(api_gl_normal3f), "a normal for the one light", 1 },
+	{ "opengl32.dll", "glLightfv", MSABI_CAST(api_gl_light_fv), "GL_LIGHT0 position, ambient, diffuse", 1 },
+	{ "opengl32.dll", "glMaterialfv", MSABI_CAST(api_gl_material_fv), "front ambient and diffuse", 1 },
+	{ "opengl32.dll", "glBindTexture", MSABI_CAST(api_gl_bind_texture), "which image the draws sample", 1 },
+	{ "opengl32.dll", "glTexImage2D", MSABI_CAST(api_gl_tex_image_2d), "upload RGBA pixels", 1 },
+	{ "opengl32.dll", "glTexCoord2f", MSABI_CAST(api_gl_tex_coord_2f), "a texture coordinate", 1 },
+	{ "opengl32.dll", "glTexParameteri", MSABI_CAST(api_gl_tex_parameter_i), "nearest, clamped", 1 },
+	{ "opengl32.dll", "glTexEnvi", MSABI_CAST(api_gl_tex_env_i), "GL_MODULATE only", 1 },
+	{ "opengl32.dll", "glBlendFunc", MSABI_CAST(api_gl_blend_func), "src alpha, add, or opaque", 1 },
+	{ "opengl32.dll", "glEnable", MSABI_CAST(api_gl_enable), "GL_DEPTH_TEST, or ignored", 1 },
+	{ "opengl32.dll", "glDisable", MSABI_CAST(api_gl_disable), "the same, off", 1 },
+	{ "opengl32.dll", "glDepthFunc", MSABI_CAST(api_gl_depth_func), "GL_LESS or GL_LEQUAL", 1 },
+	{ "opengl32.dll", "glShadeModel", MSABI_CAST(api_gl_shade_model), "flat or smooth", 1 },
+	{ "opengl32.dll", "glFlush", MSABI_CAST(api_gl_flush), "nothing to flush: already drawn", 1 },
+	{ "opengl32.dll", "glFinish", MSABI_CAST(api_gl_finish), "the same", 1 },
+	{ "opengl32.dll", "glGetError", MSABI_CAST(api_gl_get_error), "the last GL error", 1 },
+	{ "opengl32.dll", "glGetString", MSABI_CAST(api_gl_get_string), "version, renderer, vendor", 1 },
+	{ "opengl32.dll", "wglCreateContext", MSABI_CAST(api_wgl_create_context), "a GL context", 1 },
+	{ "opengl32.dll", "wglMakeCurrent", MSABI_CAST(api_wgl_make_current), "bind it to a window", 1 },
+	{ "opengl32.dll", "wglGetCurrentContext", MSABI_CAST(api_wgl_get_current_context), "the context, or 0", 1 },
+	{ "opengl32.dll", "wglDeleteContext", MSABI_CAST(api_wgl_delete_context), "drop it and its depth buffer", 1 },
+	{ "opengl32.dll", "wglSwapBuffers", MSABI_CAST(api_wgl_swap_buffers), "show the frame", 1 },
+	{ "opengl32.dll", "wglGetProcAddress", MSABI_CAST(api_wgl_get_proc_address), "0: 1.1 core only", 1 },
+};
+
+#define BINDING_COUNT (sizeof(bindings) / sizeof(bindings[0]))
+
+/* ---- DLLs written in Cinder: each translated export gets one ms_abi stub that passes its four
+ * argument registers to the translator. The slot number is fixed per stub, so no state is shared. */
+#define LT_STUB(n) static uint64_t __attribute__((ms_abi)) lt_stub##n(uint64_t a, uint64_t b, \
+	uint64_t c, uint64_t d) { uint64_t v[4] = { a, b, c, d }; return lt_call(n, v, 4); }
+LT_STUB(0) LT_STUB(1) LT_STUB(2) LT_STUB(3) LT_STUB(4) LT_STUB(5)
+LT_STUB(6) LT_STUB(7) LT_STUB(8) LT_STUB(9) LT_STUB(10) LT_STUB(11)
+static uint64_t (*const lt_stubs[LT_EXPORTS])(void) = {
+	MSABI_CAST(lt_stub0), MSABI_CAST(lt_stub1), MSABI_CAST(lt_stub2), MSABI_CAST(lt_stub3),
+	MSABI_CAST(lt_stub4), MSABI_CAST(lt_stub5), MSABI_CAST(lt_stub6), MSABI_CAST(lt_stub7),
+	MSABI_CAST(lt_stub8), MSABI_CAST(lt_stub9), MSABI_CAST(lt_stub10), MSABI_CAST(lt_stub11),
+};
+
+uint64_t host_import_thunk(const char *dll, const char *name)
+{
+	for (unsigned i = 0; i < BINDING_COUNT; i++)
+		if (!strcmp(bindings[i].dll, dll) && !strcmp(bindings[i].name, name)) {
+#ifdef HOST_TEST
+			if (bindings[i].abi == 1) {
+				/* a Windows OpenGL function: the program put its floats in xmm0-xmm3, so
+				 * the call goes through the stub that spills them first */
+				void *t = glapi_host_thunk((void *)(uintptr_t)bindings[i].fn, (int)i);
+				return t ? (uint64_t)(uintptr_t)t : 0;
+			}
+#endif
+			return (uint64_t)(uintptr_t)bindings[i].fn;
+		}
+	int slot = lt_find(dll, name);
+	if (slot >= 0)
+		return (uint64_t)(uintptr_t)lt_stubs[slot];
+	return 0;
+}
+
+/* What an import of this name becomes, for `peimports`; NULL when it is not bound. */
+const char *win32_import_note(const char *dll, const char *name)
+{
+	for (unsigned i = 0; i < BINDING_COUNT; i++)
+		if (!strcmp(bindings[i].dll, dll) && !strcmp(bindings[i].name, name))
+			return bindings[i].note;
+	return NULL;
+}
+
+unsigned win32_binding_count(void)
+{
+	return (unsigned)BINDING_COUNT;
+}
+
+const char *win32_binding_dll(unsigned i)
+{
+	return i < BINDING_COUNT ? bindings[i].dll : NULL;
+}
+
+const char *win32_binding_name(unsigned i)
+{
+	return i < BINDING_COUNT ? bindings[i].name : NULL;
+}
+
+const char *win32_binding_note(unsigned i)
+{
+	return i < BINDING_COUNT ? bindings[i].note : NULL;
+}
+
+/* A click inside a window a program opened. The window manager hands it over as (owner, message,
+ * lParam) with the point in content coordinates; the personality turns it into what the program
+ * expects: a menu hit becomes WM_COMMAND, anything else WM_LBUTTONDOWN below the menu bar. */
+static bool click_to_message(struct win32_window *sw, int x, int y)
+{
+	if (!sw || !sw->wndproc)
+		return false;
+	struct msg m;
+	m.hwnd = sw->hwnd;
+	m.lparam = 0;
+	if (sw->menu >= 0 && wmenus[sw->menu].used) {
+		struct win32_menu *mm = &wmenus[sw->menu];
+		if (y < WIN32_MENU_H) {
+			int tx = 8;
+			for (int i = 0; i < mm->count; i++) {
+				int tw = (int)strlen(mm->label[i]) * 8;
+				if (x >= tx && x < tx + tw) {
+					m.id = 0x0111;          /* WM_COMMAND */
+					m.wparam = mm->id[i];
+					if (msgq_push(&sw->q, &m) && current)
+						current->messages++;
+					return true;
+				}
+				tx += tw + 16;
+			}
+			return false;
+		}
+		y -= WIN32_MENU_H;
+	}
+	m.id = 0x0201;                                  /* WM_LBUTTONDOWN */
+	m.wparam = 1;                                   /* MK_LBUTTON */
+	m.lparam = ((uint64_t)(uint32_t)(y & 0xFFFF) << 16) | (uint32_t)(x & 0xFFFF);
+	if (!msgq_push(&sw->q, &m))
+		return false;
+	if (current)
+		current->messages++;
+	return true;
+}
+
+void win32_pump(void);
+static void host_window_message(uint32_t owner, uint32_t msg, uint64_t wparam, uint64_t lparam)
+{
+	(void)wparam;
+	if (owner != WIN32_CUP_OWNER || msg != WM_MSG_LBUTTONDOWN)
+		return;
+	struct win32_window *sw = NULL;
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].wndproc) {
+			sw = &wwindows[i];
+			break;
+		}
+	if (!sw)
+		return;
+	int x = (int)(lparam & 0xFFFF);
+	int y = (int)((lparam >> 16) & 0xFFFF);
+	click_to_message(sw, x, y);
+	win32_pump();
+}
+
+bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	if (!image || size < 0x40) {
+		snprintf(out->failed, sizeof(out->failed), "no image");
+		return false;
+	}
+	note_host_stack();
+	reset_run_state();
+	wm_set_message_hook(host_window_message);
+	struct pe_image img;
+	enum pe_err e = pe_parse(&img, image, size);
+	if (e != PE_OK) {
+		snprintf(out->failed, sizeof(out->failed), "parse: %s", pe_err_str(e));
+		return false;
+	}
+	size_t span = img.image_size ? img.image_size : size;
+	if (span < size)
+		span = size;
+	/* executable memory: this is where the program's own code runs from */
+	uint8_t *mem = exec_alloc(span);
+	if (!mem) {
+		snprintf(out->failed, sizeof(out->failed), "no memory (the program arena holds %u KiB)",
+			 (unsigned)(exec_cap() / 1024));
+		return false;
+	}
+	memset(mem, 0, span);
+	/* headers, then every section at its RVA: the file's layout is not the image's */
+	size_t hdr = img.headers_size < size ? img.headers_size : size;
+	if (hdr > span)
+		hdr = span;
+	memcpy(mem, image, hdr);
+	for (unsigned i = 0; i < img.section_count; i++) {
+		const struct pe_section *s = &img.sec[i];
+		if (s->raw_off >= size || s->rva >= span)
+			continue;
+		size_t n = s->raw_size;
+		if (s->raw_off + n > size)
+			n = size - s->raw_off;
+		if (s->rva + n > span)
+			n = span - s->rva;
+		memcpy(mem + s->rva, image + s->raw_off, n);
+	}
+	out->base = (uint64_t)(uintptr_t)mem;
+	out->entry = out->base + img.entry_rva;
+	out->relocations = 0;
+
+	/* bind the imports */
+	struct win32_import list[WIN32_MAX_IMPORTS];
+	unsigned n = walk_imports(image, size, &img, list, WIN32_MAX_IMPORTS);
+	out->imports = n;
+	dbg_bind_count = 0;
+	for (unsigned i = 0; i < n; i++) {
+		uint64_t thunk = host_import_thunk(list[i].dll, list[i].name);
+		if (dbg_bind_count < WIN32_MAX_IMPORTS) {
+			unsigned b = dbg_bind_count++;
+			unsigned k = 0;
+			while (list[i].dll[k] && k + 1 < sizeof(dbg_bindings[b].dll)) {
+				dbg_bindings[b].dll[k] = list[i].dll[k];
+				k++;
+			}
+			dbg_bindings[b].dll[k] = '\0';
+			k = 0;
+			while (list[i].name[k] && k + 1 < sizeof(dbg_bindings[b].name)) {
+				dbg_bindings[b].name[k] = list[i].name[k];
+				k++;
+			}
+			dbg_bindings[b].name[k] = '\0';
+			dbg_bindings[b].iat_rva = list[i].iat_rva;
+			dbg_bindings[b].thunk = thunk;
+		}
+		if (!thunk || list[i].iat_rva + 8 > span) {
+			out->denied++;
+			snprintf(out->failed, sizeof(out->failed), "%.16s!%.40s", list[i].dll,
+				 list[i].name[0] ? list[i].name : "#ordinal");
+			exec_free(mem, span);
+			return false;
+		}
+		for (unsigned k = 0; k < 8; k++)
+			mem[list[i].iat_rva + k] = (uint8_t)((thunk >> (8 * k)) & 0xFF);
+	}
+
+	loaded_image = mem;
+	loaded_base = out->base;
+	loaded_size = span;
+	current = out;
+	out->loaded = true;
+	typedef uint64_t (*entry_fn)(void) __attribute__((ms_abi));
+	entry_fn entry = (entry_fn)(uintptr_t)(mem + img.entry_rva);
+	in_run = true;
+#ifdef HOST_TEST
+	if (setjmp(back_to_runner) == 0)
+		(void)entry();
+	else
+		out->ran = true;
+#else
+	if (setjmp(back_to_runner) == 0)
+		kenter((uint64_t)(uintptr_t)entry, pe_stack + sizeof(pe_stack));
+	else
+		out->ran = true;
+#endif
+	in_run = false;
+	last_run = *out;
+	current = NULL;
+	/* The image stays mapped. A program's windows keep painting from its code after its entry
+	 * point has returned, which is what a real process does; the next run unmaps it. */
+	kept_image = mem;
+	kept_span = span;
+	return true;
+}
+
+/* End the last program: close its windows and forget its classes and menus. */
+void win32_stop(void)
+{
+	reset_run_state();
+}
+
+/* After a program's entry point has returned, its window is still live: this delivers whatever is
+ * queued for it (a click turned into WM_COMMAND, a typed character) by calling its window
+ * procedure, which is what its own message loop would have done. A posted quit closes it. */
+void win32_pump(void)
+{
+	if (!kept_image || in_run)
+		return;
+	struct win32_window *sw = win_first();
+	if (!sw || !sw->wndproc)
+		return;
+	typedef uint64_t (*wndproc_fn)(uint64_t, uint64_t, uint64_t, uint64_t) __attribute__((ms_abi));
+	struct win32_result *saved = current;
+	current = &last_run;
+	struct msg m;
+	unsigned guard = 0;
+	while (guard++ < 64 && msgq_pop(&sw->q, &m)) {
+		wndproc_fn proc = (wndproc_fn)(uintptr_t)sw->wndproc;
+		last_run.dispatched++;
+		(void)proc(m.hwnd, m.id, m.wparam, m.lparam);
+		sw = win_first();
+		if (!sw || !sw->wndproc)
+			break;
+	}
+	current = saved;
+	if (quit_posted)
+		reset_run_state();
+}
+
+/* A character typed while a program's window has the focus. */
+bool win32_type(unsigned ch)
+{
+	struct win32_window *sw = win_first();
+	if (!sw || !kept_image)
+		return false;
+	struct msg c;
+	c.hwnd = sw->hwnd;
+	c.id = 0x0102;                     /* WM_CHAR */
+	c.wparam = ch;
+	c.lparam = 1;
+	if (!msgq_push(&sw->q, &c))
+		return false;
+	win32_pump();
+	return true;
+}
+
+/* ================================================================================================
+ * The ring-3 gate. A program in a Cup reaches the personality through one stub per import: the
+ * stub moves the Win64 argument registers into the syscall registers, passes a pointer to its own
+ * stack (for arguments beyond the fourth, as CreateWindowExW needs) and enters the kernel with
+ * the selector W32_SEL_BASE + index. Every pointer the program hands in is checked against its
+ * Cup's ranges before the kernel reads it; a fault in the program kills the Cup, not the kernel.
+ * DispatchMessageW is the one import with a stub of its own: calling the window procedure has to
+ * happen in ring 3, so the stub asks the kernel for the procedure's address and calls it itself.
+ * ============================================================================================== */
+
+#define W32_SEL_BASE 0x10000u
+
+extern const uint8_t w32_stub_start[], w32_stub_imm[], w32_stub_end[];
+extern const uint8_t w32_disp_start[], w32_disp_imm[], w32_disp_end[];
+
+__asm__(".text\n.globl w32_stub_start\nw32_stub_start:\n"
+	/* The four xmm registers a Windows OpenGL call puts its floats in. The kernel is built
+	 * without floating point, so they are spilled to the program's own stack here and read
+	 * back as four more arguments. Windows has no red zone, so this never touches a program's
+	 * locals. */
+	"sub $32,%rsp\n"
+	"movq %xmm0,0(%rsp)\nmovq %xmm1,8(%rsp)\nmovq %xmm2,16(%rsp)\nmovq %xmm3,24(%rsp)\n"
+	"push %rdi\npush %rsi\nmov %rcx,%rdi\nmov %rdx,%rsi\nmov %r8,%rdx\nmov %r9,%r10\n"
+	"lea 48(%rsp),%r8\n.byte 0xB8\n.globl w32_stub_imm\nw32_stub_imm:\n.long 0x7fffffff\n"
+	"syscall\npop %rsi\npop %rdi\nadd $32,%rsp\nret\n.globl w32_stub_end\nw32_stub_end:\n"
+	".globl w32_disp_start\nw32_disp_start:\n"
+	"push %rbx\npush %rdi\nsub $40,%rsp\nmov %rcx,%rbx\nmov (%rbx),%rdi\n"
+	".byte 0xB8\n.globl w32_disp_imm\nw32_disp_imm:\n.long 0x7fffffff\n"
+	"syscall\ntest %rax,%rax\njz 1f\nmov (%rbx),%rcx\nmov 8(%rbx),%edx\nmov 16(%rbx),%r8\n"
+	"mov 24(%rbx),%r9\ncall *%rax\n1:\nadd $40,%rsp\npop %rdi\npop %rbx\nret\n"
+	".globl w32_disp_end\nw32_disp_end:\n");
+
+/* index 1.. into the binding table; the dispatch lookup is the entry after the last binding */
+static unsigned gate_index(const char *dll, const char *name)
+{
+	for (unsigned i = 0; i < BINDING_COUNT; i++)
+		if (!strcmp(bindings[i].dll, dll) && !strcmp(bindings[i].name, name))
+			return i + 1;
+	return 0;
+}
+
+/* The pe_load stub hook: bytes for one import, or 0 when the table has no such name. */
+size_t w32_stub_hook(const char *module, size_t mod_len, const char *fn, size_t fn_len,
+		     uint8_t *code, size_t cap)
+{
+	char d[32], f[48];
+	if (mod_len == 0 || mod_len >= sizeof(d) || fn_len == 0 || fn_len >= sizeof(f))
+		return 0;
+	for (size_t i = 0; i < mod_len; i++)
+		d[i] = (module[i] >= 'A' && module[i] <= 'Z') ? (char)(module[i] + 32) : module[i];
+	d[mod_len] = '\0';
+	memcpy(f, fn, fn_len);
+	f[fn_len] = '\0';
+	unsigned idx = gate_index(d, f);
+	if (!idx)
+		return 0;
+	bool disp = !strcmp(d, "user32.dll") && !strcmp(f, "DispatchMessageW");
+	const uint8_t *a = disp ? w32_disp_start : w32_stub_start;
+	size_t n = (size_t)((disp ? w32_disp_end : w32_stub_end) - a);
+	size_t imm = (size_t)((disp ? w32_disp_imm : w32_stub_imm) - a);
+	if (n > cap)
+		return 0;
+	memcpy(code, a, n);
+	uint32_t sel = W32_SEL_BASE + (disp ? (uint32_t)BINDING_COUNT + 1u : idx);
+	code[imm] = (uint8_t)sel;
+	code[imm + 1] = (uint8_t)(sel >> 8);
+	code[imm + 2] = (uint8_t)(sel >> 16);
+	code[imm + 3] = (uint8_t)(sel >> 24);
+	return n;
+}
+
+/* Begin / end a ring-3 run. `ok` says whether a user range is the program's; `exit_fn` ends it. */
+#ifndef HOST_TEST
+/*
+ * The window layer's half of the texture upload: the same user-pointer check every pointer an app
+ * passes in goes through, then a plain copy. During a syscall the Cup's own page tables are the
+ * loaded ones, so the kernel can read the pages it has just validated.
+ */
+bool glapi_user_read(uint64_t va, void *dst, size_t len)
+{
+	if (!va || !dst || len == 0)
+		return false;
+	if (!gate_ok || !gate_ok(va, len))
+		return false;
+	memcpy(dst, (const void *)(uintptr_t)va, len);
+	return true;
+}
+#endif
+
+void win32_gate_begin(bool (*ok)(uint64_t va, uint64_t len), void (*exit_fn)(int code))
+{
+	reset_run_state();
+	wm_set_message_hook(host_window_message);
+	gate_ok = ok;
+	gate_exit_fn = exit_fn;
+	memset(&last_run, 0, sizeof(last_run));
+	current = &last_run;
+	in_run = true;                    /* ExitProcess goes through gate_exit_fn, never longjmp */
+}
+
+void win32_gate_end(void)
+{
+	gate_ok = NULL;
+	gate_exit_fn = NULL;
+	in_run = false;
+	gate_scratch_va = 0;
+}
+
+bool win32_gate_active(void)
+{
+	return gate_ok != NULL;
+}
+
+void win32_gate_scratch(uint64_t va)
+{
+	gate_scratch_va = va;
+}
+
+/* One call from a stub. sel is the stub's index; a0..a3 are rcx, rdx, r8, r9; sp points at the
+ * program's return address, so its fifth argument is at sp + 40 (return address, then 32 bytes of
+ * shadow space). */
+uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+		       uint64_t sp)
+{
+	if (!gate_ok || sel == 0 || sel > BINDING_COUNT + 1)
+		return 0;
+	if (sel == BINDING_COUNT + 1) {
+		/* DispatchMessageW's lookup: the window procedure for a window handle */
+		struct win32_window *sw = win_by_hwnd(a0);
+		return sw ? sw->wndproc : 0;
+	}
+	const struct win32_binding *b = &bindings[sel - 1];
+	if (b->fn == MSABI_CAST(host_exit_process)) {
+		last_run.exit_code = (int)a0;
+		last_run.ran = true;
+		if (gate_exit_fn)
+			gate_exit_fn((int)a0);
+		return 0;
+	}
+	uint64_t st[8] = { 0 };
+	for (unsigned k = 0; k < 8; k++) {
+		uint8_t *q = img_at_n(sp + 40 + 8u * k, 8);
+		if (!q)
+			break;
+		memcpy(&st[k], q, 8);
+	}
+	typedef uint64_t (*fn12)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+				 uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)
+		__attribute__((ms_abi));
+	if (b->abi != 1)
+		return ((fn12)(uintptr_t)b->fn)(a0, a1, a2, a3, st[0], st[1], st[2], st[3], st[4],
+						st[5], st[6], st[7]);
+	/* A Windows OpenGL function: its first four arguments are floats, so they arrived in
+	 * xmm0-xmm3 and the stub spilled them below its return address. They are read back here as
+	 * four more arguments, in front of the stack arguments, which is the order the handler's
+	 * signature declares them in (kernel/gpu/glapi.h). */
+	uint64_t x[4] = { 0, 0, 0, 0 };
+	for (unsigned k = 0; k < 4; k++) {
+		uint8_t *q = img_at_n(sp - 32 + 8u * k, 8);
+		if (!q)
+			break;
+		memcpy(&x[k], q, 8);
+	}
+	typedef uint64_t (*fn16)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+				 uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+				 uint64_t, uint64_t, uint64_t, uint64_t) __attribute__((ms_abi));
+	return ((fn16)(uintptr_t)b->fn)(a0, a1, a2, a3, x[0], x[1], x[2], x[3], st[0], st[1], st[2],
+					st[3], st[4], st[5], st[6], st[7]);
+}
+
+/* ---- opengl32.dll's window half ---------------------------------------------------------------
+ * The GL library knows nothing about windows: it asks for the surface to draw into and tells the
+ * window system when a frame is ready. A ring-3 program draws into its window's retained back
+ * buffer (the desktop blits it every frame); a ring-0 program draws straight into the surface its
+ * window is being painted into, which is where GDI puts its pixels too. */
+bool glapi_drawable(uint64_t hwnd, struct gl_drawable *out)
+{
+	struct win32_window *sw = win_by_hwnd(hwnd);
+	if (!sw || !out)
+		return false;
+	if (sw->back) {
+		out->s = &sw->bsurf;
+		out->x = 0;
+		out->y = 0;
+		out->w = sw->bw;
+		out->h = sw->bh;
+		return true;
+	}
+	if (paint_surface) {
+		out->s = paint_surface;
+		out->x = paint_ox;
+		out->y = paint_oy;
+		out->w = paint_w;
+		out->h = paint_h;
+		return true;
+	}
+	return false;
+}
+
+void glapi_present(uint64_t hwnd)
+{
+	/* Both paths are already visible: the back buffer is blitted by the next desktop frame and
+	 * the ring-0 surface is the desktop's own. The hook exists so the two stay separable. */
+	(void)hwnd;
+}
+
+/* A writable page in the program's own address space, for glGetString: a ring-3 program cannot
+ * read the kernel's buffer. Zero when the program is not in a Cup. */
+uint64_t glapi_scratch(size_t len)
+{
+	return (gate_scratch_va && len <= 4096) ? gate_scratch_va : 0;
+}

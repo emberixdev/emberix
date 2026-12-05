@@ -1,0 +1,21 @@
+--!cinder 1
+-- The edges of the language as it exists: booleans and nil printed, integer division, a
+-- descending loop, string equality, table fields, a function called after its definition.
+say("bool " .. str(true) .. " " .. str(false))
+say("nil is " .. str(nil))
+say("div " .. str(7 / 2) .. " mod " .. str(7 % 3) .. " neg " .. str(0 - 7))
+say("cmp " .. str("a" == "a") .. str(3 <= 3) .. str(1 ~= 2))
+local t = {}
+t.name = "table"
+t[1] = 10
+say(t.name .. " " .. str(t[1]) .. " fields " .. str(len(t)))
+local n = 0
+for i = 3, 1, -1 do
+  n = n + i
+end
+say("descending sum " .. str(n))
+function twice(x)
+  return x * 2
+end
+say("twice " .. str(twice(21)))
+say("and/or " .. str(true and 1) .. " " .. str(false or 3))

@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* IDT and exception entry. Interrupts stay masked in Milestone 1; faults panic. */
+#include <kernel.h>
+#include <emberix/layout.h>
+#include "cpu.h"
+#include "trap.h"
+#include "apic.h"
+#include "../core/cup.h"
+#include "../drivers/net.h"
+
+struct idt_entry {
+	uint16_t off_lo;
+	uint16_t sel;
+	uint8_t ist;
+	uint8_t type_attr;
+	uint16_t off_mid;
+	uint32_t off_hi;
+	uint32_t zero;
+} __packed;
+
+struct idt_ptr {
+	uint16_t limit;
+	uint64_t base;
+} __packed;
+
+extern char isr_stubs[], isr_stubs_end[];
+static struct idt_entry idt[256] __aligned(16);
+
+static void set_gate(int v, uint64_t handler, uint8_t ist)
+{
+	idt[v].off_lo = handler & 0xFFFF;
+	idt[v].sel = SEL_KERNEL_CS;
+	idt[v].ist = ist;
+	idt[v].type_attr = 0x8E;           /* present, DPL0, 64-bit interrupt gate */
+	idt[v].off_mid = (handler >> 16) & 0xFFFF;
+	idt[v].off_hi = handler >> 32;
+	idt[v].zero = 0;
+}
+
+void idt_init(void)
+{
+	/* Stubs are exactly 16 bytes each; verify the assembler agreed. */
+	kassert((size_t)(isr_stubs_end - isr_stubs) == 256 * 16);
+
+	for (int v = 0; v < 256; v++) {
+		uint8_t ist = v == 8 ? 1 : v == 2 ? 2 : v == 18 ? 3 : 0;
+		set_gate(v, (uint64_t)(uintptr_t)isr_stubs + (uint64_t)v * 16, ist);
+	}
+	struct idt_ptr ip = { sizeof(idt) - 1, (uint64_t)(uintptr_t)idt };
+	__asm__ volatile("lidt %0" : : "m"(ip));
+}
+
+static uint64_t unexpected_irqs;
+
+uint64_t irq_unexpected_count(void) { return unexpected_irqs; }
+
+void interrupt_dispatch(struct trapframe *tf)
+{
+	if (tf->vector < 32) {
+		if (trap_classify(tf->cs) == TRAP_KILL_CUP) {
+			uint64_t cr2 = 0;
+			if (tf->vector == 14)
+				__asm__ volatile("movq %%cr2, %0" : "=r"(cr2));
+			cup_kill(tf->vector, tf->error, tf->rip, cr2);   /* does not return */
+		}
+		exception_panic(tf);
+	}
+	if (tf->vector == APIC_SPURIOUS_VECTOR)
+		return;                                  /* spurious: nothing to acknowledge */
+	if (tf->vector == APIC_TIMER_VECTOR || tf->vector == 0x20) {
+		timer_irq((uint8_t)tf->vector);
+		return;
+	}
+	if (tf->vector == NET_IRQ_VECTOR) {
+		net_irq_handle();               /* off by default: the line is masked unless asked */
+		return;
+	}
+	/* Everything else is masked. A stray interrupt is acknowledged and counted, never
+	 * ignored silently: the boot log prints the number. */
+	unexpected_irqs++;
+	if (tf->vector >= 0x28 && tf->vector < 0x30)
+		outb(0xA0, 0x20);
+	if (tf->vector >= 0x20 && tf->vector < 0x30)
+		outb(0x20, 0x20);
+}
+
+/* 8259 PICs: remap away from the exception vectors, then mask everything.
+ * The APIC takes over in Milestone 3. */
+void pic_disable(void)
+{
+	outb(0x20, 0x11); outb(0xA0, 0x11);
+	outb(0x21, 0x20); outb(0xA1, 0x28);
+	outb(0x21, 0x04); outb(0xA1, 0x02);
+	outb(0x21, 0x01); outb(0xA1, 0x01);
+	outb(0x21, 0xFF); outb(0xA1, 0xFF);
+}

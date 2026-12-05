@@ -1,0 +1,903 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <kernel.h>
+#include "../arch/x86_64/cpu.h"
+#include "../mm/pmm.h"
+#include "../mm/vmm.h"
+#include "../mm/heap.h"
+#include "../time/etime.h"
+#include "../time/eclock.h"
+#include "../route/route.h"
+#include "../route/apimap.h"
+#include "../arch/x86_64/apic.h"
+#include "../arch/x86_64/syscall.h"
+#include "cup.h"
+#include "win32.h"
+#include "pe_load.h"
+#include "sched.h"
+#include "boot.h"
+#include "bringup.h"
+#include "../fs/vfs.h"
+#include "dll.h"
+#include "../fs/sysgen.h"
+#include "../gui/desktop.h"
+#include "../drivers/drvmgr.h"
+#include "../console/fbcon.h"
+
+#define OK(...) do { console_set_color(COL_GOOD, COL_BG); kprintf("[ ok ] "); \
+	console_set_color(COL_FG, COL_BG); kprintf(__VA_ARGS__); } while (0)
+#define STEP(...) do { console_set_color(COL_EMBER, COL_BG); kprintf("[ .. ] "); \
+	console_set_color(COL_FG, COL_BG); kprintf(__VA_ARGS__); } while (0)
+
+#define LIVE_MAX 2048
+static uint64_t live[LIVE_MAX];
+
+void bringup_reserve_live_tables(void)
+{
+	size_t n = vmm_collect_tables(read_cr3(), live, LIVE_MAX);
+	if (n == (size_t)-1)
+		kpanic("the firmware's page tables use more than %d pages; cannot protect them", LIVE_MAX);
+	for (size_t i = 1; i < n; i++) {                   /* insertion sort, then merge neighbours */
+		uint64_t v = live[i];
+		size_t j = i;
+		while (j > 0 && live[j - 1] > v) {
+			live[j] = live[j - 1];
+			j--;
+		}
+		live[j] = v;
+	}
+	size_t runs = 0;
+	for (size_t i = 0; i < n;) {
+		size_t k = i + 1;
+		while (k < n && live[k] == live[k - 1] + PAGE_SIZE)
+			k++;
+		if (live[i] >= MIB) {                          /* the first MiB is reserved anyway */
+			if (++runs > 64)
+				kpanic("the firmware's page tables are spread over too many ranges");
+			boot_reserve(live[i], (uint64_t)(k - i) * PAGE_SIZE);
+		}
+		i = k;
+	}
+}
+
+static void pmm_selftest(void)
+{
+	struct pmm_stats before, after;
+	pmm_get_stats(&before);
+	uint64_t blk[PMM_MAX_ORDER + 1];
+	for (unsigned o = 0; o <= PMM_MAX_ORDER; o++) {
+		blk[o] = pmm_alloc_zero(o);
+		if (blk[o] && (blk[o] & ((PAGE_SIZE << o) - 1)))
+			kpanic("PMM self-test: order %u block %#llx is not naturally aligned", o,
+			       (unsigned long long)blk[o]);
+	}
+	if (!blk[0] || !blk[1] || !blk[2])
+		kpanic("PMM self-test: could not allocate small blocks");
+	uint64_t *w = pmm_p2v(blk[0]);
+	*w = 0x454D424552495821ULL;
+	if (*w != 0x454D424552495821ULL)
+		kpanic("PMM self-test: memory did not hold a value");
+	for (unsigned o = 0; o <= PMM_MAX_ORDER; o++)
+		if (blk[o] && !pmm_free(blk[o], o))
+			kpanic("PMM self-test: free of order %u block failed", o);
+	if (pmm_free(blk[0], 0))
+		kpanic("PMM self-test: a double free was accepted");
+	pmm_get_stats(&after);
+	if (after.free_pages != before.free_pages || !pmm_check())
+		kpanic("PMM self-test: free-list accounting is inconsistent (%llu vs %llu free pages)",
+		       (unsigned long long)after.free_pages, (unsigned long long)before.free_pages);
+}
+
+static const char *perm(uint64_t fl)
+{
+	bool w = fl & VM_W, x = !(fl & VM_NX);
+	return w ? (x ? "RWX" : "RW-") : (x ? "R-X" : "R--");
+}
+
+static void paging_bringup(const struct memmap *mm)
+{
+	extern char __kernel_start[];
+	struct kimage ki;
+	vmm_kernel_image(&ki);
+	vmm_set_nx(g_cpu.nx);
+
+	struct pmm_stats a, b;
+	pmm_get_stats(&a);
+	static struct vmm_space sp;             /* the kernel's own space, recorded for Cups */
+	uint64_t top = 0;
+	if (!vmm_build_kernel_space(&sp, mm, &ki, &top))
+		kpanic("paging: out of memory while building the kernel page tables");
+	vmm_set_kernel_space(&sp);
+	pmm_get_stats(&b);
+	OK("Paging: identity map of %llu GiB built (%llu table pages, 2 MiB pages; kernel image in 4 KiB pages)\n",
+	   (unsigned long long)(top / GIB), (unsigned long long)(a.free_pages - b.free_pages));
+
+	/* Check the new tables BEFORE loading them: a mistake here would triple-fault with no output. */
+	uint64_t pa, fl;
+	uint64_t probes[] = { (uint64_t)(uintptr_t)&ki, ki.start, ki.rodata_start, ki.data_start,
+			      (uint64_t)(uintptr_t)kprintf, (uint64_t)(uintptr_t)live, 0x1000, 0x100000 };
+	for (size_t i = 0; i < ARRAY_SIZE(probes); i++)
+		if (!vmm_translate(&sp, probes[i], &pa, &fl) || pa != probes[i])
+			kpanic("paging: address %#llx would be unmapped or moved by the new tables",
+			       (unsigned long long)probes[i]);
+	if (vmm_translate(&sp, 0, &pa, &fl))
+		kpanic("paging: page 0 is mapped; null pointers would not fault");
+	vmm_translate(&sp, ki.start, &pa, &fl);
+	uint64_t f_text = fl;
+	vmm_translate(&sp, ki.rodata_start, &pa, &fl);
+	uint64_t f_ro = fl;
+	vmm_translate(&sp, ki.data_start, &pa, &fl);
+	uint64_t f_data = fl;
+	if (g_cpu.nx && ((f_text & VM_W) || !(f_ro & VM_NX) || !(f_data & VM_NX) || !(f_data & VM_W)))
+		kpanic("paging: W^X check failed (text %s, rodata %s, data %s)", perm(f_text), perm(f_ro),
+		       perm(f_data));
+	OK("Paging: checked tables: text %s, rodata %s, data/bss %s, page 0 unmapped%s\n", perm(f_text),
+	   perm(f_ro), perm(f_data), g_cpu.nx ? "" : " (CPU has no NX, so nothing is non-executable)");
+	(void)__kernel_start;
+
+#ifdef EMBERIX_NO_PAGING
+	console_set_color(COL_WARN, COL_BG);
+	kprintf("[skip] Paging: this build has NO_PAGING=1, keeping the loader's page tables\n");
+	console_set_color(COL_FG, COL_BG);
+#else
+	STEP("Paging: loading CR3 = %#llx (if the screen stops here, paging is the culprit)\n",
+	     (unsigned long long)sp.pml4);
+	vmm_activate(&sp);
+	OK("Paging: new page tables are live, CR3 = %#llx\n", (unsigned long long)read_cr3());
+#endif
+}
+
+void bringup_memory(const struct memmap *mm)
+{
+	if (!pmm_init(mm, 0))
+		kpanic("physical memory manager: no usable memory above 1 MiB, or not enough for its own tables");
+	struct pmm_stats s;
+	pmm_get_stats(&s);
+	OK("PMM: %llu MiB under a buddy allocator (%llu pages, blocks up to %llu MiB), %llu KiB bookkeeping\n",
+	   (unsigned long long)(s.managed_pages * PAGE_SIZE / MIB), (unsigned long long)s.managed_pages,
+	   (unsigned long long)((PAGE_SIZE << PMM_MAX_ORDER) / MIB), (unsigned long long)(s.meta_pages * 4));
+	pmm_selftest();
+	OK("PMM: self-test passed (all orders aligned, double free refused, accounting exact)\n");
+
+	paging_bringup(mm);
+
+	heap_init();
+	void *p[40];
+	size_t sz[40];
+	for (int i = 0; i < 40; i++) {
+		sz[i] = i < 30 ? (size_t)(8 + i * 61) : (size_t)(3000 + i * 5000);
+		p[i] = kmalloc(sz[i]);
+		if (!p[i])
+			kpanic("heap self-test: kmalloc(%zu) failed", sz[i]);
+		memset(p[i], 0xA0 + i, sz[i]);
+	}
+	for (int i = 0; i < 40; i++) {
+		uint8_t *q = p[i];
+		if (q[0] != (uint8_t)(0xA0 + i) || q[sz[i] - 1] != (uint8_t)(0xA0 + i) || ksize(q) < sz[i])
+			kpanic("heap self-test: allocation %d was damaged by a neighbour", i);
+	}
+	for (int i = 0; i < 40; i++)
+		kfree(p[i]);
+	struct heap_stats hs;
+	heap_get_stats(&hs);
+	if (!heap_check() || !pmm_check() || hs.large_pages != 0)
+		kpanic("heap self-test: caches or page accounting inconsistent after freeing");
+	OK("Heap: slab caches 16 B to %d B plus page-block allocations, self-test passed (%llu allocs)\n",
+	   HEAP_MAX_SLAB_SIZE, (unsigned long long)hs.allocs);
+}
+
+static const char *const wd_name[8] = { "?", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+					"Saturday", "Sunday" };
+
+void bringup_time(uint64_t khz)
+{
+	struct ember_date d;
+	struct etime wall;
+	bool have = rtc_read(&d) && etime_from_date(&d, &wall);
+	eclock_init(khz, have ? &wall : NULL);
+	if (!have) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[warn] Time: the CMOS clock is missing or unreadable, wall time unknown\n");
+		console_set_color(COL_FG, COL_BG);
+		return;
+	}
+	char buf[40];
+	etime_to_date(wall, 0, &d);
+	ember_date_format(&d, buf, sizeof(buf));
+	OK("Time: %s, %s (CMOS clock, taken as UTC)\n", buf, wd_name[d.weekday]);
+	struct ember_date c;
+	etime_to_date(wall, 120, &c);
+	ember_date_format(&c, buf, sizeof(buf));
+	kprintf("      same instant in Cairo (+02:00): %s\n", buf);
+	kprintf("      Ember Time counter: %lld s + %u ns since 2000-01-01, fields: year %d month %u day %u hour %u minute %u second %u\n",
+		(long long)wall.sec, wall.nsec, (int)d.year, d.month, d.day, d.hour, d.minute, d.second);
+	struct etime later = etime_add_seconds(wall, 90 * 86400);
+	etime_to_date(later, 0, &c);
+	ember_date_format(&c, buf, sizeof(buf));
+	kprintf("      90 days from now: %s, %s\n", buf, wd_name[c.weekday]);
+}
+
+extern const uint8_t builtin_windows[], builtin_unix[];
+extern const size_t builtin_windows_size, builtin_unix_size;
+static struct route_table rt_windows, rt_unix;
+
+static void show(const struct route_table *t, const char *raw, bool bs, unsigned access)
+{
+	char np[PATH_MAX_LEN + 1], tgt[PATH_MAX_LEN + 8];
+	size_t n;
+	struct route_result r;
+	enum path_err e = path_normalize(raw, strlen(raw), bs, np, sizeof(np), &n);
+	if (e != PATH_OK)
+		kpanic("route demo: path %s rejected: %s", raw, path_err_str(e));
+	if (!route_lookup(t, np, n, access, &r, tgt, sizeof(tgt)))
+		kpanic("route demo: lookup of %s failed: %s", raw, r.reason);
+	const char *name = r.action == ROUTE_DENY ? "DENY      " : r.action == ROUTE_ROUTE ? "ROUTE     " : "SYNTHESIZE";
+	console_set_color(r.action == ROUTE_DENY ? COL_BAD : r.action == ROUTE_ROUTE ? COL_GOOD : COL_WARN, COL_BG);
+	kprintf("      %s", name);
+	console_set_color(COL_FG, COL_BG);
+	kprintf(" %s %-38s", access & ACCESS_WRITE ? "write" : "read ", raw);
+	if (r.action == ROUTE_ROUTE)
+		kprintf(" -> %s%s", tgt, (r.flags & RT_F_LAYERED) ? "  (layered, undoable)" : "");
+	else if (r.action == ROUTE_SYNTH)
+		kprintf(" -> stand-in '%s'", r.synth);
+	else
+		kprintf("  (%s)", r.reason);
+	kprintf("\n");
+}
+
+void bringup_route(void)
+{
+	enum route_err e = route_table_load(&rt_windows, builtin_windows, builtin_windows_size);
+	if (e != ROUTE_E_OK)
+		kpanic("built-in Windows Shape rejected: %s", route_err_str(e));
+	e = route_table_load(&rt_unix, builtin_unix, builtin_unix_size);
+	if (e != ROUTE_E_OK)
+		kpanic("built-in Unix Shape rejected: %s", route_err_str(e));
+	OK("Cups: route tables '%s' (%u rules, %zu B) and '%s' (%u rules, %zu B) verified and loaded\n",
+	   rt_windows.name, rt_windows.rules, builtin_windows_size, rt_unix.name, rt_unix.rules,
+	   builtin_unix_size);
+	/* Corruption must be caught: flip one byte of a copy and make sure the loader says no. */
+	static uint8_t bad[1024];
+	if (builtin_windows_size > sizeof(bad))
+		kpanic("route demo buffer too small");
+	memcpy(bad, builtin_windows, builtin_windows_size);
+	bad[builtin_windows_size - 2] ^= 0x40;
+	struct route_table junk;
+	if (route_table_load(&junk, bad, builtin_windows_size) == ROUTE_E_OK)
+		kpanic("a corrupted route table was accepted");
+	OK("Cups: a corrupted copy of the table is refused (%s)\n",
+	   route_err_str(route_table_load(&junk, bad, builtin_windows_size)));
+
+	kprintf("      Windows Classic Shape, user Sam:\n");
+	show(&rt_windows, "C:\\Windows\\System32\\example.dll", true, ACCESS_READ);
+	show(&rt_windows, "C:\\Users\\Sam\\Documents\\Letter.txt", true, ACCESS_WRITE);
+	show(&rt_windows, "C:\\Windows\\explorer.exe", true, ACCESS_WRITE);
+	show(&rt_windows, "HKCU\\Software\\Acme\\Theme", true, ACCESS_WRITE);
+	show(&rt_windows, "C:\\Windows\\Fonts\\a.ttf", true, ACCESS_WRITE);
+	kprintf("      Unix Style Shape:\n");
+	show(&rt_unix, "/home/Sam/notes.md", false, ACCESS_READ);
+	show(&rt_unix, "/etc/hosts", false, ACCESS_WRITE);
+	show(&rt_unix, "/root/.ssh/id_rsa", false, ACCESS_READ);
+}
+
+/* ---------- Spark and the API maps: where a foreign call goes ---------- */
+extern const uint8_t builtin_map_win32[], builtin_map_posix[];
+extern const size_t builtin_map_win32_size, builtin_map_posix_size;
+static struct apimap map_win32, map_posix;
+
+static void show_call(const struct apimap *m, const char *name)
+{
+	struct apimap_result r;
+	char detail[104];
+	if (!apimap_resolve(m, name, strlen(name), &r)) {
+		console_set_color(COL_BAD, COL_BG);
+		kprintf("      %-10s", "DENY");
+		console_set_color(COL_FG, COL_BG);
+		kprintf(" %-24s not in the map: an unknown import is denied\n", name);
+		return;
+	}
+	size_t dl = r.detail_len < sizeof(detail) - 1 ? r.detail_len : sizeof(detail) - 1;
+	memcpy(detail, r.detail, dl);
+	detail[dl] = '\0';
+	console_set_color(r.action == APIMAP_DENY ? COL_BAD : r.action == APIMAP_ROUTE ? COL_GOOD : COL_WARN, COL_BG);
+	kprintf("      %-10s", apimap_action_name(r.action));
+	console_set_color(COL_FG, COL_BG);
+	kprintf(" %-24s", name);
+	if (r.action == APIMAP_ROUTE)
+		kprintf(" -> Spark %u %s (%u args, %s cost)", (unsigned)(r.spark - spark_calls) + 1,
+			r.spark->name, (unsigned)r.spark->args, spark_cost_name(r.spark->cost));
+	else if (r.action == APIMAP_SYNTH)
+		kprintf(" -> stand-in '%s' inside the cup", detail);
+	else
+		kprintf("  (%s)", detail);
+	kprintf("\n");
+}
+
+static void map_counts(const struct apimap *m, unsigned *route, unsigned *synth, unsigned *deny)
+{
+	*route = *synth = *deny = 0;
+	for (uint32_t i = 0; i <= m->mask; i++) {
+		const struct flxm_entry *e = &m->tab[i];
+		if (!e->name_len)
+			continue;
+		switch ((enum apimap_action)e->action) {
+		case APIMAP_ROUTE: (*route)++; break;
+		case APIMAP_SYNTH: (*synth)++; break;
+		default: (*deny)++; break;
+		}
+	}
+}
+
+void bringup_api(void)
+{
+	unsigned constant = 0, path = 0, block = 0;
+	for (unsigned i = 1; i <= SPARK_CALL_COUNT; i++) {
+		const struct spark_call *c = spark_call_by_id(i);
+		if (!c)
+			kpanic("Spark: call id %u is missing from the table", i);
+		switch (c->cost) {
+		case SPARK_COST_CONSTANT: constant++; break;
+		case SPARK_COST_PATH: path++; break;
+		default: block++; break;
+		}
+	}
+	if (SPARK_CALL_COUNT < 40 || SPARK_CALL_COUNT > 60)
+		kpanic("Spark has %u calls; the design allows 40 to 60", (unsigned)SPARK_CALL_COUNT);
+	const struct spark_call *fo = spark_call_by_name("file.open", 9);
+	if (!fo || fo->args != 3 || fo->cap != SPARK_CAP_FILE)
+		kpanic("Spark: file.open is missing or has the wrong shape");
+	OK("Spark: %u calls in %u groups, %u errors (cost: %u constant, %u path, %u block); ids and names verified\n",
+	   (unsigned)SPARK_CALL_COUNT, (unsigned)SPARK_GROUP_COUNT, (unsigned)SPARK_ERROR_COUNT,
+	   constant, path, block);
+
+	enum apimap_err e = apimap_load(&map_win32, builtin_map_win32, builtin_map_win32_size);
+	if (e != APIMAP_E_OK)
+		kpanic("built-in Win32 API map rejected: %s", apimap_err_str(e));
+	e = apimap_load(&map_posix, builtin_map_posix, builtin_map_posix_size);
+	if (e != APIMAP_E_OK)
+		kpanic("built-in POSIX API map rejected: %s", apimap_err_str(e));
+
+	unsigned wr, ws, wd, pr, ps, pd;
+	map_counts(&map_win32, &wr, &ws, &wd);
+	map_counts(&map_posix, &pr, &ps, &pd);
+	OK("API maps: '%s' %u calls (%u route, %u synthesize, %u deny), '%s' %u calls (%u route, %u synthesize, %u deny)\n",
+	   map_win32.name, map_win32.calls, wr, ws, wd, map_posix.name, map_posix.calls, pr, ps, pd);
+
+	/* A map that was edited by hand must not load. */
+	static uint8_t badmap[4096];
+	if (builtin_map_win32_size > sizeof(badmap))
+		kpanic("API map demo buffer too small");
+	memcpy(badmap, builtin_map_win32, builtin_map_win32_size);
+	badmap[builtin_map_win32_size - 3] ^= 0x20;
+	struct apimap junk;
+	if (apimap_load(&junk, badmap, builtin_map_win32_size) == APIMAP_E_OK)
+		kpanic("a corrupted API map was accepted");
+	OK("API maps: a corrupted copy is refused (%s)\n",
+	   apimap_err_str(apimap_load(&junk, badmap, builtin_map_win32_size)));
+
+	kprintf("      Win32 calls, as this build answers them:\n");
+	show_call(&map_win32, "CreateFileW");
+	show_call(&map_win32, "RegSetValueExW");
+	show_call(&map_win32, "GetTickCount64");
+	show_call(&map_win32, "OpenProcess");
+	show_call(&map_win32, "CreateFileA");
+}
+
+/* ---------- Milestone 3: timer and scheduler ---------- */
+static void report(const char *what, uint64_t cycles, uint64_t iters, uint64_t khz);
+
+#ifndef EMBERIX_NO_SCHEDTEST
+/* 2000 rounds per thread: enough switches to measure a cost, few enough that even a slow
+ * emulator finishes well inside the deadline below. */
+#define PING_ROUNDS 2000
+
+static volatile uint64_t ping_rounds, ping_done;
+static struct thread *volatile ping_waiter;
+
+static void ping_thread(void *arg)
+{
+	(void)arg;
+	for (uint64_t i = 0; i < PING_ROUNDS; i++) {
+		ping_rounds++;
+		sched_yield();
+	}
+	ping_done++;
+	kprintf("[i] Scheduler: %s finished its rounds\n", sched_current()->name);
+	struct thread *w = ping_waiter;
+	if (w)
+		sched_wake(w);             /* the measurer sleeps; wake it so it can look again */
+}
+#endif
+
+#ifndef EMBERIX_NO_SCHEDTEST
+/* False when the scheduler self-test times out: ring 3 is then not attempted. */
+static bool sched_ok = true;
+#endif
+
+void bringup_timer(uint64_t khz, uint64_t lapic_base)
+{
+	bool apic = apic_init(lapic_base);
+	const char *src = timer_start(TIMER_HZ, khz);
+	OK("Timer: %s at %u Hz, vector %#x%s\n", src, (unsigned)TIMER_HZ, APIC_TIMER_VECTOR,
+	   apic ? "" : " (no local APIC: using the PIT)");
+}
+
+void bringup_sched(uint64_t khz)
+{
+	sched_init();
+#ifndef EMBERIX_NO_SCHEDTEST
+	if (!thread_create("ping-a", ping_thread, NULL) || !thread_create("ping-b", ping_thread, NULL))
+		kpanic("scheduler: cannot create the test threads");
+	OK("Scheduler: per-CPU run queues, %u threads created, idle thread ready\n", 3u);
+#else
+	OK("Scheduler: per-CPU run queues, boot thread and idle thread ready\n");
+#endif
+
+	sched_start();                     /* interrupts on: the timer may preempt from here */
+
+	/* Prove the tick is real before relying on it for preemption. */
+	uint64_t ticks0 = timer_ticks();
+	uint64_t ns0 = eclock_monotonic_ns();
+	while (eclock_monotonic_ns() - ns0 < 50000000ULL)        /* 50 ms */
+		cpu_relax();
+	uint64_t ticks1 = timer_ticks();
+	if (ticks1 == ticks0) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[warn] Timer: no ticks arrived in 50 ms; preemption is off for this run\n");
+		console_set_color(COL_FG, COL_BG);
+		sched_set_preempt(false);
+	} else {
+		OK("Timer: %llu ticks in 50 ms (expected about %llu), preemption on\n",
+		   (unsigned long long)(ticks1 - ticks0), (unsigned long long)(TIMER_HZ / 20));
+	}
+
+#ifdef EMBERIX_NO_SCHEDTEST
+	(void)khz;
+	console_set_color(COL_WARN, COL_BG);
+	kprintf("[skip] Scheduler: the self-test is left out of this build (NO_SCHEDTEST=1)\n");
+	console_set_color(COL_FG, COL_BG);
+#else
+	/* Two threads yielding to each other; the switch cost is cycles / switches.
+	 *
+	 * The measuring thread SLEEPS here, it does not spin. In 0.4.0-m4 it spun in a busy
+	 * loop, which kept it in the run queue, so the round-robin order was ping-a, ping-b,
+	 * boot: the pair could only advance once per timer tick. That is what the boot log
+	 * showed (120 yields and 144 switches in one second, 8.6 ms per yield). Blocking takes
+	 * the measurer out of the queue, so the two threads run head to head and a yield costs
+	 * a switch, not a tick. The deadline below is the safety net: the tick wakes us if the
+	 * pair really is stuck, and then we say so instead of hanging or panicking. */
+	uint64_t c0 = rdtsc(), s0 = sched_switch_count(), y0 = ping_rounds;
+	uint64_t ms0 = eclock_monotonic_ns();
+	struct thread *me = sched_current();
+	ping_waiter = me;
+	uint64_t blocks = 0;
+	while (ping_done < 2 && eclock_monotonic_ns() - ms0 < 3000000000ULL) {
+		me->wake_at_ns = eclock_monotonic_ns() + 20000000ULL;   /* 20 ms, tick-woken */
+		if (blocks == 0)
+			OK("Scheduler: the measuring thread blocks here; the pair runs head to head\n");
+		sched_block();
+		blocks++;
+	}
+	ping_waiter = NULL;
+	me->wake_at_ns = 0;
+	me->wake_pending = 0;      /* a wake that arrived as the loop ended must not make the
+				    * Cup's own sched_block return without blocking */
+	uint64_t c1 = rdtsc(), s1 = sched_switch_count();
+	uint64_t switches = s1 - s0, yields = ping_rounds - y0;
+	uint64_t elapsed_ms = (eclock_monotonic_ns() - ms0) / 1000000ULL;
+	if (ping_done == 2) {
+		report("context switch (yield round trip)", c1 - c0, switches ? switches : 1, khz);
+		OK("Scheduler: %llu switches for %llu yields in %llu ms, both test threads finished\n",
+		   (unsigned long long)switches, (unsigned long long)yields, (unsigned long long)elapsed_ms);
+		OK("Scheduler: the measurer blocked %llu times and the tick woke it each time\n",
+		   (unsigned long long)blocks);
+	} else {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[warn] Scheduler: %llu of %llu yields done in %llu ms (%llu switches); "
+			"the pair is not getting the CPU. Preemption off, ring 3 skipped.\n",
+			(unsigned long long)yields, (unsigned long long)(2 * PING_ROUNDS),
+			(unsigned long long)elapsed_ms, (unsigned long long)switches);
+		console_set_color(COL_FG, COL_BG);
+		sched_set_preempt(false);
+		sched_ok = false;
+	}
+#endif
+}
+
+/* ---------- Milestone 4: the first program in a Cup ---------- */
+extern const uint8_t builtin_user_demo[];
+extern const size_t builtin_user_demo_size;
+
+void bringup_cup(void)
+{
+	static struct cup cup;
+	syscall_init();                    /* SYSCALL/SYSRET: EFER.SCE, STAR, LSTAR, FMASK */
+	uint32_t caps = cup_cap_bit(SPARK_CAP_FILE) | cup_cap_bit(SPARK_CAP_TIME) | cup_cap_bit(SPARK_CAP_CUP);
+	if (!cup_create(&cup, "demo", &rt_windows, &map_win32, caps))
+		kpanic("cup: cannot build the Cup's page tables");
+	const char *err = NULL;
+	if (!cup_load(&cup, builtin_user_demo, builtin_user_demo_size, &err))
+		kpanic("cup: the demo program did not load: %s", err);
+	OK("Cup '%s': static ELF loaded, entry %#llx, stack %#llx, %u user ranges, capabilities %#x\n",
+	   cup.name, (unsigned long long)cup.entry, (unsigned long long)cup.stack_top, cup.ranges, caps);
+
+#ifdef EMBERIX_NO_RING3
+	console_set_color(COL_WARN, COL_BG);
+	kprintf("[skip] Cup: this build has NO_RING3=1, so the ring 3 entry is not attempted\n");
+	console_set_color(COL_FG, COL_BG);
+#elif !defined(EMBERIX_NO_SCHEDTEST)
+	if (!sched_ok) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[skip] Cup: the scheduler self-test did not pass, so the Cup is not started\n");
+		console_set_color(COL_FG, COL_BG);
+		return;
+	}
+#endif
+#ifndef EMBERIX_NO_RING3
+	STEP("Cup: entering ring 3 (if the screen stops here, the ring 3 switch is the culprit)\n");
+	cup_run(&cup);
+	OK("Cup: back in the kernel after the program exited\n");
+#endif
+}
+
+/* ---------- running a PE .exe in ring 3 ---------- */
+/*
+ * The .exe path: the same Cup the ELF demo uses, with a PE image mapped into it instead. The
+ * image's imports are the loader's thunks, each of which turns into one Spark call, so a
+ * program built for Windows reaches the kernel through the personality routes rather than
+ * through an interpreter.
+ *
+ * The program runs on the Cup's own thread and this call returns: the desktop keeps drawing
+ * while the program runs, which is the difference between "the .exe runs" and "the desktop
+ * freezes until the .exe is done". The shell asks win32_exe_finished() for the exit code when
+ * it next reads a command line. One Cup at a time, so a second .exe is refused with a reason.
+ */
+static struct cup exe_cup;
+static bool exe_used, exe_reported;
+
+static bool gate_user_ok(uint64_t va, uint64_t len)
+{
+	return cup_user_ok(&exe_cup, va, len);
+}
+
+static void gate_exit(int code)
+{
+	win32_gate_end();
+	cup_exit((int64_t)code);
+}
+
+bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap)
+{
+	if (exe_used && cup_running(&exe_cup)) {
+		ksnprintf(why, whycap, "a program is already running (one Cup at a time)");
+		return false;
+	}
+	uint32_t caps = cup_cap_bit(SPARK_CAP_FILE) | cup_cap_bit(SPARK_CAP_TIME) |
+			cup_cap_bit(SPARK_CAP_CUP);
+	if (!cup_create(&exe_cup, "exe", &rt_windows, &map_win32, caps)) {
+		ksnprintf(why, whycap, "no address space for the Cup");
+		return false;
+	}
+	const char *err = NULL;
+	/* the program's imports become stubs into the Win32 gate, not registry thunks */
+	pe_stub_hook = w32_stub_hook;
+	bool loaded = cup_load_pe(&exe_cup, image, size, &err);
+	pe_stub_hook = NULL;
+	if (!loaded) {
+		ksnprintf(why, whycap, "%s", err ? err : "the image did not load");
+		return false;
+	}
+	win32_gate_begin(gate_user_ok, gate_exit);
+	win32_gate_scratch(cup_scratch(&exe_cup));
+	kprintf("exe: PE mapped at %#llx, entry %#llx, %u user ranges, capabilities %#x\n",
+		(unsigned long long)exe_cup.range[0].start, (unsigned long long)exe_cup.entry,
+		exe_cup.ranges, caps);
+	exe_used = true;
+	exe_reported = false;
+	cup_start(&exe_cup);
+	return true;
+}
+
+bool win32_exe_finished(int *exit_code, bool *faulted)
+{
+	if (!exe_used || exe_reported || cup_running(&exe_cup))
+		return false;
+	exe_reported = true;
+	win32_gate_end();
+	if (exit_code)
+		*exit_code = (int)exe_cup.exit_code;
+	if (faulted)
+		*faulted = exe_cup.faulted;
+	return true;
+}
+
+static volatile uint64_t sink;
+static void report(const char *what, uint64_t cycles, uint64_t iters, uint64_t khz)
+{
+	uint64_t per = cycles / iters;
+	/* cycles / (khz * 1000) seconds = cycles * 10^6 / khz ns; tenths of ns = per * 10^7 / khz */
+	uint64_t ns10 = khz ? per * 10000000ULL / khz : 0;
+	kprintf("      %-34s %6llu cycles  %4llu.%llu ns\n", what, (unsigned long long)per,
+		(unsigned long long)(ns10 / 10), (unsigned long long)(ns10 % 10));
+}
+
+void bringup_bench(uint64_t khz)
+{
+	enum { N = 20000 };
+	kprintf("Benchmarks (%d iterations each; under an emulator these numbers are NOT real hardware speed):\n", N);
+	uint64_t t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		uint64_t p = pmm_alloc(0);
+		sink += p;
+		pmm_free(p, 0);
+	}
+	report("pmm alloc+free (1 page)", rdtsc() - t0, N, khz);
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		void *p = kmalloc(64);
+		sink += (uintptr_t)p;
+		kfree(p);
+	}
+	report("kmalloc+kfree (64 B)", rdtsc() - t0, N, khz);
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		void *p = kmalloc(100000);
+		sink += (uintptr_t)p;
+		kfree(p);
+	}
+	report("kmalloc+kfree (100 KB block)", rdtsc() - t0, N, khz);
+
+	static const char path[] = "C:/Users/Sam/Documents/Projects/Emberix/notes.txt";
+	char tgt[PATH_MAX_LEN + 8];
+	struct route_result r;
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		route_lookup(&rt_windows, path, sizeof(path) - 1, ACCESS_READ, &r, tgt, sizeof(tgt));
+		sink += r.target_len;
+	}
+	report("route lookup (6 levels, copy)", rdtsc() - t0, N, khz);
+	char np[PATH_MAX_LEN + 1];
+	size_t n;
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		path_normalize("C:\\Users\\Sam\\Documents\\..\\Projects\\a.txt", 43, true, np, sizeof(np), &n);
+		sink += n;
+	}
+	report("path normalize (43 bytes)", rdtsc() - t0, N, khz);
+	struct etime t = { 849742989, 0 };
+	struct ember_date d;
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		t.sec += 86401;
+		etime_to_date(t, 120, &d);
+		sink += d.day;
+	}
+	report("Ember Time counter -> date fields", rdtsc() - t0, N, khz);
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++)
+		sink += eclock_monotonic_ns();
+	report("monotonic clock read", rdtsc() - t0, N, khz);
+
+	/* Milestone 4: what the call path costs before any of it is a syscall. */
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		struct apimap_result mr;
+		sink += apimap_resolve(&map_win32, "CreateFileW", 11, &mr) ? (uint64_t)mr.action : 99;
+	}
+	report("API map resolve (CreateFileW)", rdtsc() - t0, N, khz);
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++)
+		sink += (uintptr_t)spark_call_by_id((unsigned)(i % SPARK_CALL_COUNT) + 1);
+	report("Spark lookup by id", rdtsc() - t0, N, khz);
+	t0 = rdtsc();
+	for (int i = 0; i < N; i++) {
+		struct thread *cur = sched_current();
+		sink += cur ? cur->ticks : 0;
+	}
+	report("scheduler current-thread read", rdtsc() - t0, N, khz);
+}
+
+/* ---------- the system tree and the desktop (Milestone 5) ---------- */
+
+extern const uint8_t builtin_cinderdemo[], builtin_cinderhello[], builtin_cindermany[];
+extern const uint8_t builtin_cinderedges[], builtin_cinderlights[], builtin_cinderpad[];
+extern const size_t builtin_cinderlights_size, builtin_cinderpad_size;
+extern const size_t builtin_cinderdemo_size, builtin_cinderhello_size, builtin_cindermany_size;
+extern const size_t builtin_cinderedges_size;
+extern const uint8_t builtin_img_wall_png[], builtin_img_icon_bmp[], builtin_img_logo_bmp[];
+extern const uint8_t builtin_img_ember_png[], builtin_img_rgb_png[], builtin_img_gray_png[];
+extern const uint8_t builtin_testdll[], builtin_testexe[];
+extern const size_t builtin_img_wall_png_size, builtin_img_icon_bmp_size;
+extern const size_t builtin_img_logo_bmp_size, builtin_img_ember_png_size;
+extern const size_t builtin_img_rgb_png_size, builtin_img_gray_png_size;
+extern const size_t builtin_testdll_size, builtin_testexe_size;
+/* the three theme wallpapers, photographs in media/ (CC0; see docs/THIRD_PARTY.md) */
+extern const uint8_t builtin_img_wall_luna_png[], builtin_img_wall_ember_png[];
+extern const uint8_t builtin_img_wall_graphite_png[];
+extern const size_t builtin_img_wall_luna_png_size, builtin_img_wall_ember_png_size;
+extern const size_t builtin_img_wall_graphite_png_size;
+
+static const char fs_readme[] =
+	"Emberix system tree\n"
+	"\n"
+	"This is not a disk. It is the tree the running system actually has: files compiled\n"
+	"into the kernel image (the pictures in /Media, one test DLL) and files the system\n"
+	"generates (the export list of each system library). /Home is writable: open a file\n"
+	"there in the editor and it saves.\n"
+	"\n"
+	"Try, in the Hearth shell:\n"
+	"  ls /System/Libraries     the system libraries as files\n"
+	"  dlls                     the same, from the DLL registry\n"
+	"  resolve kernel32.dll CreateFileW    where one import goes\n"
+	"  pe /System/Libraries/test.dll       read a real PE image\n"
+	"  exe /Programs/test.exe              load a windowed PE .exe and report it\n"
+	"  open /Media/wall-luna.png   a photograph, decoded by the image library\n"
+	"  settings                 the reported Windows version and the theme\n"
+	"  drivers                  the driver files, and what took which device\n"
+	"  display                  the display driver and its mode\n";
+
+bool bringup_fs(void)
+{
+	STEP("System tree: the folders and files the running system has\n");
+	const struct vfs_embed embeds[] = {
+		{ "/Media/wall.png", builtin_img_wall_png, 0 },
+		{ "/Media/icon.bmp", builtin_img_icon_bmp, 0 },
+		{ "/Media/logo.bmp", builtin_img_logo_bmp, 0 },
+		{ "/Media/ember.png", builtin_img_ember_png, 0 },
+		{ "/Media/rgb.png", builtin_img_rgb_png, 0 },
+		{ "/Media/gray.png", builtin_img_gray_png, 0 },
+		{ "/System/Libraries/test.dll", builtin_testdll, 0 },
+		{ "/Programs/test.exe", builtin_testexe, 0 },
+		{ "/Media/wall-luna.png", builtin_img_wall_luna_png, 0 },
+		{ "/Media/wall-ember.png", builtin_img_wall_ember_png, 0 },
+		{ "/Media/wall-graphite.png", builtin_img_wall_graphite_png, 0 },
+		/* the compiled Cinder apps the Start menu finds and runs */
+		{ "/Apps/demo.cin", builtin_cinderdemo, 0 },
+		{ "/Apps/hello.cin", builtin_cinderhello, 0 },
+		{ "/Apps/many.cin", builtin_cindermany, 0 },
+		{ "/Apps/edges.cin", builtin_cinderedges, 0 },
+		{ "/Apps/lights.cin", builtin_cinderlights, 0 },
+		{ "/Apps/pad.cin", builtin_cinderpad, 0 },
+	};
+	/* the sizes live next to the bytes, so fill them in rather than repeating them here */
+	const size_t sizes[] = {
+		builtin_img_wall_png_size, builtin_img_icon_bmp_size, builtin_img_logo_bmp_size,
+		builtin_img_ember_png_size, builtin_img_rgb_png_size, builtin_img_gray_png_size,
+		builtin_testdll_size, builtin_testexe_size,
+		builtin_img_wall_luna_png_size, builtin_img_wall_ember_png_size,
+		builtin_img_wall_graphite_png_size, builtin_cinderdemo_size, builtin_cinderhello_size,
+		builtin_cindermany_size, builtin_cinderedges_size, builtin_cinderlights_size,
+		builtin_cinderpad_size,
+	};
+	struct vfs_embed list[sizeof(embeds) / sizeof(embeds[0])];
+	for (unsigned i = 0; i < sizeof(embeds) / sizeof(embeds[0]); i++) {
+		list[i] = embeds[i];
+		list[i].size = sizes[i];
+	}
+	if (!vfs_init(list, sizeof(list) / sizeof(list[0])) || !sysgen_dirs()) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[skip] System tree: the tree does not fit its node table; the desktop has no files\n");
+		console_set_color(COL_FG, COL_BG);
+		return false;
+	}
+	unsigned files = sysgen_files(fs_readme);
+	int libs = vfs_find("/System/Libraries");
+	unsigned in_libs = 0;
+	for (int c = libs >= 0 ? vfs_first_child(libs) : -1; c >= 0; c = vfs_next_sibling(c))
+		in_libs++;
+	OK("System tree: %d nodes in memory, %u files written, /System/Libraries lists %u\n",
+	   vfs_count(), files, in_libs);
+	return true;
+}
+
+bool bringup_drivers(void)
+{
+	STEP("Drivers: the PCI bus, the driver files, and which driver took which device\n");
+	struct display_mode fw;
+	memset(&fw, 0, sizeof(fw));
+	if (g_boot.fb_valid) {
+		fw.width = (int)g_boot.fb.width;
+		fw.height = (int)g_boot.fb.height;
+		fw.bpp = g_boot.fb.bpp;
+		fw.base = (uint32_t)g_boot.fb.base;
+		fw.pitch = (uint32_t)g_boot.fb.pitch;
+	}
+	bool pci = drvmgr_reload(&fw);
+	const struct drvmgr *m = drvmgr_state();
+	if (!pci) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[skip] PCI: no host bridge answered on 0:0.0; no device is bound, and the\n"
+			"       display keeps the mode the firmware set\n");
+		console_set_color(COL_FG, COL_BG);
+		return false;
+	}
+	OK("PCI: %u device%s on %u bus%s%s\n", m->bus.count, m->bus.count == 1 ? "" : "s",
+	   (unsigned)PCI_MAX_BUSES, PCI_MAX_BUSES == 1 ? "" : "es",
+	   m->bus.truncated ? " (table full)" : "");
+	OK("Drivers: %u file%s read from %s, %u device%s bound\n", m->files,
+	   m->files == 1 ? "" : "s", DRVMGR_DIR, m->binds, m->binds == 1 ? "" : "s");
+	for (unsigned i = 0; i < m->binds; i++) {
+		const struct drv_bind *b = &m->bind[i];
+		if (b->ok) {
+			kprintf("       %s -> %s (%s): %s\n", b->device, b->driver, b->module,
+				b->note);
+		} else {
+			console_set_color(COL_WARN, COL_BG);
+			kprintf("       %s -> %s (%s): %s\n", b->device, b->driver, b->module,
+				b->note);
+			console_set_color(COL_FG, COL_BG);
+		}
+	}
+	if (m->unbound) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("       %u device%s of a class we drive had no driver file\n", m->unbound,
+			m->unbound == 1 ? "" : "s");
+		console_set_color(COL_FG, COL_BG);
+	}
+	for (unsigned i = 0; i < m->infs.errors && i < INF_MAX_ERRORS; i++) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("       driver file refused: %s\n", m->infs.error[i]);
+		console_set_color(COL_FG, COL_BG);
+	}
+	if (m->disp.kind != DISPLAY_NONE)
+		kprintf("       display: %s, %dx%d %u bpp at %#x%s\n", m->disp.name,
+			m->disp.cur.width, m->disp.cur.height, m->disp.cur.bpp,
+			(unsigned)m->disp.cur.base, m->disp.can_set_mode ? ", can set modes" : "");
+	if (m->net.kind != NET_NONE)
+		kprintf("       network: %s %s\n", m->net.name, m->net.note);
+	if (m->audio.kind != AUDIO_NONE)
+		kprintf("       audio:   %s %s\n", m->audio.name, m->audio.note);
+
+	/* The mode the display driver asks for. A mode change rebuilds the framebuffer console,
+	 * which clears the screen, so the lines above go to the serial log only when this
+	 * happens: the screen restarts at the new size with a fresh header. */
+	struct display_mode got;
+	const char *why = "";
+	if (drvmgr_apply_mode(&got, &why)) {
+		struct eb_framebuffer f = g_boot.fb;
+		f.width = (uint32_t)got.width;
+		f.height = (uint32_t)got.height;
+		f.pitch = got.pitch;
+		f.bpp = got.bpp;
+		f.base = got.base;
+		f.size = (uint64_t)got.pitch * (uint64_t)got.height;
+		if (fbcon_init(&f)) {
+			g_boot.fb = f;
+			kprintf("%s\n", EMBERIX_BANNER);
+			OK("Display: %dx%d set by %s; the console restarted at the new size\n",
+			   got.width, got.height, m->disp.name);
+		} else {
+			(void)fbcon_init(&g_boot.fb);
+			console_set_color(COL_WARN, COL_BG);
+			kprintf("[warn] Display: %dx%d was set but the console could not use it;\n"
+				"       back on %ux%u\n", got.width, got.height,
+				g_boot.fb.width, g_boot.fb.height);
+			console_set_color(COL_FG, COL_BG);
+		}
+	} else {
+		OK("Display mode: %s (%dx%d, %s)\n", why, m->disp.cur.width,
+		   m->disp.cur.height, m->disp.name);
+	}
+	return m->binds > 0;
+}
+
+bool bringup_desktop(void)
+{
+	if (!fbcon_active()) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[skip] Desktop: no framebuffer to draw on (this boot is serial only)\n");
+		console_set_color(COL_FG, COL_BG);
+		return false;
+	}
+	STEP("Desktop: starting Hearth\n");
+	if (!desktop_start()) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[skip] Desktop: the screen is too small for it; the text console stays\n");
+		console_set_color(COL_FG, COL_BG);
+		return false;
+	}
+	OK("Desktop: running. Type in the shell, Tab switches windows, F10 comes back here\n");
+	desktop_run();
+	fbcon_clear();
+	OK("Desktop: left with F10, the text console is back\n");
+	return true;
+}

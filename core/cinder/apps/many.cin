@@ -1,0 +1,8 @@
+--!cinder 1
+-- More output than a window shows: the desktop scrolls to the end and the arrows walk back.
+local i = 0
+while i < 30 do
+  i = i + 1
+  say("line " .. str(i) .. " of thirty")
+end
+say("the end")

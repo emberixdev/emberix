@@ -1,0 +1,38 @@
+--!cinder 1
+-- A small Cinder app: a function, a while loop, a table and a counted loop, printing through say.
+-- The kernel's Cinder machine is tested on it, so it uses every builtin the machine has.
+
+function is_prime(n)
+  if n < 2 then
+    return false
+  end
+  local d = 2
+  while d * d <= n do
+    if n % d == 0 then
+      return false
+    end
+    d = d + 1
+  end
+  return true
+end
+
+local squares = {}
+for i = 1, 6 do
+  squares[i] = i * i
+end
+local k = 1
+while k <= 6 do
+  say("square " .. str(k) .. " = " .. str(squares[k]))
+  k = k + 1
+end
+
+local count = 0
+for n = 1, 50 do
+  if is_prime(n) then
+    count = count + 1
+    say("prime " .. str(n))
+  end
+end
+say("primes below 50: " .. str(count))
+say("the biggest square is " .. str(max(squares[6], abs(-3))))
+say("the table has " .. str(len(squares)) .. " fields")

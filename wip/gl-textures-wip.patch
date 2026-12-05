@@ -1,0 +1,597 @@
+--- /tmp/w/emberix-0.5.23-delivered/kernel/gpu/glapi.c	2026-12-05 11:03:36.000000000 +0200
++++ kernel/gpu/glapi.c	2026-12-05 17:48:18.676634623 +0200
+@@ -61,6 +61,15 @@
+ 	GLQ_SCISSOR_TEST = 0x0C11,
+ 	GLQ_AUTO_NORMAL = 0x0D80,
+ 	GLQ_TEXTURE_2D = 0x0DE1,
++	GLQ_TEXTURE_MAG_FILTER = 0x2800,
++	GLQ_TEXTURE_MIN_FILTER = 0x2801,
++	GLQ_NEAREST = 0x2600,
++	GLQ_LINEAR = 0x2601,
++	GLQ_RGBA = 0x1908,
++	GLQ_UNSIGNED_BYTE = 0x1401,
++	GLQ_TEXTURE_ENV = 0x2300,
++	GLQ_TEXTURE_ENV_MODE = 0x2200,
++	GLQ_MODULATE = 0x2100,
+ 
+ 	GLQ_MODELVIEW = 0x1700,
+ 	GLQ_PROJECTION = 0x1701,
+@@ -157,6 +166,22 @@
+ static uint64_t vertex_calls, tri_calls;
+ static uint32_t cur_colour = 0xFFFFFFFFu;
+ 
++/* ---- textures ------------------------------------------------------------------------------
++ * Names 1..GLAPI_TEX_MAX, each with its own pixel store. glGenTextures is not implemented: a
++ * program binds a name it chooses, and glBindTexture accepts any name up to the maximum. The
++ * pixels come from the program's own memory through glapi_user_read, which the window layer
++ * answers, so a texture never points into memory the kernel cannot check. */
++#define GLAPI_TEX_MAX 4
++#define GLAPI_TEX_MAX_PIXELS (128 * 128)
++static struct gl_texture texobj[GLAPI_TEX_MAX];
++static uint32_t tex_px[GLAPI_TEX_MAX][GLAPI_TEX_MAX_PIXELS];
++static int bound_tex;              /* 1..GLAPI_TEX_MAX, or 0 for none */
++static bool tex_on;                /* GL_TEXTURE_2D enabled */
++static int32_t cur_u, cur_v;       /* the texture coordinate of the vertices that follow */
++static int32_t vvu[4], vvv[4];     /* per vertex, beside vvx/vvy/vvz/vvc */
++static unsigned tex_draws;         /* triangles that took the textured path */
++static struct glapi_tex_dbg tex_dbg;
++
+ static char string_version[24] = "1.1 Emberix";
+ static char string_renderer[40] = "Emberix software rasteriser";
+ static char string_vendor[16] = "Emberix";
+@@ -166,6 +191,10 @@
+ extern bool glapi_drawable(uint64_t hwnd, struct gl_drawable *out) __attribute__((weak));
+ extern void glapi_present(uint64_t hwnd) __attribute__((weak));
+ extern uint64_t glapi_scratch(size_t len) __attribute__((weak));
++/* Copy `len` bytes out of the program's own memory at `va`. The window layer answers it: in a Cup
++ * the check is cup_user_ok and the copy is the kernel reading the Cup's pages, and the host test
++ * bed answers with a plain copy. A glTexImage2D whose pixels the layer refuses is not uploaded. */
++extern bool glapi_user_read(uint64_t va, void *dst, size_t len) __attribute__((weak));
+ 
+ static void set_error(uint32_t e)
+ {
+@@ -192,6 +221,13 @@
+ 	clear_colour = 0;
+ 	clear_depth = FX_ONE;
+ 	cur_colour = 0xFFFFFFFFu;
++	bound_tex = 0;
++	tex_on = false;
++	cur_u = cur_v = 0;
++	for (unsigned i = 0; i < GLAPI_TEX_MAX; i++) {
++		texobj[i].px = NULL;
++		texobj[i].w = texobj[i].h = 0;
++	}
+ }
+ 
+ bool glapi_ready(void)
+@@ -199,6 +235,16 @@
+ 	return have_ctx;
+ }
+ 
++const struct glapi_tex_dbg *glapi_tex_debug(void)
++{
++	return &tex_dbg;
++}
++
++unsigned glapi_tex_draws(void)
++{
++	return tex_draws;
++}
++
+ void glapi_counts(uint64_t *vertices, uint64_t *triangles)
+ {
+ 	if (vertices)
+@@ -252,9 +298,43 @@
+ static void put_vertex(int32_t x, int32_t y, int32_t z, uint32_t c);
+ 
+ /* One triangle straight into the rasteriser, with its three colours. */
+-static void tri(int32_t ax, int32_t ay, int32_t az, uint32_t ac, int32_t bx, int32_t by,
+-		int32_t bz, uint32_t bc, int32_t cx, int32_t cy, int32_t cz, uint32_t cc)
+-{
++static void tri_uv(int32_t ax, int32_t ay, int32_t az, uint32_t ac, int32_t bx, int32_t by,
++		   int32_t bz, uint32_t bc, int32_t cx, int32_t cy, int32_t cz, uint32_t cc,
++		   const int32_t uv[6]);
++
++/*
++ * The triangle itself. With GL_TEXTURE_2D on and an image bound, the texels come from the image
++ * and are tinted by the triangle's first vertex colour: the rasteriser's textured path carries one
++ * colour per triangle, so a textured draw is flat-tinted, not smoothly modulated per vertex.
++ */
++static void tri_uv(int32_t ax, int32_t ay, int32_t az, uint32_t ac, int32_t bx, int32_t by,
++		   int32_t bz, uint32_t bc, int32_t cx, int32_t cy, int32_t cz, uint32_t cc,
++		   const int32_t uv[6])
++{
++	if (uv && tex_on && bound_tex > 0 && bound_tex <= GLAPI_TEX_MAX &&
++	    texobj[bound_tex - 1].px) {
++		int32_t v[9] = { ax, ay, az, bx, by, bz, cx, cy, cz };
++		for (int k = 0; k < 9; k++)
++			tex_dbg.v[k] = v[k];
++		for (int k = 0; k < 6; k++)
++			tex_dbg.uv[k] = uv[k];
++		tex_dbg.vx = g.vx;
++		tex_dbg.vy = g.vy;
++		tex_dbg.vw = g.vw;
++		tex_dbg.vh = g.vh;
++		tex_dbg.s_w = g.s ? g.s->w : -1;
++		tex_dbg.s_h = g.s ? g.s->h : -1;
++		tex_dbg.tint = ac;
++		tex_dbg.alpha = g.alpha;
++		tex_dbg.blend = g.blend;
++		tex_dbg.smooth = g.smooth ? 1 : 0;
++		tex_dbg.tex_w = texobj[bound_tex - 1].w;
++		tex_dbg.tex_h = texobj[bound_tex - 1].h;
++		gl_textured_triangle(&g, &texobj[bound_tex - 1], v, uv, ac);
++		tex_draws++;
++		tri_calls++;
++		return;
++	}
+ 	g.colour = ac;
+ 	gl_begin(&g, GL_TRIANGLES);
+ 	gl_vertex(&g, ax, ay, az);
+@@ -268,19 +348,23 @@
+ 
+ static void flush_triangles(void)
+ {
+-	for (int i = 0; i + 2 < nv; i += 3)
+-		tri(vvx[i], vvy[i], vvz[i], vvc[i], vvx[i + 1], vvy[i + 1], vvz[i + 1], vvc[i + 1],
+-		    vvx[i + 2], vvy[i + 2], vvz[i + 2], vvc[i + 2]);
++	for (int i = 0; i + 2 < nv; i += 3) {
++		int32_t uv[6] = { vvu[i], vvv[i], vvu[i + 1], vvv[i + 1], vvu[i + 2], vvv[i + 2] };
++		tri_uv(vvx[i], vvy[i], vvz[i], vvc[i], vvx[i + 1], vvy[i + 1], vvz[i + 1],
++		       vvc[i + 1], vvx[i + 2], vvy[i + 2], vvz[i + 2], vvc[i + 2], uv);
++	}
+ 	nv = 0;
+ }
+ 
+ static void flush_quads(void)
+ {
+ 	if (nv == 4) {
+-		tri(vvx[0], vvy[0], vvz[0], vvc[0], vvx[1], vvy[1], vvz[1], vvc[1], vvx[2], vvy[2],
+-		    vvz[2], vvc[2]);
+-		tri(vvx[0], vvy[0], vvz[0], vvc[0], vvx[2], vvy[2], vvz[2], vvc[2], vvx[3], vvy[3],
+-		    vvz[3], vvc[3]);
++		int32_t a[6] = { vvu[0], vvv[0], vvu[1], vvv[1], vvu[2], vvv[2] };
++		int32_t b[6] = { vvu[0], vvv[0], vvu[2], vvv[2], vvu[3], vvv[3] };
++		tri_uv(vvx[0], vvy[0], vvz[0], vvc[0], vvx[1], vvy[1], vvz[1], vvc[1], vvx[2],
++		       vvy[2], vvz[2], vvc[2], a);
++		tri_uv(vvx[0], vvy[0], vvz[0], vvc[0], vvx[2], vvy[2], vvz[2], vvc[2], vvx[3],
++		       vvy[3], vvz[3], vvc[3], b);
+ 	}
+ 	nv = 0;
+ }
+@@ -293,6 +377,8 @@
+ 		vvy[nv] = y;
+ 		vvz[nv] = z;
+ 		vvc[nv] = c;
++		vvu[nv] = cur_u;
++		vvv[nv] = cur_v;
+ 		nv++;
+ 		return;
+ 	}
+@@ -307,15 +393,21 @@
+ 			i1 = 0;
+ 		}
+ 	}
+-	tri(vvx[i0], vvy[i0], vvz[i0], vvc[i0], vvx[i1], vvy[i1], vvz[i1], vvc[i1], x, y, z, c);
++	int32_t uv[6] = { vvu[i0], vvv[i0], vvu[i1], vvv[i1], cur_u, cur_v };
++	tri_uv(vvx[i0], vvy[i0], vvz[i0], vvc[i0], vvx[i1], vvy[i1], vvz[i1], vvc[i1], x, y, z, c,
++	       uv);
+ 	vvx[0] = vvx[1];
+ 	vvy[0] = vvy[1];
+ 	vvz[0] = vvz[1];
+ 	vvc[0] = vvc[1];
++	vvu[0] = vvu[1];
++	vvv[0] = vvv[1];
+ 	vvx[1] = x;
+ 	vvy[1] = y;
+ 	vvz[1] = z;
+ 	vvc[1] = c;
++	vvu[1] = cur_u;
++	vvv[1] = cur_v;
+ }
+ 
+ /* GL_QUAD_STRIP: vertices arrive in pairs, and each pair closes a quad with the pair before it -
+@@ -326,22 +418,30 @@
+ 	vvy[nv] = y;
+ 	vvz[nv] = z;
+ 	vvc[nv] = c;
++	vvu[nv] = cur_u;
++	vvv[nv] = cur_v;
+ 	nv++;
+ 	if (nv < 4)
+ 		return;
+-	tri(vvx[0], vvy[0], vvz[0], vvc[0], vvx[1], vvy[1], vvz[1], vvc[1], vvx[3], vvy[3], vvz[3],
+-	    vvc[3]);
+-	tri(vvx[0], vvy[0], vvz[0], vvc[0], vvx[3], vvy[3], vvz[3], vvc[3], vvx[2], vvy[2], vvz[2],
+-	    vvc[2]);
++	int32_t a[6] = { vvu[0], vvv[0], vvu[1], vvv[1], vvu[3], vvv[3] };
++	int32_t b[6] = { vvu[0], vvv[0], vvu[3], vvv[3], vvu[2], vvv[2] };
++	tri_uv(vvx[0], vvy[0], vvz[0], vvc[0], vvx[1], vvy[1], vvz[1], vvc[1], vvx[3], vvy[3],
++	       vvz[3], vvc[3], a);
++	tri_uv(vvx[0], vvy[0], vvz[0], vvc[0], vvx[3], vvy[3], vvz[3], vvc[3], vvx[2], vvy[2],
++	       vvz[2], vvc[2], b);
+ 	/* the last pair starts the next quad */
+ 	vvx[0] = vvx[2];
+ 	vvy[0] = vvy[2];
+ 	vvz[0] = vvz[2];
+ 	vvc[0] = vvc[2];
++	vvu[0] = vvu[2];
++	vvv[0] = vvv[2];
+ 	vvx[1] = vvx[3];
+ 	vvy[1] = vvy[3];
+ 	vvz[1] = vvz[3];
+ 	vvc[1] = vvc[3];
++	vvu[1] = vvu[3];
++	vvv[1] = vvv[3];
+ 	nv = 2;
+ }
+ 
+@@ -354,6 +454,8 @@
+ 		vvy[nv] = y;
+ 		vvz[nv] = z;
+ 		vvc[nv] = c;
++		vvu[nv] = cur_u;
++		vvv[nv] = cur_v;
+ 		nv++;
+ 		if (nv == 3)
+ 			flush_triangles();
+@@ -363,6 +465,8 @@
+ 		vvy[nv] = y;
+ 		vvz[nv] = z;
+ 		vvc[nv] = c;
++		vvu[nv] = cur_u;
++		vvv[nv] = cur_v;
+ 		nv++;
+ 		if (nv == 4)
+ 			flush_quads();
+@@ -720,6 +824,10 @@
+ 		gl_set_depth_test(&g, true);
+ 		return 0;
+ 	}
++	if (cap == GLQ_TEXTURE_2D) {
++		tex_on = true;
++		return 0;
++	}
+ 	if (!cap_ignored(cap))
+ 		set_error(GLQ_INVALID_ENUM);
+ 	return 0;
+@@ -731,6 +839,10 @@
+ 		gl_set_depth_test(&g, false);
+ 		return 0;
+ 	}
++	if (cap == GLQ_TEXTURE_2D) {
++		tex_on = false;
++		return 0;
++	}
+ 	if (!cap_ignored(cap))
+ 		set_error(GLQ_INVALID_ENUM);
+ 	return 0;
+@@ -951,3 +1063,106 @@
+ 	return p;
+ }
+ #endif
++
++/* ---- the texture entry points ---------------------------------------------------------------- */
++
++uint64_t __attribute__((ms_abi)) api_gl_bind_texture(uint64_t target, uint64_t name)
++{
++	if (target != GLQ_TEXTURE_2D) {
++		set_error(GLQ_INVALID_ENUM);
++		return 0;
++	}
++	if (name > GLAPI_TEX_MAX) {
++		set_error(GLQ_INVALID_VALUE);
++		return 0;
++	}
++	bound_tex = (int)name;
++	return 0;
++}
++
++uint64_t __attribute__((ms_abi)) api_gl_tex_coord_2f(uint64_t a0, uint64_t a1, uint64_t a2,
++						     uint64_t a3, uint64_t u, uint64_t v)
++{
++	(void)a0;
++	(void)a1;
++	(void)a2;
++	(void)a3;
++	cur_u = f2fix(u);
++	cur_v = f2fix(v);
++	return 0;
++}
++
++/* glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels): the
++ * last five arrive on the stack, which is why they come after the four spilled xmm slots. */
++uint64_t __attribute__((ms_abi)) api_gl_tex_image_2d(uint64_t target, uint64_t level,
++						     uint64_t ifmt, uint64_t w, uint64_t x0,
++						     uint64_t x1, uint64_t x2, uint64_t x3,
++						     uint64_t h, uint64_t border, uint64_t format,
++						     uint64_t type, uint64_t pixels)
++{
++	(void)x0;
++	(void)x1;
++	(void)x2;
++	(void)x3;
++	if (target != GLQ_TEXTURE_2D || level != 0) {
++		set_error(GLQ_INVALID_ENUM);
++		return 0;
++	}
++	if (format != GLQ_RGBA || type != GLQ_UNSIGNED_BYTE || ifmt != GLQ_RGBA || border != 0) {
++		/* the one format the rasteriser stores: say so instead of drawing something else */
++		set_error(GLQ_INVALID_ENUM);
++		return 0;
++	}
++	if (bound_tex == 0) {
++		set_error(GLQ_INVALID_OPERATION);
++		return 0;
++	}
++	if (w == 0 || h == 0 || w > 128 || h > 128 || (uint64_t)w * h > GLAPI_TEX_MAX_PIXELS) {
++		set_error(GLQ_INVALID_VALUE);
++		return 0;
++	}
++	if (!pixels || !glapi_user_read) {
++		/* nothing to read from, or no layer to read it with: no upload, and the program can
++		 * see that through glGetError */
++		set_error(GLQ_INVALID_VALUE);
++		return 0;
++	}
++	unsigned idx = (unsigned)(bound_tex - 1);
++	if (!glapi_user_read(pixels, tex_px[idx], (size_t)w * (size_t)h * 4)) {
++		set_error(GLQ_INVALID_VALUE);
++		return 0;
++	}
++	texobj[idx].px = tex_px[idx];
++	texobj[idx].w = (int)w;
++	texobj[idx].h = (int)h;
++	return 0;
++}
++
++/* glTexParameteri: nearest sampling and clamped edges are all there is, so the two filters are
++ * accepted when they ask for nearest and refused when they ask for anything else. */
++uint64_t __attribute__((ms_abi)) api_gl_tex_parameter_i(uint64_t target, uint64_t name,
++							uint64_t value)
++{
++	if (target != GLQ_TEXTURE_2D) {
++		set_error(GLQ_INVALID_ENUM);
++		return 0;
++	}
++	if (name == GLQ_TEXTURE_MAG_FILTER || name == GLQ_TEXTURE_MIN_FILTER) {
++		if (value != GLQ_NEAREST)
++			set_error(GLQ_INVALID_ENUM);   /* linear filtering is not implemented */
++		return 0;
++	}
++	set_error(GLQ_INVALID_ENUM);
++	return 0;
++}
++
++/* glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE) is the only mode there is: the
++ * texel is multiplied by the draw's colour. */
++uint64_t __attribute__((ms_abi)) api_gl_tex_env_i(uint64_t target, uint64_t name, uint64_t value)
++{
++	if (target != GLQ_TEXTURE_ENV || name != GLQ_TEXTURE_ENV_MODE || value != GLQ_MODULATE) {
++		set_error(GLQ_INVALID_ENUM);
++		return 0;
++	}
++	return 0;
++}
+--- /tmp/w/emberix-0.5.23-delivered/kernel/gpu/glapi.h	2026-12-05 11:03:14.000000000 +0200
++++ kernel/gpu/glapi.h	2026-12-05 17:48:18.676740839 +0200
+@@ -46,6 +46,19 @@
+ bool glapi_ready(void);
+ /* Counters for the tests and the benchmark: every glVertex* call, and every triangle emitted. */
+ void glapi_counts(uint64_t *vertices, uint64_t *triangles);
++/* How many triangles took the textured path (a diagnostic for the tests). */
++unsigned glapi_tex_draws(void);
++/* What the last textured draw was given: the vertices, the coordinates, the viewport and the
++ * state a bug in this path would hide in. A diagnostic for the tests, nothing else reads it. */
++struct glapi_tex_dbg {
++	int32_t v[9], uv[6];
++	int vx, vy, vw, vh;
++	int s_w, s_h;
++	uint32_t tint;
++	int alpha, blend, smooth;
++	int tex_w, tex_h;
++};
++const struct glapi_tex_dbg *glapi_tex_debug(void);
+ 
+ #ifdef HOST_TEST
+ /* A stub that spills xmm0-xmm3 for `handler` and jumps to the shared trampoline: the host test
+@@ -89,6 +102,17 @@
+ 		    uint64_t b, uint64_t alpha);
+ uint64_t __attribute__((ms_abi)) api_gl_normal3f(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t x, uint64_t y,
+ 		     uint64_t z);
++uint64_t __attribute__((ms_abi)) api_gl_bind_texture(uint64_t target, uint64_t name);
++uint64_t __attribute__((ms_abi)) api_gl_tex_image_2d(uint64_t target, uint64_t level, uint64_t ifmt,
++						     uint64_t w, uint64_t x0, uint64_t x1,
++						     uint64_t x2, uint64_t x3, uint64_t h,
++						     uint64_t border, uint64_t format, uint64_t type,
++						     uint64_t pixels);
++uint64_t __attribute__((ms_abi)) api_gl_tex_coord_2f(uint64_t a0, uint64_t a1, uint64_t a2,
++						     uint64_t a3, uint64_t u, uint64_t v);
++uint64_t __attribute__((ms_abi)) api_gl_tex_parameter_i(uint64_t target, uint64_t name,
++							uint64_t value);
++uint64_t __attribute__((ms_abi)) api_gl_tex_env_i(uint64_t target, uint64_t name, uint64_t value);
+ uint64_t __attribute__((ms_abi)) api_gl_enable(uint64_t cap);
+ uint64_t __attribute__((ms_abi)) api_gl_disable(uint64_t cap);
+ uint64_t __attribute__((ms_abi)) api_gl_depth_func(uint64_t func);
+--- /tmp/w/emberix-0.5.23-delivered/kernel/gpu/gl.c	2026-12-05 11:42:09.000000000 +0200
++++ kernel/gpu/gl.c	2026-12-05 17:47:26.773011294 +0200
+@@ -453,7 +453,10 @@
+ 	unsigned r = (((c >> 16) & 0xFFu) * ((tint >> 16) & 0xFFu)) / 255u;
+ 	unsigned gr = (((c >> 8) & 0xFFu) * ((tint >> 8) & 0xFFu)) / 255u;
+ 	unsigned b = ((c & 0xFFu) * (tint & 0xFFu)) / 255u;
+-	return ((uint32_t)r << 16) | ((uint32_t)gr << 8) | b;
++	/* the texel's own alpha byte is not stored (the image is RGB in a 32-bit word), so the
++	 * fragment's alpha is the tint's. Without this a textured draw with blending on is fully
++	 * transparent: the texel came back with alpha 0 and the blend kept the pixel underneath. */
++	return (tint & 0xFF000000u) | ((uint32_t)r << 16) | ((uint32_t)gr << 8) | b;
+ }
+ 
+ static void raster_tri(struct gl_ctx *g, const struct screen_vert *a, const struct screen_vert *b,
+--- /tmp/w/emberix-0.5.23-delivered/kernel/core/win32.c	2026-12-05 11:11:53.000000000 +0200
++++ kernel/core/win32.c	2026-12-05 17:45:19.551491420 +0200
+@@ -1338,6 +1338,11 @@
+ 	{ "opengl32.dll", "glColor3f", MSABI_CAST(api_gl_color3f), "the colour of the vertices after it", 1 },
+ 	{ "opengl32.dll", "glColor4f", MSABI_CAST(api_gl_color4f), "the same, alpha ignored", 1 },
+ 	{ "opengl32.dll", "glNormal3f", MSABI_CAST(api_gl_normal3f), "accepted and ignored: no lighting", 1 },
++	{ "opengl32.dll", "glBindTexture", MSABI_CAST(api_gl_bind_texture), "which image the draws sample", 1 },
++	{ "opengl32.dll", "glTexImage2D", MSABI_CAST(api_gl_tex_image_2d), "upload RGBA pixels", 1 },
++	{ "opengl32.dll", "glTexCoord2f", MSABI_CAST(api_gl_tex_coord_2f), "a texture coordinate", 1 },
++	{ "opengl32.dll", "glTexParameteri", MSABI_CAST(api_gl_tex_parameter_i), "nearest, clamped", 1 },
++	{ "opengl32.dll", "glTexEnvi", MSABI_CAST(api_gl_tex_env_i), "GL_MODULATE only", 1 },
+ 	{ "opengl32.dll", "glEnable", MSABI_CAST(api_gl_enable), "GL_DEPTH_TEST, or ignored", 1 },
+ 	{ "opengl32.dll", "glDisable", MSABI_CAST(api_gl_disable), "the same, off", 1 },
+ 	{ "opengl32.dll", "glDepthFunc", MSABI_CAST(api_gl_depth_func), "GL_LESS or GL_LEQUAL", 1 },
+@@ -1712,6 +1717,23 @@
+ }
+ 
+ /* Begin / end a ring-3 run. `ok` says whether a user range is the program's; `exit_fn` ends it. */
++#ifndef HOST_TEST
++/*
++ * The window layer's half of the texture upload: the same user-pointer check every pointer an app
++ * passes in goes through, then a plain copy. During a syscall the Cup's own page tables are the
++ * loaded ones, so the kernel can read the pages it has just validated.
++ */
++bool glapi_user_read(uint64_t va, void *dst, size_t len)
++{
++	if (!va || !dst || len == 0)
++		return false;
++	if (!gate_ok || !gate_ok(va, len))
++		return false;
++	memcpy(dst, (const void *)(uintptr_t)va, len);
++	return true;
++}
++#endif
++
+ void win32_gate_begin(bool (*ok)(uint64_t va, uint64_t len), void (*exit_fn)(int code))
+ {
+ 	reset_run_state();
+--- /tmp/w/emberix-0.5.23-delivered/tests/test_glapi.c	2026-12-05 11:03:14.000000000 +0200
++++ tests/test_glapi.c	2026-12-05 17:48:06.138875596 +0200
+@@ -115,6 +115,16 @@
+ 	call("opengl32.dll", "glEnd", 0, 0, 0, 0, g_sp);
+ }
+ 
++/* The host test bed's half of the texture upload hook: a program's pixels are plain memory here,
++ * where a Cup's would be checked page by page and then copied. */
++bool glapi_user_read(uint64_t va, void *dst, size_t len)
++{
++	if (!va || !dst || len == 0 || len > 128 * 128 * 4)
++		return false;
++	memcpy(dst, (const void *)(uintptr_t)va, len);
++	return true;
++}
++
+ int main(void)
+ {
+ 	wm_init(800, 600);
+@@ -209,6 +219,110 @@
+ 	wm_render(&sc);
+ 	CHECK(count_colour(px, rgb(64, 191, 128)) > 20000);
+ 
++	/* ---- textures: glTexImage2D uploads, glTexCoord2f samples, glEnable turns it on ---- */
++	{
++		/* a 2x2 image: red, green, blue, white */
++		static uint32_t texel[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
++		CHECK(api_gl_bind_texture(0x0DE1, 1) == 0);
++		/* glTexImage2D(target, level, ifmt, w, [xmm], h, border, format, type, pixels) */
++		CHECK(api_gl_tex_image_2d(0x0DE1, 0, 0x1908, 2, 0, 0, 0, 0, 2, 0, 0x1908, 0x1401,
++					  (uint64_t)(uintptr_t)texel) == 0);
++		CHECK(call("opengl32.dll", "glGetError", 0, 0, 0, 0, g_sp) == 0);
++		/* the filters: nearest is what there is, linear is refused rather than faked */
++		CHECK(api_gl_tex_parameter_i(0x0DE1, 0x2800, 0x2600) == 0);
++		CHECK(call("opengl32.dll", "glGetError", 0, 0, 0, 0, g_sp) == 0);
++		CHECK(api_gl_tex_parameter_i(0x0DE1, 0x2800, 0x2601) == 0);
++		CHECK(call("opengl32.dll", "glGetError", 0, 0, 0, 0, g_sp) == 0x0500);
++		CHECK(api_gl_tex_env_i(0x2300, 0x2200, 0x2100) == 0);   /* GL_MODULATE */
++		/* an upload with no texture bound is an operation error, not a silent success */
++		CHECK(api_gl_bind_texture(0x0DE1, 0) == 0);
++		CHECK(api_gl_tex_image_2d(0x0DE1, 0, 0x1908, 2, 0, 0, 0, 0, 2, 0, 0x1908, 0x1401,
++					  (uint64_t)(uintptr_t)texel) == 0);
++		CHECK(call("opengl32.dll", "glGetError", 0, 0, 0, 0, g_sp) == 0x0502);
++		CHECK(api_gl_bind_texture(0x0DE1, 1) == 0);
++		/* a name past the table is refused */
++		CHECK(api_gl_bind_texture(0x0DE1, 99) == 0);
++		CHECK(call("opengl32.dll", "glGetError", 0, 0, 0, 0, g_sp) == 0x0501);
++		CHECK(api_gl_bind_texture(0x0DE1, 1) == 0);
++
++		/* the same quad as before, now textured: white so the texels pass through */
++		CHECK(call("opengl32.dll", "glEnable", 0x0DE1, 0, 0, 0, g_sp) == 0);
++		glapi_counts(&v0, &t0);
++		call("opengl32.dll", "glBegin", 0x0007, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glColor3f", 1.0f, 1.0f, 1.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glTexCoord2f", 0.0f, 0.0f, 0, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", -0.9f, -0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glTexCoord2f", 1.0f, 0.0f, 0, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", 0.9f, -0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glTexCoord2f", 1.0f, 1.0f, 0, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", 0.9f, 0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glTexCoord2f", 0.0f, 1.0f, 0, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", -0.9f, 0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		CHECK(call("opengl32.dll", "glEnd", 0, 0, 0, 0, g_sp) == 0);
++		glapi_counts(&v1, &t1);
++		CHECK(v1 - v0 == 4);
++		CHECK(t1 - t0 == 2);
++		wm_render(&sc);
++		wm_render(&sc);
++		/* all four texels reach the screen, which they cannot unless u,v were carried per
++		 * vertex and sampled */
++		{
++			/* the rasteriser on its own: a local context and surface, no window layer */
++			static uint32_t lpx[64 * 64];
++			static int32_t lz[64 * 64];
++			struct surface ls;
++			surf_init(&ls, lpx, 64, 64, 64);
++			struct gl_ctx lg;
++			gl_init(&lg, &ls, lz);
++			gl_viewport(&lg, 0, 0, 64, 64);
++			gl_clear(&lg, 0x0E1016u);
++			struct gl_texture lt = { texel, 2, 2 };
++			int32_t vv[9] = { -FX_ONE, -FX_ONE, 0, FX_ONE, -FX_ONE, 0, FX_ONE, FX_ONE, 0 };
++			int32_t uv[6] = { 0, 0, FX_ONE, 0, FX_ONE, FX_ONE };
++			gl_textured_triangle(&lg, &lt, vv, uv, 0xFFFFFFFFu);
++			int lr = 0, lgr = 0, lb = 0, lw = 0;
++			for (int i = 0; i < 64 * 64; i++) {
++				uint32_t c = lpx[i] & 0xFFFFFFu;
++				if (c == 0xFF0000u) lr++;
++				else if (c == 0x00FF00u) lgr++;
++				else if (c == 0x0000FFu) lb++;
++				else if (c == 0xFFFFFFu) lw++;
++			}
++			printf("rasteriser alone: tris %u red %d green %d blue %d white %d\n",
++			       gl_triangles(&lg), lr, lgr, lb, lw);
++		}
++		{
++			const struct glapi_tex_dbg *d = glapi_tex_debug();
++			printf("dbg v %d %d %d | %d %d %d | %d %d %d uv %d %d %d %d %d %d\n",
++			       d->v[0], d->v[1], d->v[2], d->v[3], d->v[4], d->v[5], d->v[6],
++			       d->v[7], d->v[8], d->uv[0], d->uv[1], d->uv[2], d->uv[3], d->uv[4],
++			       d->uv[5]);
++			printf("dbg vp %d %d %d %d s %dx%d tint %08x alpha %d blend %d smooth %d tex %dx%d\n",
++			       d->vx, d->vy, d->vw, d->vh, d->s_w, d->s_h, d->tint, d->alpha,
++			       d->blend, d->smooth, d->tex_w, d->tex_h);
++		}
++		printf("tex draws %u centre %08x at200 %08x at400,300 %08x\n", glapi_tex_draws(),
++		       px[(600 / 2) * 800 + 400], px[150 * 800 + 200], px[300 * 800 + 400]);
++		printf("tex counts: %d %d %d %d\n", count_colour(px, 0x00FF0000u),
++		       count_colour(px, 0x0000FF00u), count_colour(px, 0x000000FFu),
++		       count_colour(px, 0x00FFFFFFu));
++		CHECK(count_colour(px, 0x00FF0000u) > 3000);
++		CHECK(count_colour(px, 0x0000FF00u) > 3000);
++		CHECK(count_colour(px, 0x000000FFu) > 3000);
++		CHECK(count_colour(px, 0x00FFFFFFu) > 3000);
++		/* and with the texture off the same quad is the flat colour again */
++		CHECK(call("opengl32.dll", "glDisable", 0x0DE1, 0, 0, 0, g_sp) == 0);
++		call("opengl32.dll", "glBegin", 0x0007, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glColor3f", 0.25f, 0.75f, 0.5f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", -0.9f, -0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", 0.9f, -0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", 0.9f, 0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		callf("opengl32.dll", "glVertex3f", -0.9f, 0.9f, 0.0f, 0, 0, 0, 0, 0, g_sp);
++		CHECK(call("opengl32.dll", "glEnd", 0, 0, 0, 0, g_sp) == 0);
++		wm_render(&sc);
++		CHECK(count_colour(px, rgb(64, 191, 128)) > 20000);
++	}
++
+ 	/* a triangle strip of four vertices is two triangles; a quad strip of six is two quads */
+ 	glapi_counts(&v0, &t0);
+ 	call("opengl32.dll", "glBegin", 0x0005, 0, 0, 0, g_sp);

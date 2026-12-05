@@ -1,0 +1,94 @@
+--!cinder 1
+-- /Core/Games/lights.cinder: Lights Out's rules. kernel/gui/games.c is the C twin.
+
+local W, H = 5, 5
+
+local function rnd(g)
+	local x = g.seed
+	x = (x ~ (x << 13)) & 0xFFFFFFFF
+	x = (x ~ (x >> 17)) & 0xFFFFFFFF
+	x = (x ~ (x << 5)) & 0xFFFFFFFF
+	if x == 0 then x = 0x9E3779B9 end
+	g.seed = x
+	return x
+end
+
+local function at(g, x, y)
+	return y * W + x + 1
+end
+
+local function press(g, x, y)
+	local dx = { 0, -1, 1, 0, 0 }
+	local dy = { 0, 0, 0, -1, 1 }
+	for i = 1, 5 do
+		local nx, ny = x + dx[i], y + dy[i]
+		if nx >= 0 and nx < W and ny >= 0 and ny < H then
+			local k = at(g, nx, ny)
+			g.on[k] = not g.on[k]
+		end
+	end
+	g.moves = g.moves + 1
+end
+
+local function solved(g)
+	for i = 1, W * H do
+		if g.on[i] then return false end
+	end
+	return true
+end
+
+local function new(seed)
+	local g = { seed = seed or 0x1234567, on = {}, moves = 0, cx = 2, cy = 2 }
+	-- a puzzle made by pressing: every position made this way can be pressed back out
+	for i = 1, 8 do
+		local x = rnd(g) % W
+		local y = rnd(g) % H
+		press(g, x, y)
+	end
+	g.moves = 0
+	if solved(g) then press(g, 0, 0) end
+	return g
+end
+
+local function key(g, c)
+	if c == "r" then
+		local n = new(g.seed + 1)
+		for k, v in pairs(n) do g[k] = v end
+		return
+	end
+	if solved(g) then return end
+	if c == "a" and g.cx > 0 then g.cx = g.cx - 1
+	elseif c == "d" and g.cx < W - 1 then g.cx = g.cx + 1
+	elseif c == "w" and g.cy > 0 then g.cy = g.cy - 1
+	elseif c == "s" and g.cy < H - 1 then g.cy = g.cy + 1
+	elseif c == " " then press(g, g.cx, g.cy) end
+end
+
+local function status(g)
+	if solved(g) then
+		return string.format("Solved in %d presses. r restarts.", g.moves)
+	end
+	return string.format("%d presses, space flips a cross", g.moves)
+end
+
+-- The same line kernel/gui/games.c writes for the same state.
+local function dump(g)
+	local s = ""
+	for i = 1, W * H do
+		s = s .. (g.on[i] and "1" or "0")
+	end
+	return string.format("lights seed=%08x moves=%d cx=%d cy=%d on=%s",
+		g.seed, g.moves, g.cx, g.cy, s)
+end
+
+local M = {
+	new = new,
+	press = press,
+	solved = solved,
+	key = key,
+	status = status,
+	dump = dump,
+	W = W, H = H,
+}
+
+return M

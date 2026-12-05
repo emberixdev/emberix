@@ -1,0 +1,163 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <kernel.h>
+#include "theme.h"
+#include "surface.h"
+
+/* Luna is the default: it is the Windows XP look the desktop is styled after. The other two
+ * keep their own palettes through the same fields, so a theme switch is still only data. */
+static const struct gui_theme themes[THEME_COUNT] = {
+	{
+		.name = "Luna",
+		.note = "Windows XP's blue and green, light windows",
+		.desktop = 0x4A6FA5u,
+		.taskbar_top = 0x3A74D8u, .taskbar_bottom = 0x1E50A0u, .deck_text = 0xFFFFFFu,
+		.accent = 0xE88A18u, .accent_text = 0x14181Cu,
+		.window_bg = 0xECE9D8u, .window_text = 0x14181Cu,
+		.frame = 0x5A6A8Cu, .frame_focus = 0x2A62C8u,
+		.title_top = 0x9DB9EBu, .title_bottom = 0x7A96C8u,
+		.title_focus_top = 0x3C81F3u, .title_focus_bottom = 0x0055D4u,
+		.title_text = 0xFFFFFFu,
+		.button_hi = 0xF4F2EAu, .button_lo = 0xD8D2C0u, .button_text = 0x14181Cu,
+		.start_hi = 0x7CC463u, .start_lo = 0x3E8E33u, .start_text = 0xFFFFFFu,
+		.tray = 0x1290E8u,
+		.dialog_frame = 0xC8A020u,
+	},
+	{
+		.name = "Ember",
+		.note = "dark, with Ember's orange accent",
+		.desktop = 0x101418u,
+		.taskbar_top = 0x242C34u, .taskbar_bottom = 0x171C22u, .deck_text = 0xC8D0D8u,
+		.accent = 0xE06C2Cu, .accent_text = 0x14181Cu,
+		.window_bg = 0x181E24u, .window_text = 0xD8E0E8u,
+		.frame = 0x3A444Eu, .frame_focus = 0xC2601Eu,
+		.title_top = 0x2C353Fu, .title_bottom = 0x21272Eu,
+		.title_focus_top = 0xA64A18u, .title_focus_bottom = 0x7C3410u,
+		.title_text = 0xFFE8D8u,
+		.button_hi = 0x2E3841u, .button_lo = 0x1F262Du, .button_text = 0xC8D0D8u,
+		.start_hi = 0xF07C36u, .start_lo = 0xB34E16u, .start_text = 0x14181Cu,
+		.tray = 0x12171Cu,
+		.dialog_frame = 0x401C14u,
+	},
+	{
+		.name = "Graphite",
+		.note = "neutral greys, quiet",
+		.desktop = 0x22252Au,
+		.taskbar_top = 0x383D44u, .taskbar_bottom = 0x262A2Fu, .deck_text = 0xD0D4DAu,
+		.accent = 0x9AA4B0u, .accent_text = 0x181A1Eu,
+		.window_bg = 0x262A2Fu, .window_text = 0xDCE0E6u,
+		.frame = 0x4A5058u, .frame_focus = 0x8A94A0u,
+		.title_top = 0x3A4048u, .title_bottom = 0x2E3339u,
+		.title_focus_top = 0x6B7580u, .title_focus_bottom = 0x4E565Fu,
+		.title_text = 0xF0F2F5u,
+		.button_hi = 0x434A53u, .button_lo = 0x30353Cu, .button_text = 0xD0D4DAu,
+		.start_hi = 0xAEB8C4u, .start_lo = 0x7E8894u, .start_text = 0x181A1Eu,
+		.tray = 0x20242Au,
+		.dialog_frame = 0x707880u,
+	},
+	{
+		.name = "Slate",
+		.note = "a dark terminal: near-black, one teal accent, nothing shouting",
+		.desktop = 0x1A1F24u,
+		.taskbar_top = 0x2A3138u, .taskbar_bottom = 0x1E242Au, .deck_text = 0xC8D2DAu,
+		.accent = 0x3FB8A6u, .accent_text = 0x0E1416u,
+		.window_bg = 0x14191Eu, .window_text = 0xD6DEE6u,
+		.frame = 0x2C343Cu, .frame_focus = 0x3FB8A6u,
+		.title_top = 0x232A31u, .title_bottom = 0x1A2026u,
+		.title_focus_top = 0x27313Au, .title_focus_bottom = 0x1C242Bu,
+		.title_text = 0xDCE6EEu,
+		.button_hi = 0x2B333Bu, .button_lo = 0x1E252Bu, .button_text = 0xC8D2DAu,
+		.start_hi = 0x3FB8A6u, .start_lo = 0x2A8577u, .start_text = 0x0E1416u,
+		.tray = 0x11161Au,
+		.dialog_frame = 0x2A3A3Eu,
+	},
+	{
+		.name = "Paper",
+		.note = "light and warm, one blue accent, for daylight",
+		.desktop = 0xD8D4CCu,
+		.taskbar_top = 0xEDEAE3u, .taskbar_bottom = 0xD5D1C8u, .deck_text = 0x2A2E33u,
+		.accent = 0x2F6FBFu, .accent_text = 0xFFFFFFu,
+		.window_bg = 0xF7F5F0u, .window_text = 0x23282Eu,
+		.frame = 0xC9C4BAu, .frame_focus = 0x2F6FBFu,
+		.title_top = 0xE6E2D9u, .title_bottom = 0xD8D3C9u,
+		.title_focus_top = 0xE2E7EFu, .title_focus_bottom = 0xD3DAE4u,
+		.title_text = 0x2A2E33u,
+		.button_hi = 0xEFEDE7u, .button_lo = 0xDCD8CFu, .button_text = 0x23282Eu,
+		.start_hi = 0x2F6FBFu, .start_lo = 0x245896u, .start_text = 0xFFFFFFu,
+		.tray = 0xE4E0D8u,
+		.dialog_frame = 0xB8B2A6u,
+	},
+};
+
+static unsigned current;
+
+void theme_init(void)
+{
+	current = 0;
+}
+
+unsigned theme_count(void)
+{
+	return THEME_COUNT;
+}
+
+const struct gui_theme *theme_at(unsigned i)
+{
+	return i < THEME_COUNT ? &themes[i] : &themes[0];
+}
+
+const struct gui_theme *theme_current(void)
+{
+	return &themes[current];
+}
+
+unsigned theme_current_index(void)
+{
+	return current;
+}
+
+bool theme_select(unsigned index)
+{
+	if (index >= THEME_COUNT)
+		return false;
+	current = index;
+	return true;
+}
+
+static char fold(char c)
+{
+	return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+bool theme_select_name(const char *name)
+{
+	if (!name || !name[0])
+		return false;
+	for (unsigned i = 0; i < THEME_COUNT; i++) {
+		size_t k = 0;
+		while (themes[i].name[k] && fold(themes[i].name[k]) == fold(name[k]))
+			k++;
+		if (!themes[i].name[k] && !name[k]) {
+			current = i;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Built from the table, because a hand-written list went stale the day Slate and Paper were
+ * added and left the help line naming three themes out of five. */
+const char *theme_names(void)
+{
+	static char buf[128];
+	size_t n = 0;
+	for (unsigned i = 0; i < THEME_COUNT; i++) {
+		if (i && n + 2 < sizeof buf) {
+			buf[n++] = ',';
+			buf[n++] = ' ';
+		}
+		for (const char *p = themes[i].name; *p && n + 1 < sizeof buf; p++)
+			buf[n++] = *p;
+	}
+	buf[n] = '\0';
+	return buf;
+}

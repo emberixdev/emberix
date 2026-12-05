@@ -1,0 +1,18 @@
+--!cinder 1
+-- luamath.dll: a system DLL written in the app language. The translator runs this file once per
+-- call. export() says which function is wanted, arg(n) fetches the n-th argument already turned
+-- into a Cinder value, and ret(v) hands the answer back to be turned into a machine value.
+-- "?" asks for the module's table: Name:signature, where i is an integer, s a string argument,
+-- and a trailing >S means the result is a string copied into a buffer the caller supplies.
+local f = export()
+if f == "?" then
+  ret("Add:ii>i,Mul:ii>i,Shout:s>S,Boom:i>i")
+elseif f == "Add" then
+  ret(arg(1) + arg(2))
+elseif f == "Mul" then
+  ret(arg(1) * arg(2))
+elseif f == "Shout" then
+  ret(arg(1) .. "!")
+elseif f == "Boom" then
+  ret(arg(1) / 0)
+end

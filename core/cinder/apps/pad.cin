@@ -1,0 +1,49 @@
+--!cinder 1
+-- Pad: arrow keys move a pen on a grid and leave a trail; space lifts or drops the pen; the
+-- number keys 1-4 pick a colour; R clears. Written in Cinder on the Ember API.
+--   0 started, 1 pen x, 2 pen y, 3 pen down, 4 colour, 5 steps, 10.. the 12 x 8 grid (96 cells)
+
+if get(0) == 0 then
+  set(0, 1)
+  set(1, 6)
+  set(2, 4)
+  set(3, 1)
+  set(4, 1)
+end
+
+function shade(i)
+  if i == 1 then return rgb(255, 120, 80) end
+  if i == 2 then return rgb(110, 220, 130) end
+  if i == 3 then return rgb(100, 170, 255) end
+  return rgb(240, 220, 90)
+end
+
+local k = key()
+local moved = false
+if k == 1 and get(2) > 0 then set(2, get(2) - 1) moved = true end
+if k == 2 and get(2) < 7 then set(2, get(2) + 1) moved = true end
+if k == 3 and get(1) > 0 then set(1, get(1) - 1) moved = true end
+if k == 4 and get(1) < 11 then set(1, get(1) + 1) moved = true end
+if k == 32 then set(3, 1 - get(3)) end
+if k >= 49 and k <= 52 then set(4, k - 48) end
+if k == 114 then
+  for i = 10, 105 do set(i, 0) end
+end
+if moved then
+  set(5, get(5) + 1)
+  if get(3) == 1 then set(10 + get(2) * 12 + get(1), get(4)) end
+end
+
+clear(rgb(20, 22, 28))
+local pen = "down"
+if get(3) == 0 then pen = "up" end
+text(12, 4, "Pad  steps " .. str(get(5)) .. "  pen " .. pen, rgb(230, 230, 240))
+for y = 0, 7 do
+  for x = 0, 11 do
+    local v = get(10 + y * 12 + x)
+    local c = rgb(36, 40, 52)
+    if v > 0 then c = shade(v) end
+    rect(12 + x * 24, 28 + y * 24, 22, 22, c)
+  end
+end
+frame(12 + get(1) * 24 - 1, 28 + get(2) * 24 - 1, 24, 24, rgb(255, 255, 255))

@@ -1,0 +1,385 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <kernel.h>
+#include <emberix/layout.h>
+#include "../mm/pmm.h"
+#include "../mm/vmm.h"
+#include "../arch/x86_64/cpu.h"
+#include "../time/eclock.h"
+#include "../route/route.h"
+#include "cup.h"
+#include "pe.h"
+#include "pe_load.h"
+#include "dll.h"
+#include "../arch/x86_64/trap.h"   /* exception_name for the fault line */
+#include "elf.h"
+#include "sched.h"
+
+#define ADDR_MASK 0x000FFFFFFFFFF000ULL
+
+static struct cup *current;
+/* The Cup that is running, for the window manager: a click in a window has a Cup id, not a
+ * pointer. One Cup at a time, so one slot. */
+static struct cup *live;
+static struct thread *boot_waiter;
+static uint32_t next_cup_id = 1;
+
+struct cup *cup_current(void) { return current; }
+void cup_set_current(struct cup *c) { current = c; }
+
+uint32_t cup_cap_bit(uint8_t cap) { return cap == SPARK_CAP_NONE ? 0u : (1u << cap); }
+
+bool cup_has_cap(const struct cup *c, uint8_t cap)
+{
+	if (!c)
+		return false;
+	if (cap == SPARK_CAP_NONE)
+		return true;
+	return (c->caps & cup_cap_bit(cap)) != 0;
+}
+
+/* ---------------------------------------------------------------- user memory */
+bool cup_user_ok(const struct cup *c, uint64_t ptr, uint64_t len)
+{
+	return c && cup_range_allows(c->range, c->ranges, ptr, len, false);
+}
+
+bool cup_copy_in(const struct cup *c, void *dst, uint64_t src, size_t len)
+{
+	if (!c || !cup_range_allows(c->range, c->ranges, src, len, false))
+		return false;
+	if (len)
+		memcpy(dst, (const void *)(uintptr_t)src, len);
+	return true;
+}
+
+bool cup_copy_out(const struct cup *c, uint64_t dst, const void *src, size_t len)
+{
+	if (!c || !cup_range_allows(c->range, c->ranges, dst, len, true))
+		return false;
+	if (len)
+		memcpy((void *)(uintptr_t)dst, src, len);
+	return true;
+}
+
+/* ---------------------------------------------------------------- address space */
+
+bool cup_create(struct cup *c, const char *name, const struct route_table *routes,
+		const struct apimap *api, uint32_t caps)
+{
+	memset(c, 0, sizeof(*c));
+	c->id = next_cup_id++;
+	size_t i = 0;
+	for (; name && name[i] && i < CUP_NAME_MAX; i++)
+		c->name[i] = name[i];
+	c->name[i] = '\0';
+	c->routes = routes;
+	c->api = api;
+	c->caps = caps;
+	if (!vmm_new_space(&c->space))
+		return false;
+	return vmm_clone_kernel_mapping(&c->space);
+}
+
+static bool map_segment(struct cup *c, const struct elf_image *img, const struct elf_segment *s,
+			const uint8_t *blob, const char **err)
+{
+	uint64_t first = s->vaddr & ~(PAGE_SIZE - 1);
+	uint64_t last = (s->vaddr + s->memsz + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+	uint64_t flags = VM_P | VM_U | ((s->flags & 2) ? VM_W : 0) | ((s->flags & 1) ? 0 : VM_NX);
+	(void)img;
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many segments for this Cup";
+		return false;
+	}
+	for (uint64_t va = first; va < last; va += PAGE_SIZE) {
+		uint64_t pa = pmm_alloc_zero(0);
+		if (!pa) {
+			*err = "out of memory while loading the program";
+			return false;
+		}
+		/* Copy the file bytes that fall inside this page; the rest stays zero (BSS). */
+		uint64_t file_start = s->vaddr;
+		uint64_t file_end = s->vaddr + s->filesz;
+		uint64_t lo = va > file_start ? va : file_start;
+		uint64_t hi = (va + PAGE_SIZE) < file_end ? (va + PAGE_SIZE) : file_end;
+		if (lo < hi)
+			memcpy((uint8_t *)pmm_p2v(pa) + (lo - va), blob + s->offset + (lo - s->vaddr), hi - lo);
+		if (!vmm_map(&c->space, va, pa, flags)) {
+			*err = "cannot map a program page (address already in use?)";
+			return false;
+		}
+	}
+	c->range[c->ranges].start = s->vaddr;
+	c->range[c->ranges].end = s->vaddr + s->memsz;
+	c->range[c->ranges].flags = flags;
+	c->ranges++;
+	return true;
+}
+
+/* One page of stack, just below USER_STACK_TOP, with a hole under it. Shared by the ELF and
+ * the PE loader: a Cup's stack is a Cup's stack, whatever kind of program asked for it. */
+static bool map_stack(struct cup *c, const char **err)
+{
+	uint64_t sp_page = USER_STACK_TOP - PAGE_SIZE;
+	uint64_t pa = pmm_alloc_zero(0);
+	if (!pa) {
+		*err = "out of memory for the stack";
+		return false;
+	}
+	if (!vmm_map(&c->space, sp_page, pa, VM_P | VM_U | VM_W | VM_NX)) {
+		*err = "cannot map the stack";
+		return false;
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	c->range[c->ranges].start = sp_page;
+	c->range[c->ranges].end = USER_STACK_TOP;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
+	c->ranges++;
+	/* One page under the stack, for the kernel to hand a program a pointer to its own memory:
+	 * glGetString returns a pointer the program dereferences, and kernel memory is not readable
+	 * from ring 3. It is mapped read/write, never executable. */
+	uint64_t sh_page = USER_STACK_TOP - 2 * PAGE_SIZE;
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	uint64_t sp_pa = pmm_alloc_zero(0);
+	if (!sp_pa) {
+		*err = "out of memory for the scratch page";
+		return false;
+	}
+	if (!vmm_map(&c->space, sh_page, sp_pa, VM_P | VM_U | VM_W | VM_NX)) {
+		*err = "cannot map the scratch page";
+		return false;
+	}
+	c->range[c->ranges].start = sh_page;
+	c->range[c->ranges].end = sh_page + PAGE_SIZE;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
+	c->ranges++;
+	c->scratch = sh_page;
+	return true;
+}
+
+uint64_t cup_scratch(const struct cup *c)
+{
+	return c ? c->scratch : 0;
+}
+
+bool cup_load(struct cup *c, const void *blob, size_t size, const char **err)
+{
+	struct elf_image img;
+	enum elf_err e = elf_parse(blob, size, &img);
+	if (e != ELF_OK) {
+		*err = elf_err_str(e);
+		return false;
+	}
+	if (img.entry < USER_BASE || img.end > USER_STACK_TOP - PAGE_SIZE) {
+		*err = "the program does not fit the Cup's address range";
+		return false;
+	}
+	for (unsigned i = 0; i < img.segments; i++)
+		if (!map_segment(c, &img, &img.seg[i], blob, err))
+			return false;
+
+	if (!map_stack(c, err))
+		return false;
+	c->entry = img.entry;
+	/* 8, not 16: the program is entered as if by a call, so rsp % 16 == 8 at its first
+	 * instruction is what the ABI promises and what any movaps on the stack needs. */
+	c->stack_top = USER_STACK_TOP - 8;
+	return true;
+}
+
+bool cup_load_pe(struct cup *c, const void *blob, size_t size, const char **err)
+{
+	struct pe_image img;
+	enum pe_err e = pe_parse(&img, blob, size);
+	if (e != PE_OK) {
+		*err = pe_err_str(e);
+		return false;
+	}
+	struct dll_registry *reg = dll_global();
+	if (!reg && !(reg = dll_global_init())) {
+		*err = "no DLL registry";
+		return false;
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	struct pe_loaded l;
+	enum pe_load_err le = pe_load(&c->space, &img, USER_BASE, reg, true, &l);
+	if (le != PE_LOAD_OK) {
+		*err = pe_load_err_str(le);
+		return false;
+	}
+	c->range[c->ranges].start = l.base;
+	c->range[c->ranges].end = l.base + l.image_size;
+	c->range[c->ranges].flags = VM_P | VM_U;
+	c->ranges++;
+	if (!map_stack(c, err))
+		return false;
+	c->entry = l.base + img.entry_rva;
+	c->stack_top = USER_STACK_TOP - 8;
+	return true;
+}
+
+/* ---------------------------------------------------------------- entering ring 3 */
+static void enter_user(uint64_t rip, uint64_t rsp) __attribute__((noreturn));
+static void enter_user(uint64_t rip, uint64_t rsp)
+{
+	__asm__ volatile(
+		"movw %[uds], %%ax\n\t"
+		"movw %%ax, %%ds\n\t"
+		"movw %%ax, %%es\n\t"
+		"pushq %[uss]\n\t"
+		"pushq %[usp]\n\t"
+		"pushq %[rfl]\n\t"
+		"pushq %[ucs]\n\t"
+		"pushq %[rip]\n\t"
+		"iretq"
+		:
+		: [uds] "r"((uint16_t)SEL_USER_DS3), [uss] "r"((uint64_t)SEL_USER_DS3),
+		  [usp] "r"(rsp), [rfl] "r"(0x202ULL), [ucs] "r"((uint64_t)SEL_USER_CS64_3), [rip] "r"(rip)
+		: "rax", "memory");
+	__builtin_unreachable();
+}
+
+static void cup_thread_main(void *arg)
+{
+	struct cup *c = arg;
+	cup_set_current(c);
+	vmm_activate(&c->space);
+	enter_user(c->entry, c->stack_top);
+}
+
+bool cup_post(struct cup *c, const struct msg *m)
+{
+	if (!c || !m)
+		return false;
+	if (!msgq_push(&c->msgs, m))
+		return false;
+	if (c->waiting_msg) {
+		c->waiting_msg = false;
+		if (c->thread)
+			sched_wake(c->thread);
+	}
+	return true;
+}
+
+bool cup_wait_msg(struct cup *c, struct msg *out)
+{
+	if (!c)
+		return false;
+	for (;;) {
+		if (msgq_pop(&c->msgs, out))
+			return true;
+		if (!c->thread)
+			return false;           /* the Cup is going away under us */
+		c->waiting_msg = true;
+		sched_block();
+	}
+}
+
+struct cup *cup_by_id(uint32_t id)
+{
+	return (live && live->id == id) ? live : NULL;
+}
+
+void cup_start(struct cup *c)
+{
+	struct thread *t = thread_create_raw(c->name, THREAD_USER);
+	if (!t)
+		kpanic("cup: no memory for the Cup's thread");
+	t->cup = c;
+	t->fn = cup_thread_main;
+	t->arg = c;
+	c->thread = t;
+	live = c;
+	sched_ready(t);
+}
+
+bool cup_running(const struct cup *c)
+{
+	return c && c->thread != NULL;
+}
+
+void cup_run(struct cup *c)
+{
+	cup_start(c);
+
+	/* The caller waits here; the Cup wakes it when it exits. The loop matters: a wake that
+	 * arrives before we block makes the block a no-op, and returning early would leave the
+	 * Cup running while the caller carried on. */
+	boot_waiter = sched_current();
+	while (c->thread)
+		sched_block();
+}
+
+/* Shared tail: the Cup is gone, so wake whoever waits for it and leave this thread for
+ * good. Called from a Spark exit and from a fault in ring 3. */
+static void cup_teardown(void) __attribute__((noreturn));
+static void cup_teardown(void)
+{
+	if (live == current)
+		live = NULL;
+	current = NULL;
+	if (boot_waiter) {
+		sched_wake(boot_waiter);
+		boot_waiter = NULL;
+	}
+	sched_exit_current();
+}
+
+void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2)
+{
+	struct cup *c = cup_current();
+	console_set_color(COL_WARN, COL_BG);
+	if (vector == 14)
+		kprintf("[fail] Cup '%s' faulted: %s at rip 0x%llx, address 0x%llx, error 0x%llx. "
+			"The Cup is gone; the kernel carries on.\n",
+			c ? c->name : "?", exception_name(vector), (unsigned long long)rip,
+			(unsigned long long)cr2, (unsigned long long)error);
+	else
+		kprintf("[fail] Cup '%s' faulted: %s at rip 0x%llx, error 0x%llx. "
+			"The Cup is gone; the kernel carries on.\n",
+			c ? c->name : "?", exception_name(vector), (unsigned long long)rip,
+			(unsigned long long)error);
+	console_set_color(COL_FG, COL_BG);
+	if (c) {
+		c->thread = NULL;
+		c->exited = true;
+		c->faulted = true;
+	}
+	cup_teardown();
+}
+
+void cup_exit(int64_t code)
+{
+	struct cup *c = cup_current();
+	if (c) {
+		console_set_color(COL_GOOD, COL_BG);
+		kprintf("[ ok ] Cup '%s' exited (code %lld), %llu Spark calls: %llu routed, %llu synthesized, %llu denied\n",
+			c->name, (long long)code, (unsigned long long)c->calls,
+			(unsigned long long)c->routed, (unsigned long long)c->synthesized,
+			(unsigned long long)c->denied);
+		console_set_color(COL_FG, COL_BG);
+		c->thread = NULL;
+		c->exited = true;
+		c->exit_code = code;
+	}
+	cup_teardown();
+}
+
+/* Called by the scheduler on every thread switch: a user thread runs in its Cup's space,
+ * everything else in the kernel's. */
+void cup_switch_space(struct thread *next)
+{
+	if (next && next->kind == THREAD_USER && next->cup)
+		vmm_activate(&next->cup->space);
+	else if (vmm_kernel_space())
+		vmm_activate(vmm_kernel_space());
+}

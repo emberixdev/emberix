@@ -1,0 +1,13 @@
+--!cinder 1
+-- /Core/Scripts/boot-report.cinder: one screen of plain facts when the system comes up.
+local started = spark.time.mono()
+local sec, nsec = spark.time.now()
+local now = time.make(sec, nsec)
+local folder = path.normalize("Home\\Sam\\Documents", true)
+
+say("Emberix is up.")
+say("Ember Time  " .. now:format(0))
+say("Local time  " .. now:format(120))
+say("Uptime      " .. (started // 1s) .. " s")
+say("Documents   /" .. folder)
+say("Undo window " .. (5min // 1s) .. " s")

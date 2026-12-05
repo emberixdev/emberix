@@ -1,0 +1,14 @@
+# build output
+build/
+build-*/
+*.o
+*.elf
+*.map
+# python
+__pycache__/
+*.pyc
+# scratch / editor
+*.tmp
+*.swp
+*~
+.DS_Store

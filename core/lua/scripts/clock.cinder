@@ -1,0 +1,13 @@
+--!cinder 1
+-- /Core/Scripts/clock.cinder: the clock the person at the keyboard reads.
+-- The runtime hands this script `time`, `unix`, `path` and `say`; Spark calls are
+-- compiled to numbers, so nothing here looks a name up while it runs.
+
+local sec, nsec = spark.time.now()
+local now = time.make(sec, nsec)
+local up = spark.time.mono()
+
+say("now        " .. now:format(120))
+say("in 90 days " .. now:add_days(90):format(120))
+say("up for     " .. (up // 1s) .. " s")
+say("scripted   " .. t"2026-12-05T00:00:00Z":format(0))

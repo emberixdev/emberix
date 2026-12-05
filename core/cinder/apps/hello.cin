@@ -1,0 +1,14 @@
+--!cinder 1
+-- The smallest useful Cinder app: it says hello, counts, and stops on its own.
+-- The desktop runs it from /Apps, which is also what makes it a test of the loader.
+
+local name = "world"
+say("hello, " .. name)
+local n = 0
+while n < 3 do
+  n = n + 1
+  say("  count " .. str(n))
+end
+local t = { "one", "two" }
+say("a table with " .. str(len(t)) .. " fields")
+say("the bigger of 12 and 7 is " .. str(max(12, 7)))

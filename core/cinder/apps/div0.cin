@@ -1,0 +1,5 @@
+--!cinder 1
+-- A failure the machine names: it prints one line, then divides by zero.
+say("about to divide by zero")
+local x = 1 / 0
+say("this line is never printed")

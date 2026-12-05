@@ -1,0 +1,326 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Mapping a real PE image: pages, access, relocations, imports and thunks.
+ *
+ * The image is the one tools/mkpedll.py builds, embedded in the test as bytes. The test maps
+ * it into a real address space built by the real page-table code over a real (arena-backed)
+ * physical allocator, then reads the mapped bytes back through the page tables and checks:
+ *
+ *   - every page has the access its section asked for, and no page is writable and executable
+ *   - the 64-bit absolute addresses inside the image were relocated to the load base
+ *   - the import table holds the address of a generated thunk
+ *   - the thunk bytes are exactly the ones the loader is supposed to emit
+ *   - every way a load can fail fails with the right reason and leaves nothing mapped
+ */
+#include <string.h>
+#include <stdlib.h>
+#include <kernel.h>
+#include "../kernel/mm/pmm.h"
+#include "../kernel/mm/vmm.h"
+#include "../kernel/core/cup.h"
+#include "../kernel/core/pe.h"
+#include "../kernel/core/pe_load.h"
+#include "../kernel/core/dll.h"
+#include "harness.h"
+
+#define ARENA (16 * MIB)
+#define LOAD_BASE (USER_BASE + 0x40000000ULL)   /* deliberately not the preferred base */
+
+/* where things sit in the test DLL (mirrors tools/mkpedll.py) */
+#define DLL_IAT_RVA      0x2130
+#define DLL_INT_RVA      0x2120
+#define DLL_DATA_PTR_RVA 0x3000
+#define DLL_DATA_VAL_RVA 0x3008
+#define DLL_IMPORT_DESC  0x20E0
+#define DLL_DLLNAME_RVA  0x2110
+#define DLL_HINTNAME_RVA 0x2140
+#define DLL_EXPORT_RVA   0x2000
+#define DLL_RELOC_RVA    0x20C0
+
+/* the file offset of an RVA inside .rdata, for patching the image in the test */
+#define RDATA_RVA 0x2000
+#define RDATA_RAW 0x600
+#define FO(rva) ((rva) - RDATA_RVA + RDATA_RAW)
+
+extern const uint8_t builtin_testdll[];
+extern const size_t builtin_testdll_size;
+
+static struct vmm_space space;
+static unsigned hook_calls;
+static size_t fake_stub(const char *m, size_t ml, const char *f, size_t fl, uint8_t *code, size_t cap)
+{
+	(void)m; (void)ml; (void)f; (void)fl;
+	static const uint8_t b[6] = { 0x57, 0x56, 0xB8, 0x34, 0x12, 0xC3 };
+	hook_calls++;
+	if (cap < sizeof(b))
+		return 0;
+	memcpy(code, b, sizeof(b));
+	return sizeof(b);
+}
+static size_t decline_stub(const char *m, size_t ml, const char *f, size_t fl, uint8_t *code, size_t cap)
+{
+	(void)m; (void)ml; (void)f; (void)fl; (void)code; (void)cap;
+	return 0;
+}
+
+static bool peek(struct vmm_space *s, uint64_t va, void *dst, size_t n)
+{
+	uint64_t pa = 0, fl = 0;
+	if (!vmm_translate(s, va, &pa, &fl))
+		return false;
+	memcpy(dst, pmm_p2v(pa), n);
+	return true;
+}
+
+static uint64_t peek64(struct vmm_space *s, uint64_t va)
+{
+	uint64_t v = 0;
+	if (!peek(s, va, &v, 8))
+		return 0xDEADBEEFDEADBEEFULL;
+	return v;
+}
+
+static bool mapped(struct vmm_space *s, uint64_t va)
+{
+	uint64_t pa = 0, fl = 0;
+	return vmm_translate(s, va, &pa, &fl);
+}
+
+static uint64_t flags_of(struct vmm_space *s, uint64_t va)
+{
+	uint64_t pa = 0, fl = 0;
+	if (!vmm_translate(s, va, &pa, &fl))
+		return 0;
+	return fl;
+}
+
+static void w32(uint8_t *b, uint32_t off, uint32_t v)
+{
+	for (unsigned i = 0; i < 4; i++)
+		b[off + i] = (uint8_t)((v >> (8 * i)) & 0xFF);
+}
+
+static uint8_t *dll_copy(void)
+{
+	uint8_t *b = malloc(builtin_testdll_size);
+	if (!b) {
+		fprintf(stderr, "  out of memory\n");
+		exit(1);
+	}
+	memcpy(b, builtin_testdll, builtin_testdll_size);
+	return b;
+}
+
+/* A fresh space for one load attempt, so nothing carries over between checks. */
+static bool fresh_space(struct vmm_space *s)
+{
+	return vmm_new_space(s) && vmm_clone_kernel_mapping(s);
+}
+
+int main(void)
+{
+	uint8_t *arena = aligned_alloc(4096, ARENA);
+	struct mm_raw raw[] = {
+		{ 0x0, 0x9F000, MEM_USABLE },
+		{ 0x100000, 15 * MIB, MEM_USABLE },
+		{ 0x200000, 0x30000, MEM_KERNEL },
+	};
+	struct memmap mm;
+	CHECK(memmap_build(&mm, raw, 3));
+	struct memmap lo = mm;
+	size_t k = 0;
+	for (size_t i = 0; i < lo.count; i++)
+		if (lo.r[i].base < ARENA && lo.r[i].type == MEM_USABLE) {
+			if (lo.r[i].base + lo.r[i].length > ARENA)
+				lo.r[i].length = ARENA - lo.r[i].base;
+			lo.r[k++] = lo.r[i];
+		}
+	lo.count = k;
+	CHECK(pmm_init(&lo, (uintptr_t)arena));
+	vmm_set_nx(true);
+	struct kimage ki = { 0x200000, 0x210000, 0x210000, 0x218000, 0x218000, 0x230000 };
+	struct vmm_space kern;
+	uint64_t top = 0;
+	CHECK(vmm_build_kernel_space(&kern, &mm, &ki, &top));
+	vmm_set_kernel_space(&kern);
+
+	/* ---------- the registry, as the kernel builds it ---------- */
+	struct dll_registry reg;
+	CHECK(dll_registry_init(&reg, dll_builtin, dll_builtin_count));
+
+	/* ---------- the image ---------- */
+	struct pe_image img;
+	enum pe_err pe = pe_parse(&img, builtin_testdll, builtin_testdll_size);
+	CHECK(pe == PE_OK);
+	if (pe != PE_OK) {
+		fprintf(stderr, "  %s\n", pe_err_str(pe));
+		TEST_DONE();
+	}
+	CHECK(img.dll);
+	CHECK(img.section_count == 3);
+	CHECK(img.image_size == 0x4000);
+
+	/* ---------- a successful load at a base that is not the preferred one ---------- */
+	CHECK(fresh_space(&space));
+	struct pe_loaded l;
+	enum pe_load_err e = pe_load(&space, &img, LOAD_BASE, &reg, true, &l);
+	CHECK(e == PE_LOAD_OK);
+	if (e != PE_LOAD_OK) {
+		fprintf(stderr, "  %s (%s)\n", pe_load_err_str(e), l.failed);
+		TEST_DONE();
+	}
+	CHECK(l.base == LOAD_BASE);
+	CHECK(l.relocations == 3);
+	CHECK(l.imports == 1);
+	CHECK(l.thunks == 1);
+	CHECK(l.denied_imports == 0);
+	CHECK(l.pages == 5);                       /* 0x4000 of image plus the thunk page */
+	CHECK(l.thunk_va == LOAD_BASE + 0x4000);
+
+	/* access: .text executes, .rdata and the headers do not, .data writes and does not execute */
+	uint64_t f = flags_of(&space, LOAD_BASE + 0x1000);
+	CHECK((f & VM_NX) == 0);                   /* .text is executable */
+	CHECK((f & VM_W) == 0);                    /* and not writable */
+	CHECK((f & VM_U) != 0);
+	f = flags_of(&space, LOAD_BASE + 0x2000);
+	CHECK((f & VM_NX) != 0 && (f & VM_W) == 0);  /* .rdata: read only */
+	f = flags_of(&space, LOAD_BASE + 0x3000);
+	CHECK((f & VM_NX) != 0 && (f & VM_W) != 0);  /* .data: writable, not executable */
+	f = flags_of(&space, LOAD_BASE + 0x4000);
+	CHECK((f & VM_NX) == 0 && (f & VM_W) == 0);  /* thunks: executable, not writable */
+	CHECK(!mapped(&space, LOAD_BASE + 0x5000));  /* nothing beyond the image */
+
+	/* the code came across unchanged apart from its relocations */
+	uint8_t code[8];
+	CHECK(peek(&space, LOAD_BASE + 0x1000, code, 6));
+	CHECK(code[0] == 0xB8 && code[5] == 0xC3);
+
+	/* the 64-bit absolute pointer in .data was relocated to the load base */
+	CHECK(peek64(&space, LOAD_BASE + DLL_DATA_PTR_RVA) == LOAD_BASE + DLL_DATA_VAL_RVA);
+	/* and so was the absolute address the code reads through (mov rax, moffs64) */
+	uint64_t moffs = 0;
+	CHECK(peek(&space, LOAD_BASE + 0x1012, &moffs, 8));
+	CHECK(moffs == LOAD_BASE + DLL_DATA_PTR_RVA);
+	uint64_t iat_ref = 0;
+	CHECK(peek(&space, LOAD_BASE + 0x1032, &iat_ref, 8));
+	CHECK(iat_ref == LOAD_BASE + DLL_IAT_RVA);
+	/* the value the relocated pointer leads to */
+	uint32_t val = 0;
+	CHECK(peek(&space, peek64(&space, LOAD_BASE + DLL_DATA_PTR_RVA), &val, 4));
+	CHECK(val == 7);
+
+	/* the import table holds a thunk, and the thunk is the synthesize form for cup-id */
+	uint64_t thunk = peek64(&space, LOAD_BASE + DLL_IAT_RVA);
+	CHECK(thunk == l.thunk_va);
+	uint8_t t[25];
+	CHECK(peek(&space, thunk, t, 25));
+	CHECK(t[0] == 0x57);                        /* push rdi */
+	CHECK(t[1] == 0x48 && t[2] == 0xB8);        /* mov rax, imm64 */
+	uint64_t sel = 0;
+	memcpy(&sel, t + 3, 8);
+	CHECK(sel == ((1ULL << 62) | 6));           /* the synthesize selector, "cup-id" is 6 */
+	CHECK(t[11] == 0x48 && t[12] == 0xBF);      /* mov rdi, imm64 */
+	uint64_t name_va = 0;
+	memcpy(&name_va, t + 13, 8);
+	char prov[8];
+	CHECK(peek(&space, name_va, prov, 6));
+	CHECK(memcmp(prov, "cup-id", 6) == 0);
+	CHECK(t[21] == 0x0F && t[22] == 0x05);      /* syscall */
+	CHECK(t[23] == 0x5F && t[24] == 0xC3);      /* pop rdi; ret */
+
+	/* exports resolve to addresses inside the mapping */
+	CHECK(pe_loaded_export(&l, &img, "test_entry", 10) == LOAD_BASE + 0x1000);
+	CHECK(pe_loaded_export(&l, &img, "test_read", 9) == LOAD_BASE + 0x1010);
+	CHECK(pe_loaded_export(&l, &img, "test_call_import", 16) == LOAD_BASE + 0x1040);
+	CHECK(pe_loaded_export(&l, &img, "nope", 4) == 0);
+
+	/* unloading takes every page away again */
+	pe_unload(&space, &l);
+	CHECK(!mapped(&space, LOAD_BASE));
+	CHECK(!mapped(&space, LOAD_BASE + 0x4000));
+
+	/* ---------- the preferred base, with no relocation delta ---------- */
+	CHECK(fresh_space(&space));
+	e = pe_load(&space, &img, 0, &reg, true, &l);
+	CHECK(e == PE_LOAD_OK);
+	CHECK(l.base == img.image_base);
+	CHECK(l.relocations == 3);                 /* still walked, just adding zero */
+	CHECK(peek64(&space, l.base + DLL_DATA_PTR_RVA) == img.image_base + DLL_DATA_VAL_RVA);
+	pe_unload(&space, &l);
+
+	/* ---------- an unusable base ---------- */
+	CHECK(fresh_space(&space));
+	CHECK(pe_load(&space, &img, LOAD_BASE + 0x10, &reg, true, &l) == PE_LOAD_E_BASE);
+	CHECK(pe_load(&space, &img, 0x1000, &reg, true, &l) == PE_LOAD_E_BASE);
+	CHECK(pe_load(NULL, &img, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_IMAGE);
+	CHECK(pe_load(&space, NULL, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_IMAGE);
+
+	/* ---------- an import of a library this system does not have ---------- */
+	uint8_t *b = dll_copy();
+	memcpy(b + FO(DLL_DLLNAME_RVA), "shell32.dll\0", 12);
+	struct pe_image img2;
+	CHECK(pe_parse(&img2, b, builtin_testdll_size) == PE_OK);
+	e = pe_load(&space, &img2, LOAD_BASE, &reg, true, &l);
+	CHECK(e == PE_LOAD_E_IMPORT);
+	CHECK(pe_load_win_error(e) == 126);
+	CHECK(strcmp(l.failed, "shell32.dll!GetCurrentProcessId") == 0);
+	CHECK(!mapped(&space, LOAD_BASE));         /* nothing left behind */
+	free(b);
+
+	/* ---------- an import of a function that library does not have ---------- */
+	b = dll_copy();
+	memcpy(b + FO(DLL_HINTNAME_RVA) + 2, "GetCurrentProcessIx", 19);
+	CHECK(pe_parse(&img2, b, builtin_testdll_size) == PE_OK);
+	e = pe_load(&space, &img2, LOAD_BASE, &reg, true, &l);
+	CHECK(e == PE_LOAD_E_PROC);
+	CHECK(pe_load_win_error(e) == 127);
+	CHECK(strcmp(l.failed, "kernel32.dll!GetCurrentProcessIx") == 0);
+	CHECK(!mapped(&space, LOAD_BASE));
+	free(b);
+
+	/* ---------- an image that cannot be moved because it has no relocations ---------- */
+	b = dll_copy();
+	w32(b, 0xC8 + 5 * 8, 0);                   /* clear the base-relocation directory */
+	w32(b, 0xC8 + 5 * 8 + 4, 0);
+	CHECK(pe_parse(&img2, b, builtin_testdll_size) == PE_OK);
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
+	CHECK(!mapped(&space, LOAD_BASE));
+	/* at its preferred base it needs no relocations and loads */
+	CHECK(pe_load(&space, &img2, 0, &reg, true, &l) == PE_LOAD_OK);
+	pe_unload(&space, &l);
+	free(b);
+
+	/* ---------- a section that wants to be writable and executable ---------- */
+	b = dll_copy();
+	w32(b, 0x148 + 36, 0xE0000020);            /* .text: code | execute | read | write */
+	CHECK(pe_parse(&img2, b, builtin_testdll_size) == PE_OK);
+	e = pe_load(&space, &img2, LOAD_BASE, &reg, true, &l);
+	CHECK(e == PE_LOAD_E_WX);
+	CHECK(pe_load_win_error(e) == 193);
+	CHECK(!mapped(&space, LOAD_BASE));
+	free(b);
+
+	/* ---------- an import stub hook: its bytes become the thunk, the registry is not asked ---------- */
+	CHECK(fresh_space(&space));
+	pe_stub_hook = fake_stub;
+	hook_calls = 0;
+	CHECK(pe_parse(&img, builtin_testdll, builtin_testdll_size) == PE_OK);
+	e = pe_load(&space, &img, LOAD_BASE, &reg, true, &l);
+	pe_stub_hook = NULL;
+	CHECK(e == PE_LOAD_OK);
+	CHECK(hook_calls == 1 && l.imports == 1 && l.thunks == 1 && l.denied_imports == 0);
+	uint8_t got[6] = { 0 };
+	uint64_t iat = peek64(&space, LOAD_BASE + DLL_IAT_RVA);
+	CHECK(iat == l.thunk_va);
+	CHECK(peek(&space, iat, got, 6) && !memcmp(got, "\x57\x56\xB8\x34\x12\xC3", 6));
+	pe_unload(&space, &l);
+	/* a hook that declines (returns 0) leaves the registry in charge: same result as before */
+	pe_stub_hook = decline_stub;
+	CHECK(fresh_space(&space));
+	e = pe_load(&space, &img, LOAD_BASE, &reg, true, &l);
+	pe_stub_hook = NULL;
+	CHECK(e == PE_LOAD_OK && l.imports == 1);
+	pe_unload(&space, &l);
+
+	TEST_DONE();
+}

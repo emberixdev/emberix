@@ -1,0 +1,106 @@
+--!cinder 1
+-- /Core/Games/snake.cinder: Snake's rules, one step per key. kernel/gui/games.c is the C twin.
+
+local W, H, MAX = 16, 12, 96
+
+local function rnd(g)
+	local x = g.seed
+	x = (x ~ (x << 13)) & 0xFFFFFFFF
+	x = (x ~ (x >> 17)) & 0xFFFFFFFF
+	x = (x ~ (x << 5)) & 0xFFFFFFFF
+	if x == 0 then x = 0x9E3779B9 end
+	g.seed = x
+	return x
+end
+
+local function place_food(g)
+	local guard = 0
+	while true do
+		guard = guard + 1
+		local x = rnd(g) % W
+		local y = rnd(g) % H
+		local busy = false
+		for i = 1, g.len do
+			if g.bx[i] == x and g.by[i] == y then busy = true end
+		end
+		if not busy or guard > 1000 then
+			g.fx, g.fy = x, y
+			return
+		end
+	end
+end
+
+local function new(seed)
+	local g = { seed = seed or 0x1234567, bx = { 4, 3, 2 }, by = { 6, 6, 6 },
+	            len = 3, dx = 1, dy = 0, score = 0, steps = 0, dead = false }
+	place_food(g)
+	return g
+end
+
+local function key(g, c)
+	if c == "r" then
+		local n = new(g.seed + 1)
+		for k, v in pairs(n) do g[k] = v end
+		return
+	end
+	if g.dead then return end
+	local dx, dy = g.dx, g.dy
+	if c == "a" then dx, dy = -1, 0
+	elseif c == "d" then dx, dy = 1, 0
+	elseif c == "w" then dx, dy = 0, -1
+	elseif c == "s" then dx, dy = 0, 1
+	else return end
+	-- turning straight back into your own neck is refused, not fatal
+	if dx == -g.dx and dy == -g.dy and g.len > 1 then return end
+	g.dx, g.dy = dx, dy
+	local nx, ny = g.bx[1] + dx, g.by[1] + dy
+	if nx < 0 or nx >= W or ny < 0 or ny >= H then
+		g.dead = true
+		return
+	end
+	local eat = (nx == g.fx and ny == g.fy)
+	local limit = eat and g.len or g.len - 1
+	for i = 1, limit do
+		if g.bx[i] == nx and g.by[i] == ny then
+			g.dead = true
+			return
+		end
+	end
+	if eat and g.len < MAX then
+		g.len = g.len + 1
+		g.bx[g.len], g.by[g.len] = g.bx[g.len - 1], g.by[g.len - 1]
+	end
+	if eat then g.score = g.score + 10 end
+	for i = g.len, 2, -1 do
+		g.bx[i], g.by[i] = g.bx[i - 1], g.by[i - 1]
+	end
+	g.bx[1], g.by[1] = nx, ny
+	g.steps = g.steps + 1
+	if eat then place_food(g) end
+end
+
+local function status(g)
+	if g.dead then return string.format("Dead at %d. r restarts.", g.score) end
+	return string.format("score %d, length %d, %d steps", g.score, g.len, g.steps)
+end
+
+-- The same line kernel/gui/games.c writes for the same state.
+local function dump(g)
+	local body = ""
+	for i = 1, g.len do
+		body = body .. string.format(i == 1 and "%d,%d" or ",%d,%d", g.bx[i], g.by[i])
+	end
+	return string.format(
+		"snake seed=%08x len=%d dx=%d dy=%d fx=%d fy=%d score=%d steps=%d dead=%d body=%s",
+		g.seed, g.len, g.dx, g.dy, g.fx, g.fy, g.score, g.steps, g.dead and 1 or 0, body)
+end
+
+local M = {
+	new = new,
+	key = key,
+	status = status,
+	dump = dump,
+	W = W, H = H, MAX = MAX,
+}
+
+return M
