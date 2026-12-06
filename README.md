@@ -12,17 +12,25 @@ system is described by a **Shape**.
 
 ## Read this first: what has and has not been booted
 
-**The current version, 0.5.28-m5, is host-tested only. It has not been booted, in an emulator
-or on hardware.** The build sandbox it is written in has no QEMU, so the project owner boots
-builds separately and reports back.
+**0.5.29-m5 reached the desktop in QEMU 6.2 under TCG, on emulated hardware, with a FAT12
+floppy attached as a second IDE disk.** That is emulator evidence. It is not physical hardware,
+and no build after 0.5.7-m5 is known to have booted on a real machine.
 
-- **Booted under QEMU:** 0.3.0-m3, 0.4.0-m4, 0.4.1-m4, 0.4.5-m4 and 0.5.7-m5.
-- **0.5.7-m5 reached the desktop**, which looked right, but **the mouse did not work**. That
-  is the last build known to have booted.
-- **Not booted:** everything after 0.5.7, including 0.5.25-m5, 0.5.26-m5, 0.5.27-m5, 0.5.28-m5 and the current tree. The
-  features listed below as working were added after that boot, and are proven only by host tests.
-- The host tests are real: `make test` runs 68 test binaries, all passing.
-- The screenshots below are rendered by the host test code, not captured from a running machine.
+- **Booted under QEMU:** 0.3.0-m3, 0.4.0-m4, 0.4.1-m4, 0.4.5-m4, 0.5.7-m5 and 0.5.29-m5.
+- **Last build known to boot on real hardware:** 0.5.7-m5. The desktop came up and the mouse did
+  not work.
+- **Not booted:** 0.5.25-m5, 0.5.26-m5, 0.5.27-m5 and 0.5.28-m5.
+- **Boot record, 0.5.29-m5 (serial log of that boot):** self-test 11 pass, 0 fail, 4 unsupported.
+  The new storage smoke mounts the floppy, lists its root, reads `BIG.BIN` and checks its md5
+  against the fixture (three named lines: `disk-mount`, `disk-list`, `disk-read`). Booted
+  with no second disk, those three lines report UNSUPPORTED and the boot still reaches the desktop.
+- **Not proven in this build:** no screenshot shows notepad's window on screen (it runs, paints
+  and exits 0). The shell commands in `docs/STORAGE.md` were not driven through the keyboard in
+  this image, only the boot smoke that calls the same functions. The "forward" import bug is
+  not fixed.
+- The host tests are real: `make test` runs the test binaries listed in the Makefile. They were last counted at 68 for 0.5.28-m5, and 0.5.29-m5 adds `test_ntfs`.
+- The screenshots below are rendered by the host test code from the 0.5.27-m5 tree, not captured
+  from a running machine.
 - If you boot it and something fails, that is expected news. Please open an issue with the
   serial output.
 
@@ -33,7 +41,10 @@ builds separately and reports back.
   Slate, Paper), a settings window, and Windows-style controls.
 - **Win32 programs.** A PE loader runs small Windows programs. They can run in ring 3 inside
   their own Cup with fault containment (a bad write is meant to kill the Cup, not the kernel).
-  The Win32 ring 3 path is proven on the host as policy only, and has not run on a CPU.
+  In 0.5.29-m5 `notepad.exe` runs in its own Cup and exits 0, and `fault-low` faults while the
+  kernel survives (QEMU/TCG only). The earlier ring 3 crash was `wm_raise` moving the raised
+  window through a 45 KB struct on a 16 KiB kernel stack, which ran past the stack and zeroed the
+  Cup's thunk page. It now uses a static scratch slot.
 - **opengl32.dll as a native library.** 34 OpenGL 1.1 entry points over a software rasteriser,
   with textures (nearest filtering), lighting and blending.
 - **A Vulkan shape.** Pipelines, a descriptor set, a command buffer, a fence and a swapchain
@@ -54,12 +65,12 @@ builds separately and reports back.
 - **No TLS**, so `https` is refused by name. No IPv6.
 - **The system tree is still in memory.** It is a RAM tree of 96 nodes, 20 of them
   user-written files of up to 10 KiB each, and nothing survives a reboot.
-- **Storage is new and host-tested only.** A block layer, an ATA PIO driver, MBR partition
-  parsing (GPT is refused, not misparsed) and a read-only FAT12/16/32 driver exist, with mount
-  so a volume appears in the system tree. They are proven on the host against real images made
-  by `mkfs.fat` and `mtools` (a FAT12 floppy, a 16 MB FAT16 and a 64 MB FAT32). No disk has been
-  mounted on real hardware, there is no FAT write support, and NTFS is not started. See
-  `docs/STORAGE.md`.
+- **Storage is read-only.** A block layer, an ATA PIO driver, MBR partition parsing (GPT is
+  refused, not misparsed) and a read-only FAT12/16/32 driver exist. The reader is now mounted in
+  the system tree and exercised at boot by the smoke, under QEMU. It is proven on the host
+  against real images made by `mkfs.fat` and `mtools`. Nothing has been mounted on physical
+  hardware, there is no FAT write support, and NTFS is not started beyond a boot-sector check
+  (no MFT walk, no directory index). See `docs/STORAGE.md`.
 - The 1 MiB `wget` acceptance download has not been run, and no transfer long enough to move
   the TCP window has been tested (the host test body is 200 bytes).
 - No SMP, no audio playback, no GL mipmaps or linear filtering.
@@ -67,7 +78,7 @@ builds separately and reports back.
 
 ## Screenshots
 
-All six are rendered on the host by the Emberix desktop code from the 0.5.27-m5 tree. None of them is captured from a booted machine, and nothing here has been booted.
+All six are rendered on the host by the Emberix desktop code from the 0.5.27-m5 tree. None of them is captured from a booted machine.
 
 ![Desktop](docs/screenshots/desktop.png)
 
@@ -123,7 +134,7 @@ make run        # boot the UEFI path (needs OVMF; or OVMF=/path/OVMF.fd)
 `make run-bios` runs this, which is the command to use with the release image too:
 
 ```sh
-qemu-system-x86_64 -drive format=raw,file=emberix-0.5.28-m5.img -m 256M -serial stdio -no-reboot -display gtk
+qemu-system-x86_64 -drive format=raw,file=emberix-0.5.29-m5.img -m 256M -serial stdio -no-reboot -display gtk
 ```
 
 The image is a raw 1 MiB disk image. Everything also prints to the serial port.
