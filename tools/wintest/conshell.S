@@ -88,7 +88,11 @@ have_key:
 	mov	line_len(%rip), %rax
 	cmp	$120, %rax
 	jae	key_loop		/* the line is full: the character is dropped, not wrapped */
-	mov	%dl, line_buf(%rax)
+	/* line_buf(%rax) assembles as an absolute 32-bit address (0x2000), and a PE with no
+	 * .reloc section is not moved by any loader: the store would land on address 0x2000 and
+	 * fault the moment a key is typed. Take the address from rip and index off that. */
+	lea	line_buf(%rip), %rcx
+	mov	%dl, (%rcx,%rax)
 	inc	%rax
 	mov	%rax, line_len(%rip)
 	mov	%dl, one_char(%rip)
