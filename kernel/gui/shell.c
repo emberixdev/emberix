@@ -18,6 +18,9 @@
 #include "../mm/heap.h"
 #include "../drivers/netstack.h"
 #include "../drivers/netif.h"
+#include "../drivers/ata.h"
+#include "../block/part.h"
+#include "../block/block.h"
 #include "../drivers/netwget.h"
 #include "../drivers/pcm.h"
 #include "../time/etime.h"
@@ -56,6 +59,8 @@ static const struct shell_cmd commands[] = {
 	{ "gl", "[pause]", "open the software rasteriser: a turning, depth-tested cube" },
 	{ "vk", "[pause]", "open the Vulkan shape: pipelines, a descriptor set, a command buffer, a fence" },
 	{ "net", "[irq on|off]", "the network card, and the receive vector switch (off by default)" },
+	{ "disk", "", "the ATA disks found, and the first sector of each" },
+	{ "mount", "[disk folder]", "put a FAT volume on a folder; 'mount' alone lists them" },
 	{ "personality", "[name]", "which Windows this system is: win32 (default), win32-7, winxp" },
 	{ "ls", "[path]", "list a folder" },
 	{ "cd", "<path>", "change folder" },
@@ -972,6 +977,106 @@ static bool parse_ip(const char *t, uint32_t *ip)
 
 /* The card and its interrupt line. The vector is off by default: `net irq on` is the only way it
  * is ever unmasked, so a boot that works today keeps working. */
+/* `disk`: what the ATA probe found, and the first sector of each. The first bytes of sector 0
+ * are the cheapest check that a real disk is being read at all, and the 0x55 0xAA at offset 510
+ * says whether a partition table is there. */
+static void cmd_disk(const char *arg)
+{
+	(void)arg;
+	unsigned n = ata_found();
+	if (n == 0) {
+		out("disk: no ATA disk answered on either bus, and nothing is mounted.");
+		out("      In QEMU: -drive file=disk.img,format=raw,if=ide");
+		return;
+	}
+	outf("disk: %u disk%s found", n, n == 1 ? "" : "s");
+	static const char hex[] = "0123456789abcdef";
+	for (unsigned i = 0; i < n; i++) {
+		const struct ata_disk *d = ata_disk(i);
+		if (!d || !d->present)
+			continue;
+		outf("  hd%u  %s  %lu sectors, %lu MiB%s", i, d->model[0] ? d->model : "(no model)",
+		     (unsigned long)d->sectors, (unsigned long)(d->sectors / 2048),
+		     d->slave ? ", slave" : "");
+		char name[8] = { 'h', 'd', (char)('0' + (char)i), 0, 0, 0, 0, 0 };
+		struct block_dev *b = blk_find(name);
+		uint8_t sec[512];
+		if (!b) {
+			out("        not registered as a block device");
+			continue;
+		}
+		if (!blk_read(b, 0, 1, sec)) {
+			out("        sector 0 did not read");
+			continue;
+		}
+		char line[3 * 16 + 1];
+		for (unsigned k = 0; k < 16; k++) {
+			line[k * 3] = hex[sec[k] >> 4];
+			line[k * 3 + 1] = hex[sec[k] & 15];
+			line[k * 3 + 2] = k == 15 ? 0 : ' ';
+		}
+		outf("        sector 0: %s", line);
+		if (sec[510] != 0x55 || sec[511] != 0xAA) {
+			out("        no 55 aa at the end: not a partition table");
+			continue;
+		}
+		struct part_table pt;
+		if (!part_read(b, &pt)) {
+			out("        the partition table did not read");
+			continue;
+		}
+		if (pt.gpt) {
+			out("        a GPT disk (protective entry): its partitions are not read yet");
+			continue;
+		}
+		if (!pt.valid) {
+			out("        it ends 55 aa but holds no usable partition");
+			continue;
+		}
+		outf("        %u partition%s:", pt.count, pt.count == 1 ? "" : "s");
+		for (unsigned k = 0; k < PART_MAX; k++) {
+			if (!pt.p[k].used)
+				continue;
+			outf("          %sp%u  type %02x %s  starts at %lu, %lu sectors, %lu MiB", name,
+			     k + 1, pt.p[k].type, part_type_name(pt.p[k].type),
+			     (unsigned long)pt.p[k].start, (unsigned long)pt.p[k].sectors,
+			     (unsigned long)(pt.p[k].sectors / 2048));
+		}
+	}
+}
+
+/* `mount`: put a FAT volume on a folder. Read-only, on purpose: this shows what is on the disk,
+ * and nothing in this system writes to it yet. */
+static void cmd_mount(const char *dev, const char *path)
+{
+	if (!dev || !dev[0]) {
+		unsigned n = vfs_mount_count();
+		if (!n) {
+			out("mount: nothing mounted yet. 'disk' lists the disks; then 'mount hd1 /Disk'.");
+			return;
+		}
+		for (unsigned i = 0; i < n; i++)
+			outf("  %s", vfs_mount_line(i));
+		return;
+	}
+	if (!path || path[0] != '/') {
+		problem("mount: give a folder to mount on, like 'mount hd1 /Disk'.");
+		return;
+	}
+	struct block_dev *b = blk_find(dev);
+	if (!b) {
+		problem("mount: no such disk. 'disk' lists them.");
+		return;
+	}
+	int node = vfs_mount(b, path);
+	if (node < 0) {
+		problem("mount: that disk holds no FAT volume this system reads.");
+		return;
+	}
+	outf("mounted %s on %s", dev, path);
+	out("  'ls' it to see what is on it. It is read-only.");
+}
+
 static void cmd_net(const char *what, const char *value)
 {
 	if (!what) {
@@ -2004,6 +2109,10 @@ static void exec_one(const char *line)
 			smoke_show(&sr);
 	} else if (!strcmp(cmd, "net")) {
 		cmd_net(argc > 1 ? arg[1] : NULL, argc > 2 ? arg[2] : NULL);
+	} else if (!strcmp(cmd, "disk")) {
+		cmd_disk(argc > 1 ? arg[1] : NULL);
+	} else if (!strcmp(cmd, "mount")) {
+		cmd_mount(argc > 1 ? arg[1] : NULL, argc > 2 ? arg[2] : NULL);
 	} else if (!strcmp(cmd, "wget")) {
 		cmd_wget(arg[1], arg[2]);
 	} else if (!strcmp(cmd, "ping")) {

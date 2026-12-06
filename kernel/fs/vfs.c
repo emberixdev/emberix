@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <kernel.h>
 #include "vfs.h"
+#include "fat.h"
+#include "../block/block.h"
 #include "../mm/heap.h"
 #include "../mm/pmm.h"
 #ifdef HOST_TEST
@@ -291,10 +293,13 @@ int vfs_create(int dir, const char *name)
 	return n;
 }
 
+static void fat_load_children(int dir);
+
 int vfs_child(int dir, const char *name)
 {
 	if (dir < 0 || !name)
 		return -1;
+	fat_load_children(dir);
 	for (int i = 1; i < used; i++) {
 		if (!nodes[i].used || nodes[i].parent != dir)
 			continue;
@@ -307,8 +312,34 @@ int vfs_child(int dir, const char *name)
 	return -1;
 }
 
+/* A directory on a mounted volume is filled in the first time someone looks inside it. */
+static void fat_load_children(int dir)
+{
+	if (dir < 0 || dir >= used)
+		return;
+	struct vfs_node *d = &nodes[dir];
+	if (!d->used || !d->fat || d->kind != VFS_DIR || d->fat_dir_loaded)
+		return;
+	d->fat_dir_loaded = true;
+	struct fat_fs *fs = d->fat;
+	struct fat_dirent list[FAT_MAX_LIST];
+	int n = fat_list(fs, (uint32_t)d->fat_first, list, FAT_MAX_LIST);
+	if (n <= 0)
+		return;
+	for (int i = 0; i < n; i++) {
+		int c = new_node(dir, list[i].name, list[i].dir ? VFS_DIR : VFS_FILE);
+		if (c < 0)
+			return;			/* the node table is full: what fits is what shows */
+		nodes[c].fat = fs;
+		nodes[c].fat_first = list[i].first;
+		nodes[c].size = list[i].dir ? 0 : list[i].size;
+		nodes[c].fat_dir_loaded = false;
+	}
+}
+
 int vfs_first_child(int dir)
 {
+	fat_load_children(dir);
 	for (int i = 1; i < used; i++)
 		if (nodes[i].used && nodes[i].parent == dir)
 			return i;
@@ -338,6 +369,9 @@ size_t vfs_read(int i, size_t off, void *dst, size_t len)
 	size_t left = n->size - off;
 	if (len > left)
 		len = left;
+	if (n->fat)
+		return (size_t)fat_read_at((struct fat_fs *)n->fat, n->fat_first,
+					      (uint32_t)n->size, (uint32_t)off, dst, (unsigned)len);
 	uint8_t *d = dst;
 	if (!n->owned) {
 		/* bytes compiled into the image: there is nothing to walk */
@@ -507,4 +541,60 @@ int vfs_ensure_dir(const char *path)
 	if (i >= 0)
 		return vfs_is_dir(i) ? i : -1;
 	return vfs_mkdir(path);
+}
+
+#define VFS_MOUNTS 4
+
+static struct {
+	struct fat_fs fs;
+	char dev[8];
+	char path[40];
+} mounts[VFS_MOUNTS];
+static unsigned nmounts;
+
+int vfs_mount(struct block_dev *dev, const char *path)
+{
+	if (!dev || !path || path[0] != '/' || nmounts >= VFS_MOUNTS)
+		return -1;
+	if (!fat_probe(dev, &mounts[nmounts].fs))
+		return -1;
+	int dir = vfs_ensure_dir(path);
+	if (dir < 0)
+		return -1;
+	struct vfs_node *n = &nodes[dir];
+	n->fat = &mounts[nmounts].fs;
+	n->fat_first = mounts[nmounts].fs.bits == 32 ? mounts[nmounts].fs.root_cluster : 0;
+	n->fat_dir_loaded = false;
+	unsigned k = 0;
+	for (; dev->name[k] && k + 1 < sizeof mounts[0].dev; k++)
+		mounts[nmounts].dev[k] = dev->name[k];
+	mounts[nmounts].dev[k] = 0;
+	for (k = 0; path[k] && k + 1 < sizeof mounts[0].path; k++)
+		mounts[nmounts].path[k] = path[k];
+	mounts[nmounts].path[k] = 0;
+	nmounts++;
+	return dir;
+}
+
+unsigned vfs_mount_count(void)
+{
+	return nmounts;
+}
+
+const char *vfs_mount_line(unsigned i)
+{
+	static char line[96];
+	if (i >= nmounts)
+		return "";
+	char desc[48];
+	fat_describe(&mounts[i].fs, desc, sizeof desc);
+	unsigned n = 0;
+	const char *a[4] = { mounts[i].dev, " on ", mounts[i].path, ", " };
+	for (unsigned p = 0; p < 4; p++)
+		for (unsigned k = 0; a[p][k] && n + 1 < sizeof line; k++)
+			line[n++] = a[p][k];
+	for (unsigned k = 0; desc[k] && n + 1 < sizeof line; k++)
+		line[n++] = desc[k];
+	line[n] = 0;
+	return line;
 }

@@ -108,6 +108,9 @@ void win32_gate_scratch(uint64_t va);
 uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
 		       uint64_t sp);
 
+/* The current directory and command line belong to a run, not to the system. */
+void win32_paths_reset(void);
+
 bool win32_post_key(uint64_t hwnd, unsigned vk, uint64_t lparam);
 
 #ifdef HOST_TEST

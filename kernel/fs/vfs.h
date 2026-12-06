@@ -15,6 +15,8 @@
 
 #include <emberix/types.h>
 
+struct block_dev;
+
 #define VFS_MAX_NODES  96
 #define VFS_NAME_MAX   40
 #define VFS_OWNED_MAX  20          /* writable files at once */
@@ -46,6 +48,10 @@ struct vfs_node {
 	uint32_t *ext;          /* frame numbers, 64 KiB each */
 	size_t ext_cap;         /* entries ext has room for */
 	size_t ext_n;           /* entries in use */
+	/* A node on a mounted FAT volume, or the mount point itself. NULL on the in-memory tree. */
+	void *fat;              /* struct fat_fs * */
+	uint32_t fat_first;     /* the entry's first cluster */
+	bool fat_dir_loaded;    /* this directory's children have been read off the volume */
 };
 
 /* A file compiled into the image, placed at a path when the tree is built. */
@@ -82,5 +88,12 @@ bool vfs_remove(int i);
 /* Replace a whole file's contents (the editor's save). False when it does not fit. */
 bool vfs_set_contents(int i, const void *src, size_t len);
 const char *vfs_kind_name(enum vfs_kind k);
+
+/* Mount the FAT volume on a device at a directory path, creating the directory. Returns the
+ * node, or -1 when the device holds no FAT volume this system reads. */
+int vfs_mount(struct block_dev *dev, const char *path);
+unsigned vfs_mount_count(void);
+/* "hd1 on /Disk, FAT12 ..." for the shell's `mount` with no arguments. */
+const char *vfs_mount_line(unsigned i);
 
 #endif

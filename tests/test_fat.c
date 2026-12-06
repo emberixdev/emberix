@@ -1,0 +1,193 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The FAT reader, against volumes it did not make.
+ *
+ * The three images under tests/images are made here by `mkfs.fat` and populated by `mcopy`: a
+ * 1.44 MB FAT12 floppy, a 16 MB FAT16 volume and a 64 MB FAT32 volume. Each holds a long name, a
+ * subdirectory two levels down, and BIG.BIN whose cluster chain jumps on the 12 and 16 volumes
+ * because a file was written, deleted, and a bigger one filled the hole.
+ *
+ * The hashes are FNV-1a taken from the host files by a separate program, so a reader that quietly
+ * returns the wrong clusters cannot agree with itself and pass.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "harness.h"
+#include "../kernel/fs/fat.h"
+
+static FILE *img;
+
+static bool mem_read(struct block_dev *d, uint64_t lba, unsigned count, void *dst)
+{
+	(void)d;
+	if (fseek(img, (long)(lba * BLK_SECTOR), SEEK_SET) != 0)
+		return false;
+	return fread(dst, BLK_SECTOR, count, img) == count;
+}
+
+static bool mem_write(struct block_dev *d, uint64_t lba, unsigned count, const void *src)
+{
+	(void)d;
+	(void)lba;
+	(void)count;
+	(void)src;
+	return false;				/* read-only, like the real device */
+}
+
+static struct block_dev fd = { .name = "fd0", .sectors = 2880, .writable = false,
+			       .read = mem_read, .write = mem_write };
+
+static uint8_t file[400 * 1024];
+
+static uint32_t fnv(const void *p, size_t n)
+{
+	const uint8_t *b = p;
+	uint32_t h = 0x811c9dc5u;
+	for (size_t i = 0; i < n; i++) {
+		h ^= b[i];
+		h *= 0x01000193u;
+	}
+	return h;
+}
+
+static bool open_volume(const char *path, unsigned sectors)
+{
+	img = fopen(path, "rb");
+	if (!img)
+		return false;
+	fd.sectors = sectors;
+	return true;
+}
+
+static void close_volume(void)
+{
+	if (img)
+		fclose(img);
+	img = NULL;
+}
+
+static int chain_jumps(struct fat_fs *fs, uint32_t first, unsigned *len)
+{
+	unsigned n = 0, j = 0, guard = fs->clusters + 2;
+	uint32_t c = first, prev = 0;
+	while (c >= 2 && guard--) {
+		if (prev && c != prev + 1)
+			j++;
+		prev = c;
+		n++;
+		c = fat_chain_next(fs, c);
+	}
+	if (len)
+		*len = n;
+	return (int)j;
+}
+
+/* The same checks on every volume: names, sizes, bytes, the subdirectory, and a name that is not
+ * there. wants_jump says whether this volume's BIG.BIN was made fragmented. */
+static void check_volume(const char *path, unsigned sectors, unsigned bits, unsigned spc,
+			 bool wants_jump)
+{
+	struct fat_fs fs;
+	struct fat_dirent list[FAT_MAX_LIST], e;
+
+	printf("  %s\n", path);
+	CHECK(open_volume(path, sectors));
+	blk_reset();
+	CHECK(blk_register(&fd));
+	CHECK(fat_probe(&fd, &fs));
+	CHECK(fs.bits == bits);
+	CHECK(fs.bps == 512);
+	CHECK(fs.spc == spc);
+	CHECK(fs.total_sectors == sectors);
+	CHECK(fs.clusters > 1);
+
+	/* the long name, found case-insensitively, and its bytes */
+	CHECK(fat_find(&fs, 0, "emberix read me (long name).TXT", &e) == 1);
+	CHECK(!e.dir && e.size == 126);
+	CHECK(fat_read_file(&fs, &e, file, sizeof file) == 126);
+	CHECK(fnv(file, 126) == 0xf9d162adu);
+
+	/* a file whose chain jumps on the smaller volumes */
+	CHECK(fat_find(&fs, 0, "BIG.BIN", &e) == 1);
+	CHECK(e.size == 307200);
+	unsigned len = 0;
+	int jumps = chain_jumps(&fs, e.first, &len);
+	CHECK(len == (unsigned)(307200 / (512 * spc)));
+	if (wants_jump)
+		CHECK(jumps >= 1);
+	CHECK(fat_read_file(&fs, &e, file, sizeof file) == 307200);
+	CHECK(fnv(file, 307200) == 0x2fac5dc5u);
+
+	CHECK(fat_find(&fs, 0, "FILLA.BIN", &e) == 1);
+	CHECK(e.size == 184320);
+	CHECK(fat_read_file(&fs, &e, file, sizeof file) == 184320);
+	CHECK(fnv(file, 184320) == 0xc4cbfdc5u);
+
+	/* two levels of subdirectory */
+	CHECK(fat_find(&fs, 0, "SUB", &e) == 1);
+	CHECK(e.dir);
+	uint32_t sub = e.first;
+	CHECK(sub >= 2);
+	int n = fat_list(&fs, sub, list, FAT_MAX_LIST);
+	CHECK(n == 1);
+	CHECK(!strcmp(list[0].name, "DEEP") && list[0].dir);
+	CHECK(fat_find(&fs, sub, "DEEP", &e) == 1 && e.dir);
+	uint32_t deep = e.first;
+	CHECK(fat_find(&fs, deep, "deep.txt", &e) == 1);
+	CHECK(!e.dir && e.size == 22);
+	CHECK(fat_read_file(&fs, &e, file, sizeof file) == 22);
+	CHECK(fnv(file, 22) == 0x3c6e3c31u);
+
+	/* names that are not there, and a directory asked for as a file */
+	CHECK(fat_find(&fs, 0, "NOSUCH.TXT", &e) == 0);
+	CHECK(fat_find(&fs, 0, "", &e) == 0);
+	CHECK(fat_find(&fs, 0, "SUB", &e) == 1);
+	CHECK(fat_read_file(&fs, &e, file, sizeof file) == -1);
+	/* a buffer shorter than the file reads that much and no more */
+	CHECK(fat_find(&fs, 0, "BIG.BIN", &e) == 1);
+	CHECK(fat_read_file(&fs, &e, file, 1000) == 1000);
+
+	close_volume();
+}
+
+int main(void)
+{
+	struct fat_fs fs;
+
+	/* ---- the FAT12 floppy, checked field by field ---- */
+	CHECK(open_volume("tests/images/fat12-floppy.img", 2880));
+	blk_reset();
+	CHECK(blk_register(&fd));
+	CHECK(fat_probe(&fd, &fs));
+	CHECK(fs.bits == 12);
+	CHECK(fs.nfats == 1);
+	CHECK(fs.root_ents == 224);
+	CHECK(fs.fat_lba == 1);
+	CHECK(fs.root_lba == 10);
+	CHECK(fs.data_lba == 24);
+	CHECK(fs.clusters == 2856);
+	close_volume();
+
+	/* ---- not a FAT volume, and a sector size this driver refuses ---- */
+	{
+		static uint8_t zero[BLK_SECTOR];
+		FILE *f = fopen("tests/images/notfat.bin", "wb");
+		if (f) {
+			fwrite(zero, 1, sizeof zero, f);
+			fclose(f);
+		}
+		CHECK(open_volume("tests/images/notfat.bin", 1));
+		blk_reset();
+		CHECK(blk_register(&fd));
+		CHECK(!fat_probe(&fd, &fs));
+		close_volume();
+		remove("tests/images/notfat.bin");
+	}
+
+	/* ---- the same checks on all three volumes ---- */
+	check_volume("tests/images/fat12-floppy.img", 2880, 12, 1, true);
+	check_volume("tests/images/fat16-16mb.img", 32768, 16, 4, true);
+	check_volume("tests/images/fat32-64mb.img", 131072, 32, 1, false);
+
+	TEST_DONE();
+}

@@ -21,6 +21,7 @@
 #include "../fs/sysgen.h"
 #include "../gui/desktop.h"
 #include "../drivers/drvmgr.h"
+#include "../drivers/ata.h"
 #include "../console/fbcon.h"
 
 #define OK(...) do { console_set_color(COL_GOOD, COL_BG); kprintf("[ ok ] "); \
@@ -791,6 +792,18 @@ bool bringup_fs(void)
 
 bool bringup_drivers(void)
 {
+	/* Storage first, and before the PCI check below, because ATA PIO is port-based and finds a
+	 * disk on a machine whose PCI probe gave up. Every wait inside it is bounded, so a machine
+	 * with no disk costs a few hundred microseconds and one line. */
+	STEP("Storage: the ATA buses\n");
+	unsigned disks = ata_probe(ata_hw_ports(), true);
+	if (disks == 0) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("[skip] Storage: no ATA disk answered; there is no filesystem to mount\n");
+		console_set_color(COL_FG, COL_BG);
+	} else {
+		OK("Storage: %u disk%s on the ATA buses\n", disks, disks == 1 ? "" : "s");
+	}
 	STEP("Drivers: the PCI bus, the driver files, and which driver took which device\n");
 	struct display_mode fw;
 	memset(&fw, 0, sizeof(fw));

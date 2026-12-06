@@ -19,7 +19,7 @@ The fourth field is a one-line account of what the handler does, which is also w
 handler, its row, and a test that reaches it from a real program.
 
 `docs/FIREFOX-GAP.md` measures the target: `firefox.exe` imports 2,203 functions from 20 DLLs,
-520 of them Windows, and 51 of those 520 are bound today. 469 are missing.
+520 of them Windows, and 66 of those 520 are bound today. 454 are missing.
 
 ## The rule this step has to keep
 
@@ -133,11 +133,40 @@ which the handler correctly refused. The check now reads the index as 32 bits. I
 recording because it is the shape of mistake this test bed exists to catch: the handler was right
 and the program that called it was wrong, and only running the program could tell the two apart.
 
-## Step 5 (not started): what is left, and why it is the long part
+## Step 5 (started): ordered by what Firefox reaches first
 
-Registry, COM, GDI objects and the window class table are each a subsystem, not a handler. The
-measurement in `docs/FIREFOX-GAP.md` stands: nothing shows a window until most of them exist
-together, and the nine Firefox DLLs bring their own Windows imports on top of the 520.
+The order is in `docs/WIN32-STEP5.md`, and it is driven by `firefox.exe`'s own startup rather than
+by finishing a subsystem. Batch 1 is the kernel32 strings, paths and environment; the first three
+of it are landed:
+
+- `lstrlenA` - bytes before the NUL, NULL is 0.
+- `MultiByteToWideChar` - 1252 or UTF-8 to UTF-16, a negative source length meaning NUL-terminated
+  with the NUL counted, and a NULL destination asking for the length.
+- `WideCharToMultiByte` - the way back, with `lpUsedDefaultChar` set when a character 1252 cannot
+  hold becomes the default character.
+
+The test is in `tools/wintest/api2.S`: the program calls `lstrlenA` on `"abc"`, converts it to
+UTF-16 with a negative length, checks the three units and the NUL, converts it back and compares
+the bytes with what it started with, then does the same with a two-byte UTF-8 pair (`C3 A9` to
+one unit, and back to the same two bytes). Fifteen imports resolved, exit 0, test_exe 102 checks.
+Nothing was counted until that program passed - the handlers existed for a while before the count
+moved, which is the point of the rule.
+
+Batch 1 finished with a second program, `tools/wintest/api3.S`, which checks the paths,
+environment and version calls: `CompareStringA/W`, `GetCurrentDirectoryA`, `SetCurrentDirectoryA`,
+`GetFullPathNameA`, `GetFileAttributesA`, `GetEnvironmentVariableA`,
+`ExpandEnvironmentStringsA`, `GetTempPathA`, `GetWindowsDirectoryA`, `GetVersionExA` and
+`GetVersion`. It found four real bugs, all in the new code: a `".."` at the root produced an empty
+path, a relative name resolved to a doubled separator, `ExpandEnvironmentStringsA` returned the
+length without the terminating null Windows counts, and the first version check hardcoded Windows
+XP while the personality's default is another release. The version check is now a cross-check:
+`GetVersion` and `GetVersionExA` have to agree, so changing the personality's version cannot make
+the test lie. `GetModuleFileNameA` is deliberately still unbound: nothing has given a run a
+program name yet.
+
+Registry, COM, GDI objects and the window class table are still the long part. The measurement in
+`docs/FIREFOX-GAP.md` stands: nothing shows a window until most of them exist together, and the
+nine Firefox DLLs bring their own Windows imports on top of the 520.
 
 ## Where this stops being a plan
 

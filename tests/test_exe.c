@@ -37,7 +37,9 @@ extern const size_t builtin_testnotepad_size;
 extern const uint8_t builtin_testapi[];
 extern const size_t builtin_testapi_size;
 extern const uint8_t builtin_testapi2[];
+extern const uint8_t builtin_testapi3[];
 extern const size_t builtin_testapi2_size;
+extern const size_t builtin_testapi3_size;
 extern const size_t builtin_testexe_size;
 
 static struct wm_window *find_title(const char *title)
@@ -202,8 +204,21 @@ int main(void)
 		CHECK(win32_run(builtin_testapi2, builtin_testapi2_size, &rb));
 		CHECK(rb.ran);
 		CHECK(rb.denied == 0);
-		CHECK(rb.imports == 12);
+		CHECK(rb.imports == 15);
 		CHECK(rb.exit_code == 0);
+
+		/* the paths, environment and version half, in its own program again */
+		struct win32_result rc;
+		CHECK(win32_run(builtin_testapi3, builtin_testapi3_size, &rc));
+		CHECK(rc.ran);
+		CHECK(rc.denied == 0);
+		CHECK(rc.imports == 14);
+		/* the program's exit code is the number of the check that failed inside it, so a
+		 * red run says which call is wrong without a debugger */
+		if (rc.exit_code)
+			printf("  testapi3 exited %d: the check numbered %d failed\n", rc.exit_code,
+			       rc.exit_code);
+		CHECK(rc.exit_code == 0);
 	}
 
 	{

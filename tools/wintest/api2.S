@@ -11,6 +11,7 @@
  *   4 InterlockedIncrement        5 InterlockedDecrement
  *   6 TlsAlloc                    7 TlsSetValue           8 TlsGetValue
  *   9 WaitForSingleObject         10 GetLastError         11 ExitProcess
+ *   12 lstrlenA                   13 MultiByteToWideChar  14 WideCharToMultiByte
  *
  * Exit code 0 means every check passed; 1 means one failed.
  */
@@ -99,8 +100,99 @@ _start:
 	mov	$12, %ecx
 	jne	fail
 
+	/* the A/W conversion pair, called the way a CRT calls them: a NUL-terminated string,
+	 * the length asked for, then the conversion itself and the way back */
+	lea	str_abc(%rip), %rcx
+	call	*iat+96(%rip)		/* lstrlenA */
+	cmp	$3, %rax
+	mov	$13, %ecx
+	jne	fail
+
+	xor	%ecx, %ecx		/* CP_ACP */
+	xor	%edx, %edx		/* flags */
+	lea	str_abc(%rip), %r8
+	mov	$-1, %r9		/* srclen: NUL-terminated, and the NUL counts */
+	lea	0x50(%rsp), %rax
+	mov	%rax, 0x20(%rsp)	/* dst */
+	movq	$16, 0x28(%rsp)		/* dstlen, in characters */
+	call	*iat+104(%rip)		/* MultiByteToWideChar */
+	cmp	$4, %rax		/* three letters and the NUL */
+	mov	$14, %ecx
+	jne	fail
+	cmpw	$0x0061, 0x50(%rsp)	/* 'a' */
+	mov	$15, %ecx
+	jne	fail
+	cmpw	$0x0063, 0x54(%rsp)	/* 'c' */
+	mov	$16, %ecx
+	jne	fail
+	cmpw	$0, 0x56(%rsp)		/* and the NUL was written too */
+	mov	$17, %ecx
+	jne	fail
+
+	xor	%ecx, %ecx		/* CP_ACP, back the other way */
+	xor	%edx, %edx
+	lea	0x50(%rsp), %r8		/* the wide string just written */
+	mov	$-1, %r9
+	lea	0x60(%rsp), %rax
+	mov	%rax, 0x20(%rsp)
+	movq	$16, 0x28(%rsp)
+	movq	$0, 0x30(%rsp)		/* no default character */
+	movq	$0, 0x38(%rsp)		/* and no used_default report */
+	call	*iat+112(%rip)		/* WideCharToMultiByte */
+	cmp	$4, %rax
+	mov	$18, %ecx
+	jne	fail
+	cmpl	$0x00636261, 0x60(%rsp)	/* "abc" and its NUL, back where they started */
+	mov	$19, %ecx
+	jne	fail
+
+	/* the same pair with UTF-8: one two-byte sequence is one UTF-16 unit, and back again */
+	lea	str_utf8(%rip), %rcx
+	call	*iat+96(%rip)		/* lstrlenA: two bytes */
+	cmp	$2, %rax
+	mov	$20, %ecx
+	jne	fail
+
+	mov	$65001, %ecx		/* CP_UTF8 */
+	xor	%edx, %edx
+	lea	str_utf8(%rip), %r8
+	mov	$-1, %r9
+	lea	0x50(%rsp), %rax
+	mov	%rax, 0x20(%rsp)
+	movq	$16, 0x28(%rsp)
+	call	*iat+104(%rip)		/* MultiByteToWideChar */
+	cmp	$2, %rax		/* one character and the NUL */
+	mov	$21, %ecx
+	jne	fail
+	cmpw	$0x00E9, 0x50(%rsp)	/* e-acute */
+	mov	$22, %ecx
+	jne	fail
+
+	mov	$65001, %ecx		/* and back out to UTF-8 */
+	xor	%edx, %edx
+	lea	0x50(%rsp), %r8
+	mov	$-1, %r9
+	lea	0x60(%rsp), %rax
+	mov	%rax, 0x20(%rsp)
+	movq	$16, 0x28(%rsp)
+	movq	$0, 0x30(%rsp)
+	movq	$0, 0x38(%rsp)
+	call	*iat+112(%rip)		/* WideCharToMultiByte */
+	cmp	$3, %rax		/* two bytes and the NUL */
+	mov	$23, %ecx
+	jne	fail
+	cmpb	$0xC3, 0x60(%rsp)	/* the lead byte it came in as */
+	mov	$24, %ecx
+	jne	fail
+	cmpb	$0xA9, 0x61(%rsp)
+	mov	$25, %ecx
+	jne	fail
+
 	xor	%ecx, %ecx
 	call	*iat+88(%rip)		/* ExitProcess(0) */
 fail:
 	/* the exit code is the number of the check that failed, so the test can say which */
 	call	*iat+88(%rip)		/* ExitProcess(stage) */
+
+str_abc:	.ascii "abc\0"
+str_utf8:	.byte 0xC3, 0xA9, 0

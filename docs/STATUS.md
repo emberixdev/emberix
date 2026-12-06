@@ -46,7 +46,7 @@ file calls over a sixteen-slot handle table onto the VFS, and the sync and ident
 with `WAIT_FAILED` and `ERROR_NOT_SUPPORTED` because there is no scheduler behind it). The other
 nine - `GetCommandLineW`, `GetModuleHandleW`, the two LCIDs, `GetTickCount`, `Sleep`, `LocalAlloc`,
 `LocalFree`, `OutputDebugStringW` - are bound for programs not written yet and are named here so
-nobody counts them as proven. Against Firefox's measurement in `docs/FIREFOX-GAP.md`, 51 of its
+nobody counts them as proven. Against Firefox's measurement in `docs/FIREFOX-GAP.md`, 66 of its
 520 Windows functions are now bound.
 Not done: registry, COM, GDI objects, the window class table - step 5, and then `firefox.exe`
 itself. Host-tested only; none of this has booted. `docs/WIN32-PORT.md` has the step-by-step
@@ -607,7 +607,7 @@ tested against fakes, and only a boot can say whether the numbers match the mach
 | Display | bochs VBE only. Intel HD 520 (the T460) is documented, not driven: no modesetting driver, no 3D. |
 | Network | e1000 (8086:100E): registers, legacy 32-slot tx/rx rings, MAC read, link polled; ARP and ICMP echo over the ring. rtl8139 identified only. Host-tested, not booted. |
 | Audio | AC'97 (8086:2415): reset handshake, rate, volume, a static bus-master descriptor list and a polled play of a PCM buffer. The stream runs only when a codec answers; with no codec `beep` says "not played" and why. Host-tested, not booted. |
-| Storage | no disk driver, no filesystem on disk. The system tree is in memory. |
+| Storage | the block seam (`kernel/block`), an ATA PIO driver, an MBR partition parser and a read-only FAT12/16/32 reader (`kernel/fs/fat.c`) are in. The ATA probe runs at boot, fail-soft, and `disk` in the shell prints what was found, each disk's sector 0, and its partition table by type. The FAT reader is checked against real `mkfs.fat` volumes holding a long name, a subdirectory two levels down and a fragmented file, but it has no mount point in the VFS yet, so nothing on disk shows up as files: the system tree is still in memory. `docs/STORAGE.md` has the plan, the state of each step, and the QEMU line for a second disk. Host-tested only. |
 | Interrupts | input is polled; no device interrupts (IRQ1/IRQ12 rings are a plan, not code). |
 | Win32 | message loop not closed: `GetMessageW`/`DispatchMessageW`/`WNDPROC` dispatch, `CreateWindowExW` opening a Hearth window with `owner = cup->id`, keys posted to the owning Cup. No GDI, no controls, no dialogs. |
 | Personalities | one NT version table, switchable by `ntver`. No personality manager, no Lua translator manager. |

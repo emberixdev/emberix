@@ -11,6 +11,7 @@
 #include "../route/apimap.h"
 #include "../fs/vfs.h"
 #include "../gpu/glapi.h"
+#include "ntver.h"
 
 #ifdef HOST_TEST
 #include <setjmp.h>
@@ -471,6 +472,7 @@ static void note_host_stack(void)
  * given to win32_run() before it starts. */
 static void reset_run_state(void)
 {
+	win32_paths_reset();
 	if (kept_image) {
 		exec_free(kept_image, kept_span);
 		kept_image = NULL;
@@ -913,9 +915,10 @@ void win32_pending_clicks(const int *xy, unsigned count)
 	pending_click_at = 0;
 }
 
-/* A command line for GetCommandLineW: the program's own name, as a real program would see.
- * It lives in the test bed's memory and stays valid for the whole run. */
-static uint16_t cmdline_w[] = { 'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', 0 };
+/* A command line for GetCommandLineW. Nothing has given this run a command line, so it is
+ * empty: a made-up name would be a program name no loader ever passed. The loader fills this
+ * in when it has one to give. */
+static uint16_t cmdline_w[] = { 0 };
 
 /* kernel32!GetCommandLineW() -> a pointer to the wide command line */
 static uint64_t __attribute__((ms_abi)) host_get_command_line(void)
@@ -1343,6 +1346,550 @@ static uint64_t __attribute__((ms_abi)) host_lstrlen_w(uint64_t p)
 	return n;
 }
 
+/* kernel32!lstrlenA(s): bytes before the NUL, NULL is zero. */
+static uint64_t __attribute__((ms_abi)) host_lstrlen_a(uint64_t p)
+{
+	const char *s = (const char *)(uintptr_t)p;
+	if (!s)
+		return 0;
+	uint64_t n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+/* One character of a multibyte string, and how many bytes it took: 1252 is one byte per
+ * character, 65001 is UTF-8 up to three. Returns 0 for a sequence UTF-8 does not allow, which
+ * the conversion reports as a failure rather than guessing at. */
+static uint32_t mb_char(uint64_t cp, const uint8_t *s, size_t left, size_t *used)
+{
+	*used = 1;
+	if (cp != 65001 || s[0] < 0x80)
+		return s[0];
+	if ((s[0] & 0xE0) == 0xC0 && left >= 2 && (s[1] & 0xC0) == 0x80) {
+		*used = 2;
+		return ((uint32_t)(s[0] & 0x1F) << 6) | (uint32_t)(s[1] & 0x3F);
+	}
+	if ((s[0] & 0xF0) == 0xE0 && left >= 3 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+		*used = 3;
+		return ((uint32_t)(s[0] & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) |
+		       (uint32_t)(s[2] & 0x3F);
+	}
+	return 0;
+}
+
+/* kernel32!MultiByteToWideChar(cp, flags, src, srclen, dst, dstlen). A negative srclen means
+ * the string is NUL-terminated and the NUL is part of the count, which is the case the CRT
+ * starts with. dst == NULL asks how long the answer would be. */
+static uint64_t __attribute__((ms_abi)) host_multi_byte_to_wide(uint64_t cp, uint64_t flags,
+							       uint64_t src, uint64_t srclen,
+							       uint64_t dst, uint64_t dstlen)
+{
+	(void)flags;
+	const uint8_t *s = (const uint8_t *)(uintptr_t)src;
+	uint16_t *out = (uint16_t *)(uintptr_t)dst;
+	size_t cap = (size_t)(uint32_t)dstlen;
+	int32_t given = (int32_t)(uint32_t)srclen;
+	if (!s)
+		return 0;
+	bool nul = given < 0;
+	size_t limit = nul ? (size_t)-1 : (size_t)given;
+	size_t i = 0, n = 0;
+	while (i < limit && (nul ? s[i] != 0 : true)) {
+		size_t used = 1;
+		uint32_t ch = mb_char(cp, s + i, limit - i, &used);
+		if (cp == 65001 && s[i] >= 0x80 && ch == 0)
+			return 0;
+		if (out && n < cap)
+			out[n] = (uint16_t)ch;
+		n++;
+		i += used;
+	}
+	if (nul) {
+		if (out && n < cap)
+			out[n] = 0;
+		n++;
+	}
+	return n;
+}
+
+/* kernel32!WideCharToMultiByte(cp, flags, src, srclen, dst, dstlen, default, used_default).
+ * A character 1252 cannot hold becomes the default character, and *used_default says so. */
+static uint64_t __attribute__((ms_abi)) host_wide_char_to_multi_byte(uint64_t cp, uint64_t flags,
+								    uint64_t src, uint64_t srclen,
+								    uint64_t dst, uint64_t dstlen,
+								    uint64_t defchar, uint64_t used_default)
+{
+	(void)flags;
+	const uint16_t *w = (const uint16_t *)(uintptr_t)src;
+	uint8_t *out = (uint8_t *)(uintptr_t)dst;
+	size_t cap = (size_t)(uint32_t)dstlen;
+	int32_t given = (int32_t)(uint32_t)srclen;
+	char fallback = defchar ? *(const char *)(uintptr_t)defchar : '?';
+	if (!w)
+		return 0;
+	bool nul = given < 0;
+	size_t limit = nul ? (size_t)-1 : (size_t)given;
+	size_t i = 0, n = 0;
+	int used = 0;
+	while (i < limit && (nul ? w[i] != 0 : true)) {
+		uint32_t ch = w[i];
+		if (cp == 65001 && ch >= 0x80) {
+			uint8_t b[3];
+			size_t k;
+			if (ch < 0x800) {
+				b[0] = (uint8_t)(0xC0 | (ch >> 6));
+				b[1] = (uint8_t)(0x80 | (ch & 0x3F));
+				k = 2;
+			} else {
+				b[0] = (uint8_t)(0xE0 | (ch >> 12));
+				b[1] = (uint8_t)(0x80 | ((ch >> 6) & 0x3F));
+				b[2] = (uint8_t)(0x80 | (ch & 0x3F));
+				k = 3;
+			}
+			for (size_t j = 0; j < k; j++)
+				if (out && n + j < cap)
+					out[n + j] = b[j];
+			n += k;
+		} else {
+			uint8_t b = (uint8_t)ch;
+			if (ch > 0xFF) {
+				b = (uint8_t)fallback;
+				used = 1;
+			}
+			if (out && n < cap)
+				out[n] = b;
+			n++;
+		}
+		i++;
+	}
+	if (nul) {
+		if (out && n < cap)
+			out[n] = 0;
+		n++;
+	}
+	if (used_default)
+		*(int *)(uintptr_t)used_default = used;
+	return n;
+}
+
+/* ---- paths, environment and version: what a CRT reads before it does anything else ----
+ *
+ * The tree's paths are the tree's: the separator is '/', the root is "/", and these report that
+ * rather than a "C:\" fiction the VFS could not honour. A program that joins paths with
+ * backslashes will build a path the tree does not have, and the call that uses it will say so.
+ */
+
+#define WIN32_CWD_MAX 128
+#define WIN32_CMD_MAX 160
+
+static char win32_cwd[WIN32_CWD_MAX] = "/";
+static char win32_cmdline[WIN32_CMD_MAX] = "";
+
+/* The environment is fixed and small. Windows names are case-insensitive, and these are the
+ * ones a CRT and an installer ask for first. */
+static const struct win32_env_var {
+	const char *name;
+	const char *value;
+} win32_env[] = {
+	{ "TEMP", "/Temp" },
+	{ "TMP", "/Temp" },
+	{ "windir", "/Windows" },
+	{ "SystemRoot", "/Windows" },
+	{ "PATH", "/" },
+	{ "HOME", "/Home" },
+};
+
+#define WIN32_ENV_COUNT (sizeof(win32_env) / sizeof(win32_env[0]))
+
+/* The current directory, the command line and the last error belong to a run, not to the
+ * system: one program cannot inherit another's. */
+void win32_paths_reset(void)
+{
+	win32_cwd[0] = '/';
+	win32_cwd[1] = 0;
+	win32_cmdline[0] = 0;
+}
+
+/* An ANSI string from the program's memory, refused rather than truncated when it does not
+ * fit. */
+static bool ascii_copy(uint64_t p, char *out, size_t cap)
+{
+	const char *s = (const char *)(uintptr_t)p;
+	if (!s || cap < 2)
+		return false;
+	size_t i = 0;
+	for (; s[i]; i++) {
+		if (i + 1 >= cap)
+			return false;
+		out[i] = s[i];
+	}
+	out[i] = 0;
+	return true;
+}
+
+/* Copy a string out the way Windows does: the length when it fits, the size it needs
+ * including the NUL when it does not. */
+static uint64_t copy_out(uint64_t dst, uint64_t cap, const char *s)
+{
+	size_t n = 0;
+	while (s[n])
+		n++;
+	if (!dst || cap == 0)
+		return n + 1;
+	if (cap < n + 1)
+		return n + 1;
+	char *d = (char *)(uintptr_t)dst;
+	for (size_t i = 0; i <= n; i++)
+		d[i] = s[i];
+	return n;
+}
+
+/* A path resolved against the current directory, with "." and ".." taken out. */
+static bool resolve_path(const char *name, char *out, size_t cap)
+{
+	if (!name || !name[0] || cap < 2)
+		return false;
+	size_t o = 0;
+	if (name[0] != '/') {
+		size_t n = 0;
+		while (win32_cwd[n])
+			n++;
+		if (n + 2 > cap)
+			return false;
+		for (size_t i = 0; i < n; i++)
+			out[i] = win32_cwd[i];
+		o = n;
+		if (o == 0 || out[o - 1] != '/')
+			out[o++] = '/';
+	}
+	const char *p = name;
+	while (*p == '/')
+		p++;
+	while (*p) {
+		const char *seg = p;
+		size_t sl = 0;
+		while (p[sl] && p[sl] != '/')
+			sl++;
+		if (sl == 1 && seg[0] == '.') {
+			/* stay where we are */
+		} else if (sl == 2 && seg[0] == '.' && seg[1] == '.') {
+			while (o > 1 && out[o - 1] != '/')
+				o--;
+			if (o > 1)
+				o--;
+			if (o == 0) {
+				out[0] = '/';
+				o = 1;
+			}
+		} else if (sl > 0) {
+			if (o + 1 + sl + 1 > cap)
+				return false;
+			if (o == 0 || out[o - 1] != '/')
+				out[o++] = '/';
+			for (size_t i = 0; i < sl; i++)
+				out[o++] = seg[i];
+		}
+		p = seg + sl;
+		while (*p == '/')
+			p++;
+	}
+	if (o == 0) {
+		if (cap < 2)
+			return false;
+		out[o++] = '/';
+	}
+	out[o] = 0;
+	return true;
+}
+
+static const char *env_lookup(const char *name)
+{
+	for (unsigned i = 0; i < WIN32_ENV_COUNT; i++) {
+		const char *a = win32_env[i].name, *b = name;
+		while (*a && *b) {
+			char ca = *a, cb = *b;
+			if (ca >= 'A' && ca <= 'Z')
+				ca = (char)(ca - 'A' + 'a');
+			if (cb >= 'A' && cb <= 'Z')
+				cb = (char)(cb - 'A' + 'a');
+			if (ca != cb)
+				break;
+			a++;
+			b++;
+		}
+		if (!*a && !*b)
+			return win32_env[i].value;
+	}
+	return NULL;
+}
+
+/* kernel32!GetCurrentDirectoryA(buf, cap) */
+static uint64_t __attribute__((ms_abi)) host_get_current_directory(uint64_t buf, uint64_t cap)
+{
+	return copy_out(buf, cap, win32_cwd);
+}
+
+/* kernel32!SetCurrentDirectoryA(path): only a directory the tree actually has. */
+static uint64_t __attribute__((ms_abi)) host_set_current_directory(uint64_t path)
+{
+	char raw[WIN32_CWD_MAX], full[WIN32_CWD_MAX];
+	if (!ascii_copy(path, raw, sizeof raw) || !resolve_path(raw, full, sizeof full))
+		return 0;
+	int n = vfs_find(full);
+	if (n < 0 || !vfs_is_dir(n)) {
+		last_error = 3;                 /* ERROR_PATH_NOT_FOUND */
+		return 0;
+	}
+	size_t i = 0;
+	for (; full[i] && i + 1 < sizeof win32_cwd; i++)
+		win32_cwd[i] = full[i];
+	win32_cwd[i] = 0;
+	return 1;
+}
+
+/* kernel32!GetFullPathNameA(name, cap, buf, filepart) */
+static uint64_t __attribute__((ms_abi)) host_get_full_path_name(uint64_t name, uint64_t cap,
+								 uint64_t buf, uint64_t filepart)
+{
+	char raw[WIN32_CWD_MAX], full[WIN32_CWD_MAX];
+	if (!ascii_copy(name, raw, sizeof raw) || !resolve_path(raw, full, sizeof full))
+		return 0;
+	size_t n = 0;
+	while (full[n])
+		n++;
+	if (filepart) {
+		size_t at = 0;
+		for (size_t i = 0; i < n; i++)
+			if (full[i] == '/')
+				at = i + 1;
+		*(uint64_t *)(uintptr_t)filepart = buf + at;
+	}
+	if (!buf || cap < n + 1)
+		return n + 1;
+	char *d = (char *)(uintptr_t)buf;
+	for (size_t i = 0; i <= n; i++)
+		d[i] = full[i];
+	return n;
+}
+
+/* kernel32!GetFileAttributesA(path): directory, or a file (the archive bit, as Windows sets
+ * it on everything it writes), or INVALID_FILE_ATTRIBUTES with the error that says why. */
+static uint64_t __attribute__((ms_abi)) host_get_file_attributes(uint64_t path)
+{
+	char raw[WIN32_CWD_MAX], full[WIN32_CWD_MAX];
+	if (!ascii_copy(path, raw, sizeof raw) || !resolve_path(raw, full, sizeof full)) {
+		last_error = 2;                 /* ERROR_FILE_NOT_FOUND */
+		return 0xFFFFFFFFu;
+	}
+	int n = vfs_find(full);
+	if (n < 0) {
+		last_error = 2;
+		return 0xFFFFFFFFu;
+	}
+	return vfs_is_dir(n) ? 0x10u : 0x20u;
+}
+
+/* kernel32!GetEnvironmentVariableA(name, buf, cap) */
+static uint64_t __attribute__((ms_abi)) host_get_environment_variable(uint64_t name, uint64_t buf,
+								      uint64_t cap)
+{
+	char key[64];
+	if (!ascii_copy(name, key, sizeof key))
+		return 0;
+	const char *v = env_lookup(key);
+	if (!v) {
+		last_error = 203;               /* ERROR_ENVVAR_NOT_FOUND */
+		return 0;
+	}
+	return copy_out(buf, cap, v);
+}
+
+/* kernel32!ExpandEnvironmentStringsA(src, dst, cap): %NAME% replaced, an unknown name left
+ * alone the way Windows leaves it. */
+static uint64_t __attribute__((ms_abi)) host_expand_environment_strings(uint64_t src, uint64_t dst,
+									uint64_t cap)
+{
+	char in[WIN32_CMD_MAX], out[256];
+	if (!ascii_copy(src, in, sizeof in))
+		return 0;
+	size_t o = 0;
+	for (size_t i = 0; in[i];) {
+		if (in[i] == '%') {
+			size_t j = i + 1;
+			while (in[j] && in[j] != '%')
+				j++;
+			if (in[j] == '%' && j > i + 1) {
+				char key[64];
+				size_t kl = j - i - 1;
+				if (kl < sizeof key) {
+					for (size_t k = 0; k < kl; k++)
+						key[k] = in[i + 1 + k];
+					key[kl] = 0;
+					const char *v = env_lookup(key);
+					if (v) {
+						for (size_t k = 0; v[k]; k++) {
+							if (o + 2 > sizeof out)
+								return 0;
+							out[o++] = v[k];
+						}
+						i = j + 1;
+						continue;
+					}
+				}
+			}
+		}
+		if (o + 2 > sizeof out)
+			return 0;
+		out[o++] = in[i++];
+	}
+	out[o] = 0;
+	/* Windows counts the terminating null in what this call returns, unlike the calls that
+	 * hand back a length of characters */
+	uint64_t need = (uint64_t)o + 1;
+	if (!dst || cap < need)
+		return need;
+	char *d = (char *)(uintptr_t)dst;
+	for (size_t i = 0; i <= o; i++)
+		d[i] = out[i];
+	return need;
+}
+
+/* kernel32!GetTempPathA(buf, cap): the trailing separator is part of the answer. */
+static uint64_t __attribute__((ms_abi)) host_get_temp_path(uint64_t buf, uint64_t cap)
+{
+	return copy_out(buf, cap, "/Temp/");
+}
+
+/* kernel32!GetWindowsDirectoryA(buf, cap) */
+static uint64_t __attribute__((ms_abi)) host_get_windows_directory(uint64_t buf, uint64_t cap)
+{
+	return copy_out(buf, cap, "/Windows");
+}
+
+/* kernel32!GetCommandLineA(): the command line this run was given, which is empty until the
+ * loader has one to give. An empty string is the truth here, not a made-up program name. */
+static uint64_t __attribute__((ms_abi)) host_get_command_line_a(void)
+{
+	return (uint64_t)(uintptr_t)win32_cmdline;
+}
+
+/* kernel32!GetVersion(): the same table, packed the way Windows packs it, so a program that
+ * asks both ways gets one answer. */
+static uint64_t __attribute__((ms_abi)) host_get_version(void)
+{
+	const struct nt_version *v = ntv_current();
+	return ((uint64_t)v->build << 16) | ((uint64_t)v->minor << 8) | (uint64_t)v->major;
+}
+
+/* kernel32!GetVersionExA(info): the same version the personality reports everywhere else, out
+ * of the one table in ntver.c. */
+static uint64_t __attribute__((ms_abi)) host_get_version_ex(uint64_t info)
+{
+	if (!info)
+		return 0;
+	uint32_t *w = (uint32_t *)(uintptr_t)info;
+	const struct nt_version *v = ntv_current();
+	uint32_t size = w[0];
+	w[1] = v->major;
+	w[2] = v->minor;
+	w[3] = v->build;
+	w[4] = NTV_PLATFORM_NT;
+	char *csd = (char *)(uintptr_t)(info + 20);
+	uint32_t room = size > 20 ? size - 20 : 0;
+	if (room > 128)
+		room = 128;
+	uint32_t i = 0;
+	for (; v->csd[i] && i + 1 < room; i++)
+		csd[i] = v->csd[i];
+	if (room)
+		csd[i] = 0;
+	return 1;
+}
+
+/* The ordinal compare CompareStringA/W answer with: 1 less, 2 equal, 3 greater. The two
+ * variants read the caller's bytes or units directly - a 2 KiB scratch array on this stack
+ * faulted the test bed, whose program stack lives in its own arena, so nothing here is copied. */
+/* The same comparison over bytes, which is what CompareStringA compares. */
+static uint64_t compare_ordinal_a(const uint8_t *a, int32_t ca, const uint8_t *b, int32_t cb,
+				  bool fold)
+{
+	size_t i = 0;
+	for (;;) {
+		bool end_a = ca >= 0 ? (int32_t)i >= ca : a[i] == 0;
+		bool end_b = cb >= 0 ? (int32_t)i >= cb : b[i] == 0;
+		if (end_a && end_b)
+			return 2;
+		if (end_a)
+			return 1;
+		if (end_b)
+			return 3;
+		uint32_t x = a[i], y = b[i];
+		if (fold) {
+			if (x >= 'A' && x <= 'Z')
+				x += 32;
+			if (y >= 'A' && y <= 'Z')
+				y += 32;
+		}
+		if (x != y)
+			return x < y ? 1 : 3;
+		i++;
+	}
+}
+
+/* kernel32!CompareStringA(lcid, flags, a, ca, b, cb) */
+static uint64_t __attribute__((ms_abi)) host_compare_string_a(uint64_t lcid, uint64_t flags,
+							      uint64_t a, uint64_t ca,
+							      uint64_t b, uint64_t cb)
+{
+	(void)lcid;
+	const uint8_t *s1 = (const uint8_t *)(uintptr_t)a, *s2 = (const uint8_t *)(uintptr_t)b;
+	int32_t n1 = (int32_t)(uint32_t)ca, n2 = (int32_t)(uint32_t)cb;
+	if (!s1 || !s2)
+		return 0;
+	return compare_ordinal_a(s1, n1, s2, n2, (flags & 1u) != 0);   /* NORM_IGNORECASE */
+}
+
+/* kernel32!CompareStringW(lcid, flags, a, ca, b, cb) */
+static uint64_t __attribute__((ms_abi)) host_compare_string_w(uint64_t lcid, uint64_t flags,
+							      uint64_t a, uint64_t ca,
+							      uint64_t b, uint64_t cb)
+{
+	(void)lcid;
+	const uint16_t *s1 = (const uint16_t *)(uintptr_t)a, *s2 = (const uint16_t *)(uintptr_t)b;
+	int32_t n1 = (int32_t)(uint32_t)ca, n2 = (int32_t)(uint32_t)cb;
+	uint32_t u1[2], u2[2];
+	(void)u1;
+	(void)u2;
+	if (!s1 || !s2)
+		return 0;
+	/* UTF-16 units compared one at a time, without copying them anywhere */
+	{
+		size_t i = 0;
+		bool fold = (flags & 1u) != 0;
+		for (;;) {
+			bool end_a = n1 >= 0 ? (int32_t)i >= n1 : s1[i] == 0;
+			bool end_b = n2 >= 0 ? (int32_t)i >= n2 : s2[i] == 0;
+			if (end_a && end_b)
+				return 2;
+			if (end_a)
+				return 1;
+			if (end_b)
+				return 3;
+			uint32_t x = s1[i], y = s2[i];
+			if (fold) {
+				if (x >= 'A' && x <= 'Z')
+					x += 32;
+				if (y >= 'A' && y <= 'Z')
+					y += 32;
+			}
+			if (x != y)
+				return x < y ? 1 : 3;
+			i++;
+		}
+	}
+}
+
 /* The code page and the locale are stated, not guessed: 1252 and en-US, which is what the
  * programs that ask are written for. */
 static uint64_t __attribute__((ms_abi)) host_get_acp(void)
@@ -1742,6 +2289,36 @@ static const struct win32_binding bindings[] = {
 	{ "kernel32.dll", "LocalAlloc", MSABI_CAST(host_local_alloc), "the kernel heap", 0 },
 	{ "kernel32.dll", "LocalFree", MSABI_CAST(host_local_free), "back to the kernel heap", 0 },
 	{ "kernel32.dll", "lstrlenW", MSABI_CAST(host_lstrlen_w), "the UTF-16 length, NULL is 0", 0 },
+	{ "kernel32.dll", "lstrlenA", MSABI_CAST(host_lstrlen_a), "the byte length, NULL is 0", 0 },
+	{ "kernel32.dll", "MultiByteToWideChar", MSABI_CAST(host_multi_byte_to_wide),
+	  "1252 or UTF-8 to UTF-16, NUL included", 0 },
+	{ "kernel32.dll", "WideCharToMultiByte", MSABI_CAST(host_wide_char_to_multi_byte),
+	  "UTF-16 back to 1252 or UTF-8", 0 },
+	{ "kernel32.dll", "CompareStringA", MSABI_CAST(host_compare_string_a),
+	  "1 less, 2 equal, 3 greater", 0 },
+	{ "kernel32.dll", "CompareStringW", MSABI_CAST(host_compare_string_w),
+	  "the same over UTF-16", 0 },
+	{ "kernel32.dll", "GetCurrentDirectoryA", MSABI_CAST(host_get_current_directory),
+	  "the tree's current directory", 0 },
+	{ "kernel32.dll", "SetCurrentDirectoryA", MSABI_CAST(host_set_current_directory),
+	  "a directory the tree has", 0 },
+	{ "kernel32.dll", "GetFullPathNameA", MSABI_CAST(host_get_full_path_name),
+	  "a path resolved against it", 0 },
+	{ "kernel32.dll", "GetFileAttributesA", MSABI_CAST(host_get_file_attributes),
+	  "0x10 directory, 0x20 file", 0 },
+	{ "kernel32.dll", "GetEnvironmentVariableA", MSABI_CAST(host_get_environment_variable),
+	  "the fixed environment", 0 },
+	{ "kernel32.dll", "ExpandEnvironmentStringsA", MSABI_CAST(host_expand_environment_strings),
+	  "%NAME% substituted", 0 },
+	{ "kernel32.dll", "GetTempPathA", MSABI_CAST(host_get_temp_path), "/Temp/", 0 },
+	{ "kernel32.dll", "GetWindowsDirectoryA", MSABI_CAST(host_get_windows_directory),
+	  "/Windows", 0 },
+	{ "kernel32.dll", "GetCommandLineA", MSABI_CAST(host_get_command_line_a),
+	  "the run's command line, empty until there is one", 0 },
+	{ "kernel32.dll", "GetVersion", MSABI_CAST(host_get_version),
+	  "the same version, packed", 0 },
+	{ "kernel32.dll", "GetVersionExA", MSABI_CAST(host_get_version_ex),
+	  "the version ntver.c reports", 0 },
 	{ "kernel32.dll", "GetACP", MSABI_CAST(host_get_acp), "1252", 0 },
 	{ "kernel32.dll", "GetSystemDefaultLCID", MSABI_CAST(host_get_system_default_lcid), "0x0409", 0 },
 	{ "kernel32.dll", "GetUserDefaultLCID", MSABI_CAST(host_get_user_default_lcid), "0x0409", 0 },

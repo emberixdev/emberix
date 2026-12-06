@@ -852,9 +852,9 @@ int main(void)
 		/* the version label: the bitmap face, so the width is exact and every edge is a block */
 		for (int i = 0; i < MW * MH; i++)
 			mb[i] = 0x123456u;
-		int lw = mark_label(&ms, 2, 2, 2, "0.5.27 ALPHA", 0xFFFFFFu, 0x101820u);
+		int lw = mark_label(&ms, 2, 2, 2, "0.5.28 ALPHA", 0xFFFFFFu, 0x101820u);
 		CHECK(lw == 12 * 8 * 2);
-		CHECK(mark_label_width(2, "0.5.27 ALPHA") == lw);
+		CHECK(mark_label_width(2, "0.5.28 ALPHA") == lw);
 		int ink = 0, shade = 0;
 		for (int y = 2; y < 2 + 32; y++)
 			for (int x = 2; x < 2 + lw; x++) {
@@ -894,8 +894,8 @@ int main(void)
 		CHECK(strcmp(mark_word(&ms, 2, 2, 2, 60, 0xFFFFFFu, 0), "EMR") == 0);
 
 		/* the public version: the milestone suffix is internal and never reaches a person */
-		CHECK(strcmp(emberix_version_public(), "0.5.27") == 0);
-		CHECK(strcmp(emberix_version_label(), "0.5.27 ALPHA") == 0);
+		CHECK(strcmp(emberix_version_public(), "0.5.28") == 0);
+		CHECK(strcmp(emberix_version_label(), "0.5.28 ALPHA") == 0);
 		free(mb);
 	}
 

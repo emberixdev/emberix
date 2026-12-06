@@ -45,6 +45,7 @@ KASFLAGS := -Iinclude -x assembler-with-cpp -mno-red-zone
 
 KSRC_C := $(wildcard kernel/*.c kernel/arch/x86_64/*.c kernel/console/*.c kernel/core/*.c kernel/lib/*.c \
   kernel/mm/*.c kernel/time/*.c kernel/route/*.c kernel/gui/*.c kernel/fs/*.c kernel/image/*.c kernel/drivers/*.c \
+  kernel/block/*.c \
   kernel/cinder/*.c kernel/gpu/*.c)
 KSRC_S := $(wildcard kernel/arch/x86_64/*.S)
 KOBJ := $(patsubst %.c,$(B)/%.o,$(KSRC_C)) $(patsubst %.S,$(B)/%.o,$(KSRC_S)) \
@@ -226,10 +227,34 @@ $(B)/testapi2.pe: $(B)/wintest/api2.bin tools/mkpexe2.py
 	  kernel32.dll!InterlockedIncrement kernel32.dll!InterlockedDecrement \
 	  kernel32.dll!TlsAlloc kernel32.dll!TlsSetValue kernel32.dll!TlsGetValue \
 	  kernel32.dll!WaitForSingleObject kernel32.dll!GetLastError \
-	  kernel32.dll!ExitProcess
+	  kernel32.dll!ExitProcess \
+	  kernel32.dll!lstrlenA kernel32.dll!MultiByteToWideChar kernel32.dll!WideCharToMultiByte
 
 $(B)/gen/testapi2_bin.c: $(B)/testapi2.pe tools/bin2c.py
 	$(PYTHON) tools/bin2c.py $@ testapi2=$<
+
+$(B)/wintest/api3.o: tools/wintest/api3.S
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables $< -o $@
+
+$(B)/wintest/api3.bin: $(B)/wintest/api3.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/api3.elf $<
+	objcopy -O binary --only-section=.text $(B)/wintest/api3.elf $@
+
+# The paths, environment and version half of the API test: its own program, for the same
+# import-section reason as the sync half.
+$(B)/testapi3.pe: $(B)/wintest/api3.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/api3.bin \
+	  kernel32.dll!CompareStringA kernel32.dll!CompareStringW \
+	  kernel32.dll!GetCurrentDirectoryA kernel32.dll!SetCurrentDirectoryA \
+	  kernel32.dll!GetFullPathNameA kernel32.dll!GetFileAttributesA \
+	  kernel32.dll!GetEnvironmentVariableA kernel32.dll!ExpandEnvironmentStringsA \
+	  kernel32.dll!GetTempPathA kernel32.dll!GetWindowsDirectoryA \
+	  kernel32.dll!GetCommandLineA kernel32.dll!GetVersionExA \
+	  kernel32.dll!GetVersion kernel32.dll!ExitProcess
+
+$(B)/gen/testapi3_bin.c: $(B)/testapi3.pe tools/bin2c.py
+	$(PYTHON) tools/bin2c.py $@ testapi3=$<
 
 $(B)/testnotepad.pe: $(B)/wintest/notepad.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/notepad.bin user32.dll!RegisterClassExW \
@@ -416,6 +441,11 @@ HFLAGS := -std=gnu17 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -
 K := kernel
 HSTUB := tests/hoststubs.c
 # per-test source lists
+SRC_test_block  := $(K)/block/block.c
+SRC_test_ata    := $(K)/drivers/ata.c $(K)/block/block.c
+SRC_test_part   := $(K)/block/part.c $(K)/block/block.c
+SRC_test_fat    := $(K)/fs/fat.c $(K)/block/block.c
+SRC_test_mount  = $(K)/fs/vfs.c $(VFS_MEM) $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_format := $(K)/lib/format.c
 SRC_test_memmap := $(K)/lib/format.c $(K)/core/memmap.c $(K)/core/acpi.c $(K)/core/boot.c
 SRC_test_acpi   := $(SRC_test_memmap)
@@ -442,38 +472,38 @@ SRC_test_sparkgui := $(SRC_test_gui) $(K)/gui/sparkgui.c
 # allocator, the heap and the memory map beside it.
 VFS_MEM := $(K)/mm/pmm.c $(K)/mm/heap.c $(K)/core/memmap.c
 
-SRC_test_vfs    := $(K)/fs/vfs.c $(VFS_MEM)
+SRC_test_vfs    := $(K)/fs/vfs.c $(VFS_MEM) $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_text   := $(K)/gui/text.c $(K)/gui/draw.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
 SRC_test_sysgen := $(K)/core/ntver.c $(K)/fs/sysgen.c $(K)/drivers/inf.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(K)/lib/format.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
-  $(B)/gen/icons_builtin.c $(B)/gen/testexe_bin.c
+  $(B)/gen/icons_builtin.c $(B)/gen/testexe_bin.c $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_theme  := $(K)/gui/theme.c
 SRC_test_kbd    := $(K)/gui/kbd.c
 SRC_test_mouse  := $(K)/gui/mouse.c $(K)/gui/kbd.c
 SRC_fuzz_mouse  := $(K)/gui/mouse.c $(K)/gui/kbd.c
 SRC_fuzz_kbd    := $(K)/gui/kbd.c
 DRV_SRC := $(K)/drivers/drvmgr.c $(K)/drivers/inf.c $(K)/drivers/display.c \
-  $(K)/drivers/net.c $(K)/drivers/e1000.c $(K)/drivers/rtl8139.c $(K)/drivers/ac97.c $(K)/drivers/audio.c $(K)/core/pci.c
+  $(K)/block/block.c $(K)/drivers/ata.c $(K)/drivers/net.c $(K)/drivers/e1000.c $(K)/drivers/rtl8139.c $(K)/drivers/ac97.c $(K)/drivers/audio.c $(K)/core/pci.c
 SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/controls.c $(K)/gui/smoke.c $(K)/drivers/netstack.c $(K)/drivers/pcm.c $(K)/gpu/gl.c $(K)/gpu/glapi.c $(K)/gui/glapp.c $(K)/gui/vkapp.c $(K)/gpu/vk.c $(K)/gui/apps.c $(K)/gui/shell.c $(K)/gui/wm.c $(K)/gui/draw.c \
   $(K)/gui/cinderapp.c $(K)/gui/ember.c $(K)/cinder/vm.c $(K)/cinder/builtins.c $(B)/gen/cinder_apps_builtin.c \
   $(K)/gui/mouse.c $(K)/gui/startmenu.c $(K)/gui/pointer.c $(K)/gui/vmmouse.c \
   $(K)/core/win32.c \
   $(K)/gui/games.c \
-  $(K)/gui/theme.c $(K)/gui/kbd.c $(DRV_SRC) \
+  $(K)/gui/theme.c $(K)/gui/kbd.c $(DRV_SRC) $(K)/block/part.c \
   $(K)/console/font8x16.c $(K)/fs/vfs.c $(K)/core/ntver.c $(K)/core/pe.c $(K)/core/dll.c $(K)/core/personality.c \
   $(K)/route/apimap.c $(K)/core/spark.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
   $(K)/gui/text.c $(B)/gen/font_ui.c $(K)/gui/icons.c $(B)/gen/icons_builtin.c \
   $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(K)/lib/format.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c \
-  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
+  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/heap.c \
-  $(K)/time/etime.c
+  $(K)/time/etime.c $(K)/fs/fat.c
 SRC_test_icons  := $(K)/gui/icons.c $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c \
   $(K)/image/inflate.c $(B)/gen/icons_builtin.c
 SRC_test_image  := $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(B)/gen/images_builtin.c
 SRC_fuzz_peload = $(SRC_test_peload)
-SRC_test_pemod_disk = $(SRC_test_peload) $(K)/core/pemod.c $(K)/core/pemod_disk.c $(K)/fs/vfs.c $(K)/mm/heap.c $(K)/lib/format.c
+SRC_test_pemod_disk = $(SRC_test_peload) $(K)/core/pemod.c $(K)/core/pemod_disk.c $(K)/fs/vfs.c $(K)/mm/heap.c $(K)/lib/format.c $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_peload := $(K)/core/ntver.c $(K)/core/pe_load.c $(K)/core/pe.c $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c $(B)/gen/testdll_bin.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/vmm.c
@@ -490,10 +520,10 @@ SRC_test_inf    := $(K)/drivers/inf.c $(K)/lib/format.c
 SRC_test_display := $(K)/drivers/display.c $(K)/core/pci.c $(K)/lib/format.c
 SRC_test_gate = $(SRC_mkshot)
 SRC_test_kjmp := 
-SRC_test_netstack := $(K)/drivers/netstack.c $(K)/drivers/netip.c $(K)/drivers/netdhcp.c $(K)/drivers/netdns.c $(K)/drivers/nettcp.c $(K)/drivers/nethttp.c $(K)/drivers/netif.c $(K)/drivers/netwget.c $(K)/lib/md5.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/drivers/pcm.c
+SRC_test_netstack := $(K)/drivers/netstack.c $(K)/drivers/netip.c $(K)/drivers/netdhcp.c $(K)/drivers/netdns.c $(K)/drivers/nettcp.c $(K)/drivers/nethttp.c $(K)/drivers/netif.c $(K)/drivers/netwget.c $(K)/lib/md5.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/drivers/pcm.c $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_net    := $(K)/drivers/net.c $(K)/core/pci.c $(K)/lib/format.c
-SRC_test_drvmgr := $(DRV_SRC) $(K)/fs/vfs.c $(VFS_MEM) $(K)/lib/format.c
-SRC_mkshot      := $(SRC_test_apps) $(K)/fs/sysgen.c $(K)/gui/keyroute.c 
+SRC_test_drvmgr := $(DRV_SRC) $(K)/fs/vfs.c $(VFS_MEM) $(K)/lib/format.c $(K)/fs/fat.c
+SRC_mkshot      := $(SRC_test_apps) $(K)/fs/sysgen.c $(K)/gui/keyroute.c
 SRC_bench_frame := $(SRC_mkshot)
 SRC_test_stress := $(SRC_mkshot)
 SRC_test_ember := $(SRC_mkshot)
@@ -509,7 +539,7 @@ SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c
 SRC_test_vk     := $(SRC_test_gl) $(K)/gpu/vk.c
 TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm test_vmm test_heap \
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
-TESTNAMES := $(TESTNAMES) test_pemod
+TESTNAMES := $(TESTNAMES) test_pemod test_block test_ata test_part test_fat test_mount
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
 .SECONDEXPANSION:
 $(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h
