@@ -3,12 +3,12 @@
  * The console shell: the screen belongs to a program, not to the kernel.
  *
  * It takes the console with the Spark call gui.console, giving the kernel the band description it
- * draws above the grid, and then talks to the console the Windows way - WriteConsoleW for text,
+ * draws above the grid, and then talks to the console the Windows way - WriteConsoleA for text,
  * ReadConsoleInputW for keys, FreeConsole to give the screen back - so the path a real Win32
  * program takes is the path this program takes. Nothing here is special-cased for the shell.
  *
  * Imports (all kernel32):
- *   0 WriteConsoleW  1 ReadConsoleInputW  2 FreeConsole  3 GetStdHandle  4 Sleep  5 ExitProcess
+ *   0 WriteConsoleA  1 ReadConsoleInputW  2 FreeConsole  3 GetStdHandle  4 Sleep  5 ExitProcess
  *
  * Commands, because a shell that answers nothing is a prompt with a story: help, ver, stuck
  * (wedges on purpose: the subject of the Ctrl+Alt+F10 test), exit. Anything else is echoed back

@@ -318,7 +318,7 @@ $(B)/wintest/conshell.bin: $(B)/wintest/conshell.o tools/wintest/loop.ld
 	objcopy -O binary -j .text -j .data $(B)/wintest/conshell.elf $@
 
 $(B)/conshell.pe: $(B)/wintest/conshell.bin tools/mkpexe2.py
-	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/conshell.bin kernel32.dll!WriteConsoleW \
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/conshell.bin kernel32.dll!WriteConsoleA \
 	  kernel32.dll!ReadConsoleInputW kernel32.dll!FreeConsole kernel32.dll!GetStdHandle \
 	  kernel32.dll!Sleep kernel32.dll!ExitProcess
 

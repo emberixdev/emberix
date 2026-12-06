@@ -2384,6 +2384,43 @@ static uint64_t __attribute__((ms_abi)) host_write_console_w(uint64_t h, uint64_
 	return done == chars ? 1 : 0;
 }
 
+/* WriteConsoleA(handle, text, bytes, &written, reserved): ANSI bytes in. This is the call an ANSI
+ * console program makes - its strings are bytes, and it says so by importing this function. The
+ * conversion belongs at the boundary: the gate turns the bytes into the characters the screen
+ * takes, so a program never has to widen its own text and the same program stays portable. */
+static uint64_t __attribute__((ms_abi)) host_write_console_a(uint64_t h, uint64_t text,
+							     uint64_t bytes, uint64_t wrote,
+							     uint64_t reserved)
+{
+	char out[256];
+	uint64_t done = 0;
+	(void)reserved;
+	if (!spark_gui || !spark_gui->console_write || h != 1 || bytes == 0 ||
+	    bytes > (1ULL << 20))
+		return 0;
+	if (!con_owner_id())
+		return 0;
+	if (gate_ok && !gate_ok(text, bytes))
+		return 0;
+	while (done < bytes) {
+		size_t n = (bytes - done) < sizeof(out) - 1 ? (size_t)(bytes - done)
+							    : sizeof(out) - 1;
+		const uint8_t *b = (const uint8_t *)(uintptr_t)(text + done);
+		for (size_t i = 0; i < n; i++)
+			out[i] = (b[i] >= 0x20 && b[i] < 0x7F) ? (char)b[i]
+							       : (b[i] == '\r' || b[i] == '\n' ||
+								  b[i] == '\b' || b[i] == '\t')
+									 ? (char)b[i] : '?';
+		out[n] = '\0';
+		if (!spark_gui->console_write(1, out))
+			break;
+		done += n;
+	}
+	if (wrote)
+		*(uint32_t *)(uintptr_t)wrote = (uint32_t)done;
+	return done == bytes ? 1 : 0;
+}
+
 /* ReadConsoleInputW(handle, records, count, &read): one KEY_EVENT per call, and TRUE with zero
  * records when nothing is waiting, which is what a console inside a desktop does. */
 static uint64_t __attribute__((ms_abi)) host_read_console_input_w(uint64_t h, uint64_t recs,
@@ -2477,6 +2514,8 @@ static const struct win32_binding bindings[] = {
 	{ "kernel32.dll", "GetStdHandle", MSABI_CAST(host_get_std_handle), "the console's handle, 1", 0 },
 	{ "kernel32.dll", "WriteConsoleW", MSABI_CAST(host_write_console_w),
 	  "UTF-16 characters on the screen", 0 },
+	{ "kernel32.dll", "WriteConsoleA", MSABI_CAST(host_write_console_a),
+	  "ANSI bytes on the screen", 0 },
 	{ "kernel32.dll", "ReadConsoleInputW", MSABI_CAST(host_read_console_input_w),
 	  "one KEY_EVENT, or TRUE with none waiting", 0 },
 	{ "kernel32.dll", "FreeConsole", MSABI_CAST(host_free_console), "the screen goes back", 0 },
