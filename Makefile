@@ -50,7 +50,7 @@ KSRC_C := $(wildcard kernel/*.c kernel/arch/x86_64/*.c kernel/console/*.c kernel
 KSRC_S := $(wildcard kernel/arch/x86_64/*.S)
 KOBJ := $(patsubst %.c,$(B)/%.o,$(KSRC_C)) $(patsubst %.S,$(B)/%.o,$(KSRC_S)) \
   $(B)/gen/shapes_builtin.o $(B)/gen/spark_table.o $(B)/gen/maps_builtin.o $(B)/gen/user_demo.o \
-  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/images_builtin.o \
+  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testonespark_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/images_builtin.o \
   $(B)/gen/font_ui.o $(B)/gen/icons_builtin.o $(B)/gen/cinder_apps_builtin.o
 
 # ---------- Shapes (compiled with the demo user "Sam") ----------
@@ -288,6 +288,22 @@ $(B)/testspin.pe: $(B)/wintest/spin.bin tools/mkpexe2.py
 $(B)/gen/testspin_bin.c: $(B)/testspin.pe tools/bin2c.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/bin2c.py $@ testspin=$(B)/testspin.pe
+
+# Onesaprk: the one-instruction probe for the console path.
+$(B)/wintest/onespark.o: tools/wintest/onespark.S
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables $< -o $@
+
+$(B)/wintest/onespark.bin: $(B)/wintest/onespark.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/onespark.elf $<
+	objcopy -O binary -j .text -j .data $(B)/wintest/onespark.elf $@
+
+$(B)/onespark.pe: $(B)/wintest/onespark.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/onespark.bin kernel32.dll!ExitProcess
+
+$(B)/gen/testonespark_bin.c: $(B)/onespark.pe tools/bin2c.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/bin2c.py $@ testonespark=$(B)/onespark.pe
 
 # Conshell: the text shell, a PE like any other program. The version it prints comes from the
 # one header every version path reads, so the shell cannot claim a build the kernel is not.

@@ -492,26 +492,26 @@ static void desktop_start_clicked(void)
  * and the kernel draws the band above it. If it is missing the desktop is the whole machine and
  * the log says so - a machine with no shell is a fact to state, not a crash.
  *
- * NOT CALLED YET, on purpose: starting the Cup from the running desktop hangs the machine before
- * the program's first Spark call (the desktop's own idle lines stop arriving at the same moment),
- * and a boot that freezes is worse than a boot with no shell. The hang is the first thing the next
- * run has to find; the launch itself is written and only needs its call put back at the end of
- * desktop_run's set-up.
+ * NOT CALLED YET, on purpose: a program started from the running desktop reaches its first Spark
+ * call and gets no answer - and it is not the program, because /Apps/onespark.exe, whose whole
+ * body is one gui.console call with no arguments, does the same. The gate's Win32 calls from the
+ * same program work, so what is broken is the raw Spark call from ring 3 once the desktop is
+ * running, not the shell. Put the call back at the end of desktop_run's set-up when that is fixed.
  */
 extern bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
 
 __attribute__((unused)) static void launch_console_shell(void)
 {
 	char note[192];
-	int node = vfs_find("/Apps/shell.exe");
+	int node = vfs_find("/Apps/onespark.exe");
 	if (node < 0) {
-		log_line("Console shell: /Apps/shell.exe is not in the tree; the desktop is the whole "
+		log_line("Console shell: /Apps/onespark.exe is not in the tree; the desktop is the whole "
 			 "machine\n");
 		return;
 	}
 	size_t size = vfs_size(node);
 	if (size == 0 || size > (8u << 20)) {
-		ksnprintf(note, sizeof(note), "Console shell: /Apps/shell.exe is %u bytes, which is not "
+		ksnprintf(note, sizeof(note), "Console shell: /Apps/onespark.exe is %u bytes, which is not "
 			  "a program\n", (unsigned)size);
 		log_line(note);
 		return;
@@ -523,7 +523,7 @@ __attribute__((unused)) static void launch_console_shell(void)
 	}
 	if (vfs_read(node, 0, blob, size) != size) {
 		kfree(blob);
-		log_line("Console shell: /Apps/shell.exe could not be read\n");
+		log_line("Console shell: /Apps/onespark.exe could not be read\n");
 		return;
 	}
 	char why[64];
@@ -531,11 +531,11 @@ __attribute__((unused)) static void launch_console_shell(void)
 		/* the image is the program's for as long as it runs, so it is only freed when it did not
 		 * start at all */
 		kfree(blob);
-		ksnprintf(note, sizeof(note), "Console shell: /Apps/shell.exe did not start: %s\n", why);
+		ksnprintf(note, sizeof(note), "Console shell: /Apps/onespark.exe did not start: %s\n", why);
 		log_line(note);
 		return;
 	}
-	log_line("Console shell: /Apps/shell.exe started in its own Cup; the screen is a program's\n");
+	log_line("Console shell: /Apps/onespark.exe started in its own Cup; the screen is a program's\n");
 }
 
 void desktop_run(void)

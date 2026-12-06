@@ -14,6 +14,8 @@ extern const size_t builtin_testnotepad_size __attribute__((weak));
 extern const uint8_t builtin_testglcube[] __attribute__((weak));
 extern const size_t builtin_testglcube_size __attribute__((weak));
 extern const uint8_t builtin_testspin[] __attribute__((weak));
+extern const uint8_t builtin_testonespark[] __attribute__((weak));
+extern const size_t builtin_testonespark_size __attribute__((weak));
 extern const uint8_t builtin_testconshell[] __attribute__((weak));
 extern const size_t builtin_testconshell_size __attribute__((weak));
 extern const size_t builtin_testspin_size __attribute__((weak));
@@ -173,6 +175,15 @@ unsigned sysgen_files(const char *readme_text)
 		if (sp < 0)
 			sp = vfs_create(apps, "spin.exe");
 		if (sp >= 0 && vfs_set_contents(sp, builtin_testspin, builtin_testspin_size))
+			written++;
+	}
+
+	/* the one-instruction probe: does a Spark call from ring 3 arrive while the desktop runs */
+	if (apps >= 0 && builtin_testonespark) {
+		int op = vfs_child(apps, "onespark.exe");
+		if (op < 0)
+			op = vfs_create(apps, "onespark.exe");
+		if (op >= 0 && vfs_set_contents(op, builtin_testonespark, builtin_testonespark_size))
 			written++;
 	}
 
