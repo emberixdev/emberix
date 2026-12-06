@@ -22,6 +22,7 @@
 
 static struct wm_window windows[WM_MAX_WINDOWS];   /* index order is the z-order */
 static unsigned count;
+static struct wm_window raise_scratch;   /* one window moved during a raise */
 static int next_id = 1;
 static int screen_w, screen_h;
 static int focus = -1;                             /* index into windows */
@@ -437,10 +438,14 @@ void wm_raise(int id)
 	for (unsigned i = 0; i < count; i++) {
 		if (windows[i].id != id)
 			continue;
-		struct wm_window tmp = windows[i];
+		/* A window is about 45 KiB, far more than the kernel stack has room for, so the one
+		 * being moved goes through a static scratch slot. On the stack it overflowed the stack
+		 * and wrote over whatever physical memory sat below it. wm_raise is not reentrant, so
+		 * one slot is enough. */
+		memcpy(&raise_scratch, &windows[i], sizeof(raise_scratch));
 		for (unsigned k = i; k + 1 < count; k++)
 			windows[k] = windows[k + 1];
-		windows[count - 1] = tmp;
+		windows[count - 1] = raise_scratch;
 		focus = (int)count - 1;
 		return;
 	}
@@ -2306,3 +2311,4 @@ void wm_render(struct surface *screen)
 			draw_window(screen, &windows[i], 0, t);
 	draw_cursor(screen);
 }
+

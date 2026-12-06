@@ -4,7 +4,7 @@
 
 There is no Windows toolchain here, so the image is written by hand: a DOS stub, PE32+ headers,
 one .text section holding the blob at RVA 0x1000, and a .rdata with an import directory whose
-IAT is at RVA 0x2080 - the address the assembly calls through. The blob is assembled with the
+IAT is at RVA 0x30A0 - the address the assembly calls through. The blob is assembled with the
 host's assembler and objcopy (see the Makefile), so the program's code is real code the
 assembler produced, not bytes typed into Python.
 
@@ -21,6 +21,7 @@ TEXT_RVA, TEXT_RAW = 0x1000, 0x400
 # .rdata starts well past the code in the address space: a blob that runs into it would be written
 # over by the import descriptors, which is a silent corruption that looks like the program's own
 # data being damaged. Two 4 KiB pages of .text, so a program has 8192 bytes of code.
+DATA_RVA = 0x2000          # writable data, its own page and its own section
 RDATA_RVA = 0x3000
 IMAGE_SIZE = 0x4000
 HEADERS_SIZE = 0x400
@@ -37,6 +38,13 @@ DLL_NAME_RVA = RDATA_RVA + 0x60
 # the next table's first entry.
 INT_RVA = [RDATA_RVA + 0x3A0, RDATA_RVA + 0x460, RDATA_RVA + 0x520, RDATA_RVA + 0x5E0]
 HINT_RVA = RDATA_RVA + 0x6A0
+# A base relocation directory with one block and no entries. The code is position independent
+# (every reference is RIP-relative), so there is nothing to fix up; the block exists because an
+# image with no directory at all cannot be moved, and a loader that wants it at another base has
+# to put it at the base it was linked for. A program loaded at its own base inside a Cup shares
+# that address with the kernel's own copy of the same image, and the thunk page gets mapped
+# over. Declaring zero fixups is the honest way to say "this image can go anywhere".
+RELOC_RVA = RDATA_RVA + 0x980
 RDATA_SIZE = 0xA00        # the section the hint/name table lives in: it must be inside the
                           # section's declared size, or the loader cannot read a name at all
 
@@ -52,13 +60,17 @@ def build(blob, imports):
     for dll, names in dlls:
         if len(names) > MAX_PER_DLL:
             raise SystemExit("mkpexe2: more than %d imports from %s" % (MAX_PER_DLL, dll))
-    if TEXT_RVA + len(blob) > RDATA_RVA:
-        raise SystemExit("mkpexe2: %d bytes of code do not fit in the .text pages (limit %d)"
-                         % (len(blob), RDATA_RVA - TEXT_RVA))
-    # .rdata's file offset follows the code, aligned, so the data area does not have to fit in the
-    # gap between the code and its virtual address: a program's file is the same size whatever its
-    # code size, which matters because the image's writable pool holds these programs.
-    rdata_raw = (TEXT_RAW + len(blob) + FILE_ALIGN - 1) & ~(FILE_ALIGN - 1)
+    # A program's writable data gets its own section at its own page: a buffer the program writes
+    # to cannot live in the execute+read page its code is in, and a page cannot be both.
+    text_len = min(len(blob), DATA_RVA - TEXT_RVA)
+    text_bytes = blob[:text_len]
+    data_bytes = blob[text_len:]
+    if DATA_RVA + len(data_bytes) > RDATA_RVA:
+        raise SystemExit("mkpexe2: %d bytes of data do not fit between %#x and %#x"
+                         % (len(data_bytes), DATA_RVA, RDATA_RVA))
+    data_raw = (TEXT_RAW + text_len + FILE_ALIGN - 1) & ~(FILE_ALIGN - 1)
+    # .rdata must not share a file offset with .data, even when the program has no data
+    rdata_raw = (data_raw + max(len(data_bytes), FILE_ALIGN) + FILE_ALIGN - 1) & ~(FILE_ALIGN - 1)
     size = rdata_raw + RDATA_SIZE
     b = bytearray(size)
 
@@ -84,7 +96,7 @@ def build(blob, imports):
     w(0x40, b"PE\0\0")
     coff = 0x44
     u16(coff + 0, 0x8664)
-    u16(coff + 2, 2)                     # two sections
+    u16(coff + 2, 3)                     # code, data, and the import directory
     u32(coff + 4, 0)
     u32(coff + 8, 0)
     u32(coff + 12, 0)
@@ -107,12 +119,13 @@ def build(blob, imports):
     dirs = opt + 112
     u32(dirs + 1 * 8, DESC_RVA)          # import table
     u32(dirs + 1 * 8 + 4, 20 * (len(dlls) + 1))
-    u32(dirs + 5 * 8, 0)                 # relocations: none, the code is position independent
-    u32(dirs + 5 * 8 + 4, 0)
+    u32(dirs + 5 * 8, RELOC_RVA)         # relocations: one block, no entries (see RELOC_RVA)
+    u32(dirs + 5 * 8 + 4, 8)
     # ---- section headers ----
     sec = opt + 0xF0
     for i, (name, rva, raw, rawsize, chars) in enumerate([
-            (b".text", TEXT_RVA, TEXT_RAW, len(blob), 0x60000020),
+            (b".text", TEXT_RVA, TEXT_RAW, text_len, 0x60000020),
+            (b".data", DATA_RVA, data_raw, max(len(data_bytes), 1), 0xC0000040),
             (b".rdata", RDATA_RVA, rdata_raw, RDATA_SIZE, 0x40000040)]):
         at = sec + i * 40
         w(at, name)
@@ -121,7 +134,9 @@ def build(blob, imports):
         u32(at + 16, max(rawsize, 1))
         u32(at + 20, raw)
         u32(at + 36, chars)
-    w(TEXT_RAW, blob)
+    w(TEXT_RAW, text_bytes)
+    if data_bytes:
+        w(data_raw, data_bytes)
 
     def rva(rv):
         return rdata_raw + (rv - RDATA_RVA)
@@ -149,6 +164,10 @@ def build(blob, imports):
         u32(d + 12, DLL_NAME_RVA + 0x10 * i)  # Name
         u32(d + 16, IAT_RVA[i])               # FirstThunk
         w(rva(DLL_NAME_RVA + 0x10 * i), dll.encode() + b"\0")
+    if hint > RELOC_RVA:
+        raise SystemExit("mkpexe2: the hint/name table runs into the relocation block")
+    u32(rva(RELOC_RVA), TEXT_RVA)         # the block's page
+    u32(rva(RELOC_RVA) + 4, 8)            # its size: the header alone, no 16-bit entries
     if hint > RDATA_RVA + RDATA_SIZE:
         raise SystemExit("mkpexe2: the hint/name table overflows .rdata")
     return bytes(b)

@@ -6,6 +6,8 @@ SECTIONS
 {
 	. = 0x1000;
 	.text : { *(.text) }
+	. = 0x2000;
+	.data : { *(.data) }
 	. = 0x30A0;
 	.iat : { *(.iat) }
 	. = 0x3160;

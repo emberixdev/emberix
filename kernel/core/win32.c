@@ -2859,8 +2859,9 @@ uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a2, uint
 	typedef uint64_t (*fn16)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
 				 uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
 				 uint64_t, uint64_t, uint64_t, uint64_t) __attribute__((ms_abi));
-	return ((fn16)(uintptr_t)b->fn)(a0, a1, a2, a3, x[0], x[1], x[2], x[3], st[0], st[1], st[2],
-					st[3], st[4], st[5], st[6], st[7]);
+	uint64_t rv16 = ((fn16)(uintptr_t)b->fn)(a0, a1, a2, a3, x[0], x[1], x[2], x[3], st[0],
+						 st[1], st[2], st[3], st[4], st[5], st[6], st[7]);
+	return rv16;
 }
 
 /* ---- opengl32.dll's window half ---------------------------------------------------------------

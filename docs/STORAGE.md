@@ -1,14 +1,24 @@
 # Storage: sectors, partitions, filesystems
 
-Written against `0.5.27-m5` plus the step-5 work in the tree. This is the plan for the filesystem
-track the user asked for on 6 December, and the record of what has landed as it lands.
+Written against `0.5.29-m5`. This is the record of the storage work the user asked for on
+6 December: what is in, what each step is proven by, and what is still missing. It is updated as
+each step lands, so a claim in here is a claim about the current tree.
 
 ## What exists
 
-`kernel/block/` (new) and nothing else. There is no ATA driver, no partition table parser and no
-on-disk filesystem: `kernel/fs/vfs.c` is the RAM tree `sysgen` builds at boot, and `vfs.h` says so
-in its own header comment. PCI enumeration can already see IDE and SATA controllers and name them,
-and `inb`/`outb` are in `arch/x86_64/cpu.h`, which is what an ATA PIO driver needs.
+In: the block seam (`kernel/block/block.c`), the ATA PIO driver (`kernel/drivers/ata.c`, probed at
+boot, fail-soft, all four IDE positions), MBR partition parsing (`kernel/block/part.c`, GPT detected
+and refused), FAT12/16/32 read (`kernel/fs/fat.c`), and mounting a FAT volume into the system tree
+(`vfs_mount` in `kernel/fs/vfs.c`, with the `mount` shell command). The `disk` shell command prints
+what the probe found, each disk's sector 0 and its partition table.
+
+Not in: any write path on any filesystem, unmount, and NTFS beyond the volume header
+(`kernel/fs/ntfs.c` reads and checks the boot sector; the MFT walk and the directory index are not
+written yet). The system tree is still built in memory at boot and a disk only appears in it after
+`mount`.
+
+Proven by host tests only. Nothing in this document has been booted on real hardware or in QEMU by
+the person who builds this system; where a test is the only evidence, the step table below says so.
 
 ## The order, and why
 
@@ -120,8 +130,7 @@ wrongly, and an empty answer means the probe found nothing.
   size. The FAT32 fixture's `BIG.BIN` came out contiguous: `mcopy` allocates a whole run when the
   volume has the space, so that volume proves the 28-bit entries, the cluster-resident root and
   the high half of the first-cluster field, not fragmentation.
-  No writer yet, and no `mount` in the shell: the reader is reachable from tests only until the
-  VFS gets a mount point.
+  No writer yet. The reader is reachable from the shell and from the boot self-test (below).
 - E and F: not started.
 
 ## Mounting a volume
@@ -143,3 +152,25 @@ next. With two `-drive ...,if=ide` lines the second disk is `hd1`. `disk` prints
 mount command takes.
 
 Nothing here writes to a volume, and there is no unmount: a mount lasts until the machine stops.
+
+## The boot storage smoke (0.5.29-m5)
+
+Every boot now runs three labelled steps against the first disk after `hd0` that holds a FAT
+volume, and prints one line for each. A machine with no second disk reports all three as
+UNSUPPORTED and the boot carries on: nothing here can fail a boot.
+
+    [smoke] PASS        disk-mount: hd1 mounted on /Disk (hd1 on /Disk, FAT12, 512 bytes per cluster, 2856 clusters, 1 )
+    [smoke] PASS        disk-list: /Disk root: 4 files, 1 folders
+    [smoke] PASS        disk-read: BIG.BIN: 307200 bytes, md5 a1bce7ac76f2fc95ff2282f80c16e007 matches the fixture
+
+The three steps are the same calls the shell commands make: `vfs_mount` for the mount,
+`vfs_first_child`/`vfs_next_sibling` for the listing, `vfs_read` in 4 KiB pieces plus the kernel's
+own MD5 for the read. The hash is the one `md5sum` reports for the copy `mcopy` makes of
+`BIG.BIN` on the test floppy this project ships. A disk whose `BIG.BIN` hashes differently is
+reported UNSUPPORTED with its own hash, not FAIL: it is somebody else's disk, not a broken reader.
+
+With no second disk at all:
+
+    [smoke] UNSUPPORTED disk-mount: no second disk with a FAT volume
+    [smoke] UNSUPPORTED disk-list: needs the mount above
+    [smoke] UNSUPPORTED disk-read: needs the mount above

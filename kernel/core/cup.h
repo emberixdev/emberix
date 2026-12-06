@@ -91,6 +91,8 @@ void cup_exit(int64_t code) __noreturn;
  * happened, drop the Cup, wake whoever waits for it, and leave this thread. Does not return,
  * so the kernel keeps running with one Cup fewer instead of panicking. */
 void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2) __noreturn;
+/* What the last ring 3 fault was, so a smoke line can say it instead of only that one happened. */
+void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *cr2);
 struct cup *cup_current(void);
 void cup_set_current(struct cup *c);
 /* The scratch page: a writable page in this Cup's own space, or 0 when there is none. */

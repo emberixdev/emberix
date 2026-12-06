@@ -451,6 +451,18 @@ enum pe_load_err pe_load(struct vmm_space *space, const struct pe_image *img, ui
 		return PE_LOAD_E_IMAGE;
 	if (base == 0)
 		base = img->image_base;
+	/*
+	 * An image with no base relocation directory cannot be moved: its absolute addresses are the
+	 * ones it was linked with. Loading it anywhere else is not a relocation failure to report, it
+	 * is a load that has to happen where the image was built for. A caller that asked for a
+	 * different base gets the image's own, and the mapping either succeeds there or fails as a
+	 * mapping error.
+	 */
+	{
+		uint32_t rsz = 0;
+		if (base != img->image_base && pe_dir_off(img, PE_DIR_BASERELOC, &rsz) == PE_OFF_NONE)
+			base = img->image_base;
+	}
 	/* Windows allocates at 64 KiB granularity; an unaligned base is a caller bug */
 	if ((base & 0xFFFF) != 0)
 		return PE_LOAD_E_BASE;

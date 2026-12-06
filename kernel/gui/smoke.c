@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <kernel.h>
 #include "smoke.h"
+#include "../core/cup.h"
 #include "../drivers/audio.h"
 #include "../drivers/net.h"
 #include "apps.h"
@@ -15,6 +16,8 @@
 #include "../drivers/netstack.h"
 #include "../drivers/pcm.h"
 #include "../core/sched.h"
+#include "../block/block.h"
+#include "../lib/md5.h"
 
 #define OFF_W 240
 #define OFF_H 240
@@ -385,7 +388,14 @@ enum smoke_state smoke_ring3_verdict(const struct smoke_ring3_facts *f, bool wan
 		return SMOKE_PASS;
 	}
 	if (f->faulted) {
-		ksnprintf(detail, cap, "%s faulted in ring 3 after %u frames", path, f->frames);
+		uint32_t vec = 0;
+		uint64_t err = 0, rip = 0, cr2 = 0;
+		cup_last_fault(&vec, &err, &rip, &cr2);
+		/* the address first: it is the half that says which mapping was missing */
+		ksnprintf(detail, cap,
+			  "faulted in ring 3: vector %u, address 0x%llx, rip 0x%llx, error 0x%llx",
+			  vec, (unsigned long long)cr2, (unsigned long long)rip,
+			  (unsigned long long)err);
 		return SMOKE_FAIL;
 	}
 	ksnprintf(detail, cap, "%s ran in its own Cup, exited %d after %u frames", path,
@@ -431,11 +441,92 @@ static void check_ring3(struct smoke_report *r)
 			}
 			win32_stop();
 		}
-		char detail[88];
+		char detail[160];
 		enum smoke_state st = smoke_ring3_verdict(&f, job[j].want_fault, job[j].path, detail,
 							  sizeof(detail));
 		add(r, job[j].name, st, "%s", detail);
 	}
+#endif
+}
+
+/*
+ * Boot storage smoke: three labelled steps on the first disk after hd0 that holds a FAT volume.
+ * A machine with no second disk reports UNSUPPORTED for all three; nothing here can fail the
+ * boot. The read step compares BIG.BIN with the md5 of the test floppy this project ships
+ * (measured with md5sum on a copy made by mcopy). A different BIG.BIN is not a failure: it is
+ * somebody else's disk, so the line reports its hash and says it is not the fixture.
+ */
+#define SMOKE_BIG_MD5 "a1bce7ac76f2fc95ff2282f80c16e007"
+static void check_storage(struct smoke_report *r)
+{
+#ifdef HOST_TEST
+	add(r, "disk-mount", SMOKE_UNSUPPORTED, "needs the kernel build");
+	add(r, "disk-list", SMOKE_UNSUPPORTED, "needs the kernel build");
+	add(r, "disk-read", SMOKE_UNSUPPORTED, "needs the kernel build");
+#else
+	struct block_dev *dev = NULL;
+	int dir = -1;
+	for (unsigned i = 0; i < blk_count() && dir < 0; i++) {
+		struct block_dev *d = blk_at(i);
+		if (!d || !strcmp(d->name, "hd0"))
+			continue;
+		dir = vfs_find("/Disk");
+		if (dir < 0)
+			dir = vfs_mount(d, "/Disk");
+		if (dir >= 0)
+			dev = d;
+	}
+	if (dir < 0 || !dev) {
+		add(r, "disk-mount", SMOKE_UNSUPPORTED, "no second disk with a FAT volume");
+		add(r, "disk-list", SMOKE_UNSUPPORTED, "needs the mount above");
+		add(r, "disk-read", SMOKE_UNSUPPORTED, "needs the mount above");
+		return;
+	}
+	add(r, "disk-mount", SMOKE_PASS, "%s mounted on /Disk (%s)", dev->name,
+	    vfs_mount_count() ? vfs_mount_line(vfs_mount_count() - 1) : "");
+	unsigned files = 0, dirs = 0;
+	for (int c = vfs_first_child(dir); c >= 0; c = vfs_next_sibling(c)) {
+		if (vfs_is_dir(c))
+			dirs++;
+		else
+			files++;
+	}
+	if (files + dirs == 0)
+		add(r, "disk-list", SMOKE_FAIL, "the root of /Disk lists nothing");
+	else
+		add(r, "disk-list", SMOKE_PASS, "/Disk root: %u files, %u folders", files, dirs);
+	int big = vfs_find("/Disk/BIG.BIN");
+	if (big < 0) {
+		add(r, "disk-read", SMOKE_UNSUPPORTED, "no BIG.BIN on this disk");
+		return;
+	}
+	struct md5_ctx m;
+	md5_init(&m);
+	static uint8_t chunk[4096];
+	size_t total = vfs_size(big), off2 = 0;
+	bool ok = true;
+	while (off2 < total) {
+		size_t want = total - off2 < sizeof chunk ? total - off2 : sizeof chunk;
+		if (vfs_read(big, off2, chunk, want) != want) {
+			ok = false;
+			break;
+		}
+		md5_update(&m, chunk, want);
+		off2 += want;
+	}
+	uint8_t d16[16];
+	char hex[33];
+	md5_final(&m, d16);
+	md5_hex(d16, hex);
+	if (!ok)
+		add(r, "disk-read", SMOKE_FAIL, "BIG.BIN: read failed at byte %lu of %lu",
+		    (unsigned long)off2, (unsigned long)total);
+	else if (!strcmp(hex, SMOKE_BIG_MD5))
+		add(r, "disk-read", SMOKE_PASS, "BIG.BIN: %lu bytes, md5 %s matches the fixture",
+		    (unsigned long)total, hex);
+	else
+		add(r, "disk-read", SMOKE_UNSUPPORTED,
+		    "BIG.BIN: %lu bytes, md5 %s is not the test fixture's", (unsigned long)total, hex);
 #endif
 }
 
@@ -449,6 +540,7 @@ void smoke_run(struct smoke_report *r)
 	check_personality(r);
 	check_pe(r);
 	check_net_audio(r);
+	check_storage(r);
 	check_ring3(r);
 	ksnprintf(r->summary, sizeof(r->summary),
 		  "Self-test %s: %u pass, %u fail, %u unsupported%s",

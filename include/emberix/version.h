@@ -2,7 +2,7 @@
 #ifndef EMBERIX_VERSION_H
 #define EMBERIX_VERSION_H
 
-#define EMBERIX_VERSION    "0.5.28-m5"
+#define EMBERIX_VERSION    "0.5.29-m5"
 #define FLUX_VERSION       "0.1"
 #define EMBERIX_BANNER     "Emberix " EMBERIX_VERSION " (FLUX " FLUX_VERSION ")"
 

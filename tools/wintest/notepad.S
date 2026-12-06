@@ -275,6 +275,7 @@ caret:
 	xor	%eax, %eax
 	ret
 
+	.section .data
 	.align	8
 hwnd:	.quad	0
 menu:	.quad	0

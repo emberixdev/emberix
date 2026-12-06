@@ -285,9 +285,12 @@ int main(void)
 	w32(b, 0xC8 + 5 * 8, 0);                   /* clear the base-relocation directory */
 	w32(b, 0xC8 + 5 * 8 + 4, 0);
 	CHECK(pe_parse(&img2, b, builtin_testdll_size) == PE_OK);
-	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
+	/* it loads where it was linked, whatever base the caller asked for */
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_OK);
+	CHECK(l.base == img2.image_base);
+	pe_unload(&space, &l);
 	CHECK(!mapped(&space, LOAD_BASE));
-	/* at its preferred base it needs no relocations and loads */
+	/* and asking for its own base is the same load */
 	CHECK(pe_load(&space, &img2, 0, &reg, true, &l) == PE_LOAD_OK);
 	pe_unload(&space, &l);
 	free(b);

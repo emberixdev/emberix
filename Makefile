@@ -130,7 +130,7 @@ $(B)/wintest/loop.o: tools/wintest/loop.S
 
 $(B)/wintest/loop.bin: $(B)/wintest/loop.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/loop.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/loop.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/loop.elf $@
 
 $(B)/testloop.pe: $(B)/wintest/loop.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/loop.bin user32.dll!RegisterClassExW \
@@ -155,7 +155,7 @@ $(B)/wintest/faultlow.o: tools/wintest/fault.S
 
 $(B)/wintest/faultlow.bin: $(B)/wintest/faultlow.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/faultlow.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/faultlow.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/faultlow.elf $@
 
 $(B)/testfaultlow.pe: $(B)/wintest/faultlow.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/faultlow.bin kernel32.dll!ExitProcess
@@ -170,7 +170,7 @@ $(B)/wintest/faultkernel.o: tools/wintest/fault.S
 
 $(B)/wintest/faultkernel.bin: $(B)/wintest/faultkernel.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/faultkernel.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/faultkernel.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/faultkernel.elf $@
 
 $(B)/testfaultkernel.pe: $(B)/wintest/faultkernel.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/faultkernel.bin kernel32.dll!ExitProcess
@@ -185,7 +185,7 @@ $(B)/wintest/notepad.o: tools/wintest/notepad.S
 
 $(B)/wintest/notepad.bin: $(B)/wintest/notepad.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/notepad.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/notepad.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/notepad.elf $@
 
 $(B)/wintest/api.o: tools/wintest/api.S
 	@mkdir -p $(dir $@)
@@ -193,7 +193,7 @@ $(B)/wintest/api.o: tools/wintest/api.S
 
 $(B)/wintest/api.bin: $(B)/wintest/api.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/api.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/api.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/api.elf $@
 
 # The API test program: one call per bound memory, string and identity import, checked inside the
 # program, so a bound name that nothing reaches shows up as a missing check rather than a gap.
@@ -217,7 +217,7 @@ $(B)/wintest/api2.o: tools/wintest/api2.S
 
 $(B)/wintest/api2.bin: $(B)/wintest/api2.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/api2.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/api2.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/api2.elf $@
 
 # The sync half of the API test: its own program, because one import section holds 23 names.
 $(B)/testapi2.pe: $(B)/wintest/api2.bin tools/mkpexe2.py
@@ -239,7 +239,7 @@ $(B)/wintest/api3.o: tools/wintest/api3.S
 
 $(B)/wintest/api3.bin: $(B)/wintest/api3.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/api3.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/api3.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/api3.elf $@
 
 # The paths, environment and version half of the API test: its own program, for the same
 # import-section reason as the sync half.
@@ -280,7 +280,7 @@ $(B)/wintest/glcube.o: tools/wintest/glcube.S
 
 $(B)/wintest/glcube.bin: $(B)/wintest/glcube.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/glcube.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/glcube.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/glcube.elf $@
 
 $(B)/testglcube.pe: $(B)/wintest/glcube.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/glcube.bin \
@@ -446,6 +446,7 @@ SRC_test_ata    := $(K)/drivers/ata.c $(K)/block/block.c
 SRC_test_part   := $(K)/block/part.c $(K)/block/block.c
 SRC_test_fat    := $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_mount  = $(K)/fs/vfs.c $(VFS_MEM) $(K)/fs/fat.c $(K)/block/block.c
+SRC_test_ntfs   = $(K)/fs/ntfs.c $(K)/block/block.c
 SRC_test_format := $(K)/lib/format.c
 SRC_test_memmap := $(K)/lib/format.c $(K)/core/memmap.c $(K)/core/acpi.c $(K)/core/boot.c
 SRC_test_acpi   := $(SRC_test_memmap)
@@ -539,7 +540,7 @@ SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c
 SRC_test_vk     := $(SRC_test_gl) $(K)/gpu/vk.c
 TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm test_vmm test_heap \
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
-TESTNAMES := $(TESTNAMES) test_pemod test_block test_ata test_part test_fat test_mount
+TESTNAMES := $(TESTNAMES) test_pemod test_block test_ata test_part test_fat test_mount test_ntfs
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
 .SECONDEXPANSION:
 $(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h
@@ -621,7 +622,7 @@ $(B)/wintest/luacall.o: tools/wintest/luacall.S
 
 $(B)/wintest/luacall.bin: $(B)/wintest/luacall.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/luacall.elf $<
-	objcopy -O binary --only-section=.text $(B)/wintest/luacall.elf $@
+	objcopy -O binary -j .text -j .data $(B)/wintest/luacall.elf $@
 
 $(B)/testluacall.pe: $(B)/wintest/luacall.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/luacall.bin luamath.dll!Add luamath.dll!Mul \

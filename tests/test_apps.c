@@ -711,15 +711,17 @@ int main(void)
 			struct smoke_report sr;
 			smoke_run(&sr);
 
-			CHECK(sr.n == 12);
+			CHECK(sr.n == 15);
 			CHECK(sr.fail == 0);
-			/* network and audio never pass on a host, and the two ring 3 lines cannot run */
-			CHECK(sr.pass == 8 && sr.unsupported == 4);
+			/* network, audio and the three disk lines never pass on a host, and the two
+			 * ring 3 lines cannot run either */
+			CHECK(sr.pass == 8 && sr.unsupported == 7);
 			/* every line has to be there, by name, and each skip has to say why */
-			static const char *want[12] = { "cinder", "ember", "gl", "vulkan", "personality",
+			static const char *want[15] = { "cinder", "ember", "gl", "vulkan", "personality",
 							"pe-load", "pe-run", "gdi", "network", "audio",
+							"disk-mount", "disk-list", "disk-read",
 							"ring3", "fault" };
-			for (unsigned i = 0; i < 12; i++)
+			for (unsigned i = 0; i < 15; i++)
 				CHECK(!strcmp(sr.line[i].name, want[i]));
 			for (unsigned i = 0; i < sr.n; i++)
 				if (!strcmp(sr.line[i].name, "ring3") ||

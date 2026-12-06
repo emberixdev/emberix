@@ -1,14 +1,3 @@
-# build output
 build/
-build-*/
+build-selftest/
 *.o
-*.elf
-*.map
-# python
-__pycache__/
-*.pyc
-# scratch / editor
-*.tmp
-*.swp
-*~
-.DS_Store

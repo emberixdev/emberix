@@ -334,9 +334,24 @@ static void cup_teardown(void)
 	sched_exit_current();
 }
 
+static uint32_t last_fault_vector;
+static uint64_t last_fault_error, last_fault_rip, last_fault_cr2;
+
+void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *cr2)
+{
+	if (vector) *vector = last_fault_vector;
+	if (error) *error = last_fault_error;
+	if (rip) *rip = last_fault_rip;
+	if (cr2) *cr2 = last_fault_cr2;
+}
+
 void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2)
 {
 	struct cup *c = cup_current();
+	last_fault_vector = vector;
+	last_fault_error = error;
+	last_fault_rip = rip;
+	last_fault_cr2 = cr2;
 	console_set_color(COL_WARN, COL_BG);
 	if (vector == 14)
 		kprintf("[fail] Cup '%s' faulted: %s at rip 0x%llx, address 0x%llx, error 0x%llx. "
