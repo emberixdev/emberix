@@ -168,11 +168,20 @@ static void desktop_wallpaper(void)
 /* Show the frame: one pass, row by row, from the back buffer to the framebuffer. Drawing
  * straight into the framebuffer is what made the screen flicker - the clear colour went up
  * first and the windows arrived after it, so every frame showed a flash of plain blue. */
+static bool con_owned_now(void);   /* defined below; the console owns the screen */
+
 static void desktop_present(void)
 {
 	if (!back_ok) {
 		return;
 	}
+	/* A console program owns the screen: the desktop's frame must not reach it. The frame is
+	 * drawn into the back buffer while the console is acquiring, so without this the last
+	 * desktop frame lands on top of the band and the program's first line - which is exactly
+	 * what a screendump showed. The console paints the screen itself; the desktop's pixels
+	 * stay in the back buffer until the console is given back. */
+	if (con_owned_now())
+		return;
 	for (int y = 0; y < screen.h; y++) {
 		uint32_t *dst = screen.px + (size_t)y * (size_t)screen.pitch;
 		const uint32_t *src = back.px + (size_t)y * (size_t)back.pitch;
