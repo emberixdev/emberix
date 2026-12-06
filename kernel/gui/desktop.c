@@ -506,15 +506,15 @@ extern bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, siz
 static void launch_console_shell(void)
 {
 	char note[192];
-	int node = vfs_find("/Apps/onespark.exe");
+	int node = vfs_find("/Apps/shell.exe");
 	if (node < 0) {
-		log_line("Console shell: /Apps/onespark.exe is not in the tree; the desktop is the whole "
+		log_line("Console shell: /Apps/shell.exe is not in the tree; the desktop is the whole "
 			 "machine\n");
 		return;
 	}
 	size_t size = vfs_size(node);
 	if (size == 0 || size > (8u << 20)) {
-		ksnprintf(note, sizeof(note), "Console shell: /Apps/onespark.exe is %u bytes, which is not "
+		ksnprintf(note, sizeof(note), "Console shell: /Apps/shell.exe is %u bytes, which is not "
 			  "a program\n", (unsigned)size);
 		log_line(note);
 		return;
@@ -526,38 +526,19 @@ static void launch_console_shell(void)
 	}
 	if (vfs_read(node, 0, blob, size) != size) {
 		kfree(blob);
-		log_line("Console shell: /Apps/onespark.exe could not be read\n");
+		log_line("Console shell: /Apps/shell.exe could not be read\n");
 		return;
-	}
-	/* PROBE: is the file we read the image we think it is? Both PE files share one layout, so
-	 * the bytes at file offset 0x400 are the first code byte of each. */
-	{
-		int sp = vfs_find("/Apps/spin.exe");
-		uint8_t sb[4] = {0};
-		size_t ssz = sp >= 0 ? vfs_size(sp) : 0;
-		if (sp >= 0 && ssz > 0x404)
-			vfs_read(sp, 0x400, sb, 4);
-		uint64_t fl;
-		__asm__ volatile("pushfq; popq %0" : "=r"(fl));
-		kprintf("[probe] onespark.exe %u bytes, code at 0x400: %02x %02x %02x %02x; "
-			"spin.exe %u bytes, code: %02x %02x %02x %02x\n",
-			(unsigned)size, blob[0x400], blob[0x401], blob[0x402], blob[0x403],
-			(unsigned)ssz, sb[0], sb[1], sb[2], sb[3]);
-		kprintf("[probe] before launch: vector 0x40 in service %d, timer count 0x%x, "
-			"LVT 0x%x, IF %d\n", (int)apic_in_service(0x40),
-			(unsigned)apic_timer_count(), (unsigned)apic_timer_lvt(),
-			(int)((fl >> 9) & 1));
 	}
 	char why[64];
 	if (!win32_start_in_cup(blob, size, why, sizeof(why))) {
 		/* the image is the program's for as long as it runs, so it is only freed when it did not
 		 * start at all */
 		kfree(blob);
-		ksnprintf(note, sizeof(note), "Console shell: /Apps/onespark.exe did not start: %s\n", why);
+		ksnprintf(note, sizeof(note), "Console shell: /Apps/shell.exe did not start: %s\n", why);
 		log_line(note);
 		return;
 	}
-	log_line("Console shell: /Apps/onespark.exe started in its own Cup; the screen is a program's\n");
+	log_line("Console shell: /Apps/shell.exe started in its own Cup; the screen is a program's\n");
 }
 
 void desktop_run(void)
