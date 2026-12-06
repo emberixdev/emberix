@@ -10,6 +10,7 @@
 #include "vkapp.h"
 #include "wm.h"
 #include "../fs/vfs.h"
+#include "../console/fbcon.h"
 #include "../cinder/cinder.h"
 #include "../core/win32.h"
 #include "../core/personality.h"
@@ -613,22 +614,29 @@ static void check_console(struct smoke_report *r)
 		add(r, "console", SMOKE_UNSUPPORTED, "this build has no window manager");
 		return;
 	}
-	int64_t h = g->console(900, 0, 0);                 /* a Cup id no real Cup has */
+	unsigned rows_before = fbcon_rows(), top_before = fbcon_top();
+	static const char desc[] = "title=Console smoke\nsummary=the band is drawn above the grid\n"
+				   "rule=1\n";
+	int64_t h = g->console(900, 0, 0, desc);           /* a Cup id no real Cup has */
 	bool one = h > 0 && sparkgui_console_owner() == 900;
-	bool refused = g->console(901, 0, 0) == 0;         /* a second Cup is told no */
+	bool band = one && fbcon_top() > top_before && fbcon_rows() < rows_before;
+	bool refused = g->console(901, 0, 0, NULL) == 0;   /* a second Cup is told no */
 	bool wrote = one && g->console_write(h, "console smoke: the screen is a program's\n");
 	uint64_t v = 0;
 	bool keyed = wrote && sparkgui_console_key(1, 'A') && g->console_key(h, 0, &v) == 1 &&
 		     v == 'A' && g->console_key(h, 0, &v) == 0;
-	bool back = keyed && g->console_release(h) && !sparkgui_console_owned();
-	if (one && refused && wrote && keyed && back)
+	bool back = keyed && g->console_release(h) && !sparkgui_console_owned() &&
+		    fbcon_top() == top_before && fbcon_rows() == rows_before;
+	if (one && refused && wrote && keyed && band && back)
 		add(r, "console", SMOKE_PASS,
-		    "one owner, a second Cup refused, text written, a key in and out, screen given back");
+		    "one owner, a second Cup refused, the band drawn above the grid, text written, "
+		    "a key in and out, whole screen given back");
 	else
 		add(r, "console", SMOKE_FAIL,
-		    "console rules: owner %u, second %s, write %s, key %s, release %s",
+		    "console rules: owner %u, second %s, band %s, write %s, key %s, release %s",
 		    sparkgui_console_owner(), refused ? "refused" : "ALLOWED",
-		    wrote ? "ok" : "failed", keyed ? "ok" : "failed", back ? "ok" : "failed");
+		    band ? "ok" : "MISSING", wrote ? "ok" : "failed", keyed ? "ok" : "failed",
+		    back ? "ok" : "failed");
 #endif
 }
 

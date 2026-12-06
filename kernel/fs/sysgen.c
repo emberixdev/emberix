@@ -14,6 +14,8 @@ extern const size_t builtin_testnotepad_size __attribute__((weak));
 extern const uint8_t builtin_testglcube[] __attribute__((weak));
 extern const size_t builtin_testglcube_size __attribute__((weak));
 extern const uint8_t builtin_testspin[] __attribute__((weak));
+extern const uint8_t builtin_testconshell[] __attribute__((weak));
+extern const size_t builtin_testconshell_size __attribute__((weak));
 extern const size_t builtin_testspin_size __attribute__((weak));
 extern const uint8_t builtin_testfaultlow[] __attribute__((weak));
 extern const size_t builtin_testfaultlow_size __attribute__((weak));
@@ -171,6 +173,16 @@ unsigned sysgen_files(const char *readme_text)
 		if (sp < 0)
 			sp = vfs_create(apps, "spin.exe");
 		if (sp >= 0 && vfs_set_contents(sp, builtin_testspin, builtin_testspin_size))
+			written++;
+	}
+
+	/* the console shell: the program the machine boots into, and the first program whose screen
+	 * is the whole screen rather than a window */
+	if (apps >= 0 && builtin_testconshell) {
+		int sh = vfs_child(apps, "shell.exe");
+		if (sh < 0)
+			sh = vfs_create(apps, "shell.exe");
+		if (sh >= 0 && vfs_set_contents(sh, builtin_testconshell, builtin_testconshell_size))
 			written++;
 	}
 

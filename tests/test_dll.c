@@ -40,7 +40,9 @@ int main(void)
 	}
 	CHECK_STR(reg.mod[0].name, "kernel32.dll");
 	CHECK_STR(reg.mod[1].name, "user32.dll");
-	CHECK(dll_export_count(&reg.mod[0]) == 23);
+	/* 23 names plus the four console names the shell path needed: AllocConsole, GetStdHandle,
+	 * ReadConsoleInputW and FreeConsole (WriteConsoleW was already one of the 23). */
+	CHECK(dll_export_count(&reg.mod[0]) == 27);
 	CHECK(dll_export_count(&reg.mod[1]) == 7);
 	CHECK(reg.mod[0].refs == 0);
 

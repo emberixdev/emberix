@@ -20,3 +20,5 @@ bool sparkgui_console_key(uint8_t kind, uint32_t value);
 void sparkgui_console_drop(uint32_t owner);
 /* Take the console back from whoever owns it, without asking. */
 void sparkgui_console_force_release(void);
+/* The band description the console's owner asked for, or an empty string. */
+const char *sparkgui_console_header(void);

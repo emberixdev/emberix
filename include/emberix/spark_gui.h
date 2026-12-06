@@ -37,7 +37,10 @@ struct spark_gui_ops {
 	 * Cup that dies holding the console loses it. `console_key` never waits: it returns 0 for
 	 * nothing, 1 with a character in *value, 2 with a special key (enum kbd_special) in
 	 * *value, and -1 when the handle is not this app's. */
-	int64_t (*console)(uint32_t owner, int64_t cols, int64_t rows);
+	/* (cols, rows, header description or NULL). The description is the band the system draws
+	 * above the grid: "logo=<path>", "title=<text>", "machine=<text>", "summary=<text>",
+	 * "rule=0|1", one per line. The program describes the band; it never draws it. */
+	int64_t (*console)(uint32_t owner, int64_t cols, int64_t rows, const char *header);
 	bool (*console_write)(int64_t con, const char *text);
 	int64_t (*console_key)(int64_t con, int64_t wait_ms, uint64_t *value);
 	bool (*console_release)(int64_t con);

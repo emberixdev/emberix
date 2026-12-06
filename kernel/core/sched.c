@@ -199,6 +199,24 @@ void sched_block(void)
 	irq_restore(flags);
 }
 
+/*
+ * Sleep: the thread leaves the run queue with a deadline and the tick puts it back. This is what a
+ * program that waits for the person costs - nothing - instead of a spin that burns the CPU the
+ * desktop is drawing with.
+ */
+void sched_sleep_ns(uint64_t ns)
+{
+	struct cpu *c = sched_cpu();
+	if (!started || !c->current || ns == 0)
+		return;
+	uint64_t flags = irq_save();
+	c->current->wake_at_ns = eclock_monotonic_ns() + ns;
+	c->current->state = THREAD_BLOCKED;
+	runq_remove(c->current);
+	sched_yield();
+	irq_restore(flags);
+}
+
 void sched_wake(struct thread *t)
 {
 	if (!t || t->state == THREAD_DEAD)

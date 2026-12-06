@@ -5,6 +5,7 @@
 #include "../arch/x86_64/apic.h"
 #include "../console/fbcon.h"
 #include "../fs/vfs.h"
+#include "../mm/heap.h"
 #include "../image/image.h"
 #include "../time/etime.h"
 #include "../time/eclock.h"
@@ -18,10 +19,6 @@
 #include "pointer.h"
 #include "sparkgui.h"
 #include "vmmouse.h"
-#include "mark.h"
-#include "text.h"
-#include "surface.h"
-#include <emberix/version.h>
 #include "../core/cup.h"
 #include "../drivers/i8042.h"
 
@@ -205,52 +202,13 @@ static bool con_owned_now(void)
 	return sparkgui_console_owned && sparkgui_console_owned();
 }
 
+
 /*
  * A line for the log only. kprintf writes to the text console as well, and the text console is
  * behind the desktop: a liveness line every second would paint over the taskbar, which is the
  * machine telling the user something is wrong when nothing is. The serial port is where a
  * watchdog line belongs - read by whoever is watching the machine, not by whoever is using it.
  */
-/*
- * The console's header band: the system's chrome, drawn as pixels above the character grid. The
- * program below owns the grid and cannot paint over the band, so the one instruction that gets a
- * person out of a full-screen program lives here, out of the program's reach.
- *
- * It is drawn once, at handover, into the framebuffer itself - no Spark call, nothing for the
- * program to ask for. The mark is the same drawing the wallpaper and the title bars use, at 48 px,
- * which is the size the assets ship for a band this tall.
- */
-#define CONSOLE_BAND_H 64
-static void desktop_console_band(void)
-{
-	int w = 0, h = 0, pitch = 0;
-	uint32_t *fb = fbcon_framebuffer(&w, &h, &pitch);
-	if (!fb || !w || !h)
-		return;
-	struct surface s;
-	surf_init(&s, fb, w, h, pitch / 4);
-
-	const uint32_t bg = 0x14181Fu, fg = 0xE6E9EEu, dim = 0xA8B0BCu, rule = 0x3A4250u;
-	gui_fill_rect(&s, 0, 0, w, CONSOLE_BAND_H, bg);
-
-	int mark_size = CONSOLE_BAND_H - 16;
-	mark_draw(&s, 8, 8, mark_size, &mark_ink_bright);
-
-	int x = 8 + mark_size + 12;
-	fnt_draw(&s, &font_title, x, 6, "Emberix command console", 22, fg);
-
-	char right[64];
-	int n = ksnprintf(right, sizeof(right), "%s   %dx%d   x86-64", EMBERIX_VERSION, w, h);
-	int rw = fnt_width(&font_small, right, (size_t)n);
-	fnt_draw(&s, &font_small, w - 12 - rw, 12, right, (size_t)n, dim);
-
-	fnt_draw(&s, &font_small, x, 34, "The shell below is a program, not the kernel.", 45, dim);
-	static const char hint[] = "Ctrl+Alt+F10 returns to the desktop";
-	int hw = fnt_width(&font_bold, hint, sizeof(hint) - 1);
-	fnt_draw(&s, &font_bold, w - 12 - hw, 34, hint, sizeof(hint) - 1, fg);
-
-	gui_fill_rect(&s, 0, CONSOLE_BAND_H - 3, w, 3, rule);
-}
 
 static void log_line(const char *s)
 {
@@ -528,6 +486,58 @@ static void desktop_start_clicked(void)
 	startmenu_open();
 }
 
+/*
+ * The machine boots into the console shell. It is a program, not the kernel: it is read from the
+ * tree and started the way every .exe is, it takes the console with the Spark call a program uses,
+ * and the kernel draws the band above it. If it is missing the desktop is the whole machine and
+ * the log says so - a machine with no shell is a fact to state, not a crash.
+ *
+ * NOT CALLED YET, on purpose: starting the Cup from the running desktop hangs the machine before
+ * the program's first Spark call (the desktop's own idle lines stop arriving at the same moment),
+ * and a boot that freezes is worse than a boot with no shell. The hang is the first thing the next
+ * run has to find; the launch itself is written and only needs its call put back at the end of
+ * desktop_run's set-up.
+ */
+extern bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
+
+__attribute__((unused)) static void launch_console_shell(void)
+{
+	char note[192];
+	int node = vfs_find("/Apps/shell.exe");
+	if (node < 0) {
+		log_line("Console shell: /Apps/shell.exe is not in the tree; the desktop is the whole "
+			 "machine\n");
+		return;
+	}
+	size_t size = vfs_size(node);
+	if (size == 0 || size > (8u << 20)) {
+		ksnprintf(note, sizeof(note), "Console shell: /Apps/shell.exe is %u bytes, which is not "
+			  "a program\n", (unsigned)size);
+		log_line(note);
+		return;
+	}
+	uint8_t *blob = kmalloc(size);
+	if (!blob) {
+		log_line("Console shell: no room in the heap for the image\n");
+		return;
+	}
+	if (vfs_read(node, 0, blob, size) != size) {
+		kfree(blob);
+		log_line("Console shell: /Apps/shell.exe could not be read\n");
+		return;
+	}
+	char why[64];
+	if (!win32_start_in_cup(blob, size, why, sizeof(why))) {
+		/* the image is the program's for as long as it runs, so it is only freed when it did not
+		 * start at all */
+		kfree(blob);
+		ksnprintf(note, sizeof(note), "Console shell: /Apps/shell.exe did not start: %s\n", why);
+		log_line(note);
+		return;
+	}
+	log_line("Console shell: /Apps/shell.exe started in its own Cup; the screen is a program's\n");
+}
+
 void desktop_run(void)
 {
 	if (!active)
@@ -672,11 +682,8 @@ void desktop_run(void)
 			if (con) {
 				/* The system's band goes at the top and the grid starts under it: the
 				 * program gets the screen below the band and never the band. */
-				(void)fbcon_set_top(CONSOLE_BAND_H);
-				desktop_console_band();
 				log_line("Console: screen handed over; the desktop stops drawing\n");
 			} else {
-				(void)fbcon_set_top(0);
 				log_line("Console: screen returned to the desktop\n");
 				dirty = true;
 			}

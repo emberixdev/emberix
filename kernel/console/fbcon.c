@@ -87,6 +87,9 @@ static void fill_rows(uint32_t y0, uint32_t y1, uint32_t px)
 	}
 }
 
+unsigned fbcon_rows(void) { return fb.active ? fb.rows : 0; }
+unsigned fbcon_top(void) { return fb.active ? fb.top : 0; }
+
 void fbcon_clear(void)
 {
 	if (!fb.active)

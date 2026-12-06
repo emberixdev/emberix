@@ -12,6 +12,7 @@
 #include "../fs/vfs.h"
 #include "../gpu/glapi.h"
 #include "ntver.h"
+#include <emberix/spark_gui.h>
 
 #ifdef HOST_TEST
 #include <setjmp.h>
@@ -26,6 +27,8 @@
 #ifndef HOST_TEST
 #include "pe_load.h"
 #include "dll.h"
+#include "cup.h"
+#include <emberix/spark_gui.h>
 #include "../mm/vmm.h"
 #include "../mm/heap.h"
 /*
@@ -935,10 +938,15 @@ static uint64_t __attribute__((ms_abi)) host_get_tick_count(void)
 	return tick_ms;
 }
 
-/* kernel32!Sleep(ms): nothing to yield to yet. It returns at once and says so in the log. */
+/* kernel32!Sleep(ms): with a scheduler under it the thread really stops, and the desktop thread
+ * gets the CPU; without one (the test bed) it returns at once, as it always did. */
 static uint64_t __attribute__((ms_abi)) host_sleep(uint64_t ms)
 {
+#ifndef HOST_TEST
+	sched_sleep_ns(ms * 1000000ULL);
+#else
 	(void)ms;
+#endif
 	return 0;
 }
 
@@ -2259,6 +2267,177 @@ static uint64_t __attribute__((ms_abi)) host_invalidate_rect(uint64_t hwnd, uint
 	return 1;                                /* the desktop repaints every window on its next frame */
 }
 
+/* ---------- the console: the whole screen, owned by one program ---------- */
+/*
+ * A text-mode program owns the screen and the keyboard, which is a different thing from a window.
+ * The kernel's console object (gui/sparkgui.c) is the one owner and it is the same object the
+ * Spark call gui.console reaches; these bindings are only the Windows names for it, so a program
+ * written for Windows and a program written for Emberix end up in the same console, with the same
+ * one-owner rule and the same Ctrl+Alt+F10 way out.
+ *
+ * Text is ASCII: a unit outside printable ASCII becomes '?', which is the same stance the paths
+ * take - a mangled character is worse than one that says it could not be carried.
+ */
+#ifdef HOST_TEST
+/* The test bed has no Cup, no console object and no GUI table: the console is a kernel thing, so
+ * every one of these answers the way a machine with no console would. */
+static uint64_t __attribute__((ms_abi)) host_alloc_console(void) { return 0; }
+static uint64_t __attribute__((ms_abi)) host_get_std_handle(uint64_t kind)
+{
+	(void)kind;
+	return 0;
+}
+static uint64_t __attribute__((ms_abi)) host_write_console_w(uint64_t h, uint64_t text,
+							     uint64_t chars, uint64_t wrote,
+							     uint64_t reserved)
+{
+	(void)h; (void)text; (void)chars; (void)reserved;
+	if (wrote)
+		*(uint32_t *)(uintptr_t)wrote = 0;
+	return 0;
+}
+static uint64_t __attribute__((ms_abi)) host_read_console_input_w(uint64_t h, uint64_t recs,
+								  uint64_t count, uint64_t read,
+								  uint64_t reserved)
+{
+	(void)h; (void)recs; (void)count; (void)reserved;
+	if (read)
+		*(uint32_t *)(uintptr_t)read = 0;
+	return 0;
+}
+static uint64_t __attribute__((ms_abi)) host_free_console(void) { return 0; }
+#else
+static uint32_t con_owner_id(void)
+{
+	struct cup *c = cup_current();
+	return c ? c->id : 0;
+}
+
+/* AllocConsole: 1 when this program now owns the screen, 0 when another program has it. The band
+ * is drawn from the console's own description; a program that wants a band of its own passes one
+ * with the gui.console call instead of this one. */
+static uint64_t __attribute__((ms_abi)) host_alloc_console(void)
+{
+	if (!spark_gui || !spark_gui->console)
+		return 0;
+	return spark_gui->console(con_owner_id(), 0, 0, NULL) > 0 ? 1 : 0;
+}
+
+/* GetStdHandle(kind): the console has one handle for reading and for writing, and it is 1. */
+static uint64_t __attribute__((ms_abi)) host_get_std_handle(uint64_t kind)
+{
+	(void)kind;
+	if (!spark_gui || !spark_gui->console)
+		return 0;
+	return con_owner_id() ? 1 : 0;
+}
+
+/* WriteConsoleW(handle, text, chars, &written, reserved): UTF-16 in, characters on the screen. */
+static uint64_t __attribute__((ms_abi)) host_write_console_w(uint64_t h, uint64_t text,
+							     uint64_t chars, uint64_t wrote,
+							     uint64_t reserved)
+{
+	char out[256];
+	uint64_t done = 0;
+	(void)reserved;
+	if (!spark_gui || !spark_gui->console_write || h != 1 || chars == 0 ||
+	    chars > (1ULL << 20))
+		return 0;
+	if (!con_owner_id())
+		return 0;                /* the screen is not this program's to write on */
+	if (gate_ok && !gate_ok(text, chars * 2))
+		return 0;
+	while (done < chars) {
+		size_t n = (chars - done) < sizeof(out) - 1 ? (size_t)(chars - done)
+							   : sizeof(out) - 1;
+		const uint16_t *w = (const uint16_t *)(uintptr_t)(text + done * 2);
+		for (size_t i = 0; i < n; i++)
+			out[i] = (w[i] >= 0x20 && w[i] < 0x7F) ? (char)w[i]
+							       : (w[i] == '\r' || w[i] == '\n' ||
+								  w[i] == '\b' || w[i] == '\t')
+									 ? (char)w[i] : '?';
+		out[n] = '\0';
+		if (!spark_gui->console_write(1, out))
+			break;
+		done += n;
+	}
+	if (wrote)
+		*(uint32_t *)(uintptr_t)wrote = (uint32_t)done;
+	return done == chars ? 1 : 0;
+}
+
+/* ReadConsoleInputW(handle, records, count, &read): one KEY_EVENT per call, and TRUE with zero
+ * records when nothing is waiting, which is what a console inside a desktop does. */
+static uint64_t __attribute__((ms_abi)) host_read_console_input_w(uint64_t h, uint64_t recs,
+								  uint64_t count, uint64_t read,
+								  uint64_t reserved)
+{
+	uint64_t value = 0;
+	uint32_t n = 0;
+	(void)reserved;
+	if (!spark_gui || !spark_gui->console_key || h != 1 || count == 0 || count > 1024)
+		return 0;
+	if (!con_owner_id())
+		return 0;
+	if (gate_ok && !gate_ok(recs, 20))
+		return 0;
+	int64_t kind = spark_gui->console_key(1, 0, &value);
+	if (kind < 0)
+		return 0;
+	if (kind == 1 || kind == 2) {
+		uint8_t rec[20];
+		uint16_t vk = 0, ch = 0;
+		for (size_t i = 0; i < sizeof(rec); i++)
+			rec[i] = 0;
+		if (kind == 1) {
+			ch = (uint16_t)(value & 0xFF);
+			if (ch >= 'a' && ch <= 'z')
+				vk = (uint16_t)(ch - 'a' + 'A');
+			else if (ch >= 0x20 && ch < 0x7F)
+				vk = ch;
+		} else {
+			/* enum kbd_special to a Windows virtual key, for the keys that matter */
+			switch ((uint32_t)value) {
+			case 1: vk = 0x0D; ch = 0x0D; break;    /* KBD_ENTER */
+			case 2: vk = 0x08; ch = 0x08; break;    /* KBD_BACKSPACE */
+			case 3: vk = 0x09; ch = 0x09; break;    /* KBD_TAB */
+			case 4: vk = 0x1B; ch = 0x1B; break;    /* KBD_ESC */
+			case 5: vk = 0x20; ch = 0x20; break;    /* KBD_SPACE */
+			case 6: vk = 0x26; break;               /* KBD_UP */
+			case 7: vk = 0x28; break;               /* KBD_DOWN */
+			case 8: vk = 0x25; break;               /* KBD_LEFT */
+			case 9: vk = 0x27; break;               /* KBD_RIGHT */
+			case 10: vk = 0x24; break;              /* KBD_HOME */
+			case 11: vk = 0x23; break;              /* KBD_END */
+			case 12: vk = 0x2E; break;              /* KBD_DELETE */
+			default: break;
+			}
+		}
+		rec[0] = 1;                     /* EventType = KEY_EVENT */
+		rec[4] = 1;                     /* bKeyDown = TRUE */
+		rec[8] = 1;                     /* wRepeatCount = 1 */
+		rec[10] = (uint8_t)(vk & 0xFF);
+		rec[11] = (uint8_t)(vk >> 8);
+		rec[14] = (uint8_t)(ch & 0xFF);
+		rec[15] = (uint8_t)(ch >> 8);
+		memcpy((void *)(uintptr_t)recs, rec, sizeof(rec));
+		n = 1;
+	}
+	if (read)
+		*(uint32_t *)(uintptr_t)read = n;
+	return 1;
+}
+
+/* FreeConsole: the whole screen goes back, band and all. */
+static uint64_t __attribute__((ms_abi)) host_free_console(void)
+{
+	if (!spark_gui || !spark_gui->console_release)
+		return 0;
+	return spark_gui->console_release(1) ? 1 : 0;
+}
+
+#endif /* HOST_TEST */
+
 static const struct win32_binding bindings[] = {
 	{ "user32.dll", "MessageBoxW", MSABI_CAST(host_message_box), "a Hearth dialog", 0 },
 	{ "user32.dll", "MessageBoxA", MSABI_CAST(host_message_box_a), "a Hearth dialog", 0 },
@@ -2274,7 +2453,15 @@ static const struct win32_binding bindings[] = {
 	{ "kernel32.dll", "ExitProcess", MSABI_CAST(host_exit_process), "ends the run", 0 },
 	{ "kernel32.dll", "GetCommandLineW", MSABI_CAST(host_get_command_line), "the program's name", 0 },
 	{ "kernel32.dll", "GetTickCount", MSABI_CAST(host_get_tick_count), "a monotonic count", 0 },
-	{ "kernel32.dll", "Sleep", MSABI_CAST(host_sleep), "returns at once", 0 },
+	{ "kernel32.dll", "Sleep", MSABI_CAST(host_sleep), "gives the CPU up for that long", 0 },
+	{ "kernel32.dll", "AllocConsole", MSABI_CAST(host_alloc_console),
+	  "the whole screen, if no other program has it", 0 },
+	{ "kernel32.dll", "GetStdHandle", MSABI_CAST(host_get_std_handle), "the console's handle, 1", 0 },
+	{ "kernel32.dll", "WriteConsoleW", MSABI_CAST(host_write_console_w),
+	  "UTF-16 characters on the screen", 0 },
+	{ "kernel32.dll", "ReadConsoleInputW", MSABI_CAST(host_read_console_input_w),
+	  "one KEY_EVENT, or TRUE with none waiting", 0 },
+	{ "kernel32.dll", "FreeConsole", MSABI_CAST(host_free_console), "the screen goes back", 0 },
 	{ "kernel32.dll", "GetLastError", MSABI_CAST(host_get_last_error), "the last error word", 0 },
 	{ "kernel32.dll", "SetLastError", MSABI_CAST(host_set_last_error), "sets it", 0 },
 	{ "kernel32.dll", "GetProcessHeap", MSABI_CAST(host_get_process_heap), "the one heap", 0 },

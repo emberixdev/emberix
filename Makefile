@@ -50,7 +50,7 @@ KSRC_C := $(wildcard kernel/*.c kernel/arch/x86_64/*.c kernel/console/*.c kernel
 KSRC_S := $(wildcard kernel/arch/x86_64/*.S)
 KOBJ := $(patsubst %.c,$(B)/%.o,$(KSRC_C)) $(patsubst %.S,$(B)/%.o,$(KSRC_S)) \
   $(B)/gen/shapes_builtin.o $(B)/gen/spark_table.o $(B)/gen/maps_builtin.o $(B)/gen/user_demo.o \
-  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/images_builtin.o \
+  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/images_builtin.o \
   $(B)/gen/font_ui.o $(B)/gen/icons_builtin.o $(B)/gen/cinder_apps_builtin.o
 
 # ---------- Shapes (compiled with the demo user "Sam") ----------
@@ -288,6 +288,27 @@ $(B)/testspin.pe: $(B)/wintest/spin.bin tools/mkpexe2.py
 $(B)/gen/testspin_bin.c: $(B)/testspin.pe tools/bin2c.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/bin2c.py $@ testspin=$(B)/testspin.pe
+
+# Conshell: the text shell, a PE like any other program. The version it prints comes from the
+# one header every version path reads, so the shell cannot claim a build the kernel is not.
+SHELL_VER := $(shell sed -n 's/^#define EMBERIX_VERSION *"\(.*\)"/\1/p' include/emberix/version.h)
+
+$(B)/wintest/conshell.o: tools/wintest/conshell.S include/emberix/version.h
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables -DEMBERIX_VER_STR='"$(SHELL_VER)"' $< -o $@
+
+$(B)/wintest/conshell.bin: $(B)/wintest/conshell.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/conshell.elf $<
+	objcopy -O binary -j .text -j .data $(B)/wintest/conshell.elf $@
+
+$(B)/conshell.pe: $(B)/wintest/conshell.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/conshell.bin kernel32.dll!WriteConsoleW \
+	  kernel32.dll!ReadConsoleInputW kernel32.dll!FreeConsole kernel32.dll!GetStdHandle \
+	  kernel32.dll!Sleep kernel32.dll!ExitProcess
+
+$(B)/gen/testconshell_bin.c: $(B)/conshell.pe tools/bin2c.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/bin2c.py $@ testconshell=$(B)/conshell.pe
 
 # GlCube: a PE that imports opengl32.dll and draws a turning cube through it.
 $(B)/wintest/glcube.o: tools/wintest/glcube.S

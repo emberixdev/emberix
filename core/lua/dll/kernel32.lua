@@ -35,8 +35,13 @@ map = {
     { name = "Sleep", action = "route", spark = "time.sleep" },
     { name = "GetTickCount64", action = "route", spark = "time.mono" },
 
-    -- the console the demo already prints to
-    { name = "WriteConsoleW", action = "route", spark = "sys.write" },
+    -- the console: a program asks for the screen the Windows way, and the provider behind each
+    -- name does the conversion (UTF-16 in, a count out, INPUT_RECORDs) that a route cannot.
+    { name = "AllocConsole", action = "synthesize", provider = "cup-console-alloc" },
+    { name = "GetStdHandle", action = "synthesize", provider = "cup-console-handle" },
+    { name = "WriteConsoleW", action = "synthesize", provider = "cup-console-write" },
+    { name = "ReadConsoleInputW", action = "synthesize", provider = "cup-console-read" },
+    { name = "FreeConsole", action = "synthesize", provider = "cup-console-free" },
     { name = "GetConsoleMode", action = "synthesize", provider = "cup-console" },
 
     -- process and module identity: answered by the personality, never a real NT process

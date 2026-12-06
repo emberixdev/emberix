@@ -15,4 +15,6 @@ void fbcon_clear(void);
 /* Keep the top `px` pixels for a band the system draws; the grid starts below it. Returns the
  * rows left. 0 restores the whole screen. */
 unsigned fbcon_set_top(unsigned px);
+unsigned fbcon_rows(void);
+unsigned fbcon_top(void);
 #endif

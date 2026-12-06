@@ -6,7 +6,7 @@
 
 /* The thunk forms. A comment on each says exactly what the bytes do. */
 #define THUNK_ROUTE_LEN 18
-#define THUNK_SYNTH_LEN 25
+#define THUNK_SYNTH_LEN 36
 #define THUNK_DENY_LEN  6
 
 const char *pe_load_err_str(enum pe_load_err e)

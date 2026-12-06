@@ -102,9 +102,10 @@ M.calls = {
 
   -- The console group: a program that owns the whole screen as characters instead of a window.
   -- One console at a time, owned by one Cup; a second ask gets 0. The keyboard goes to the
-  -- console while it is owned and F10 still leaves the desktop, so a console program can never
+  -- console while it is owned, and Ctrl+Alt+F10 is the kernel's escape whatever the program does,
+  -- so a console program can never
   -- take the machine away from the person at it. A Cup that dies holding one loses it.
-  { id = 57, name = "gui.console",    args = 2, rets = 1, cost = 1, cap = "cup" },
+  { id = 57, name = "gui.console",    args = 4, rets = 1, cost = 1, cap = "cup" },
   { id = 58, name = "con.write",      args = 3, rets = 1, cost = 1, cap = "cup" },
   { id = 59, name = "con.key",        args = 2, rets = 2, cost = 1, cap = "cup" },
   { id = 60, name = "con.release",    args = 1, rets = 0, cost = 1, cap = "cup" },

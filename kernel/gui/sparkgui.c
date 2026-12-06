@@ -18,6 +18,11 @@
 #include "theme.h"
 #include "surface.h"
 
+/* The band is drawn by conband.c, which needs the framebuffer and the file system, so a host
+ * build of this file has none and the hooks are weak. */
+extern void conband_show(const char *header) __attribute__((weak));
+extern void conband_hide(void) __attribute__((weak));
+
 #define SG_MAX_APPS 4
 #define SG_MAX_CMDS 64
 #define SG_TEXT_MAX 48
@@ -215,6 +220,7 @@ static int64_t sg_event(int64_t win, int64_t wait_ms, uint64_t *value)
 static struct {
 	bool owned;
 	uint32_t owner;
+	char header[384];                  /* the band description the owner asked for */
 	unsigned head, tail;
 	struct {
 		uint8_t kind;              /* 1 = a character, 2 = a special key */
@@ -222,7 +228,7 @@ static struct {
 	} key[SG_CON_KEYS];
 } con;
 
-static int64_t sg_console(uint32_t owner, int64_t cols, int64_t rows)
+static int64_t sg_console(uint32_t owner, int64_t cols, int64_t rows, const char *header)
 {
 	/* the grid is the console's own; a program that asks for a size gets the screen's */
 	(void)cols;
@@ -232,7 +238,17 @@ static int64_t sg_console(uint32_t owner, int64_t cols, int64_t rows)
 	con.owned = true;
 	con.owner = owner;
 	con.head = con.tail = 0;
-	console_clear();
+	con.header[0] = '\0';
+	if (header) {
+		size_t i = 0;
+		for (; header[i] && i < sizeof(con.header) - 1; i++)
+			con.header[i] = header[i];
+		con.header[i] = '\0';
+	}
+	if (conband_show)
+		conband_show(con.header);        /* the system's band, above the program's grid */
+	else
+		console_clear();
 	return 1;
 }
 
@@ -266,12 +282,17 @@ static bool sg_console_release(int64_t h)
 	con.owned = false;
 	con.owner = 0;
 	con.head = con.tail = 0;
+	if (conband_hide)
+		conband_hide();                  /* the whole screen goes back */
 	return true;
 }
 
 /* The window manager's side: is a console owned, feed it a key, or take it away from a Cup that
  * has died. A dead program must never keep the screen. */
 bool sparkgui_console_owned(void) { return con.owned; }
+
+/* The band description the owner asked for, or an empty string. The desktop draws it. */
+const char *sparkgui_console_header(void) { return con.header; }
 
 bool sparkgui_console_key(uint8_t kind, uint32_t value)
 {
@@ -297,6 +318,8 @@ void sparkgui_console_force_release(void)
 	con.owned = false;
 	con.owner = 0;
 	con.head = con.tail = 0;
+	if (conband_hide)
+		conband_hide();
 }
 
 void sparkgui_console_drop(uint32_t owner)
@@ -305,6 +328,8 @@ void sparkgui_console_drop(uint32_t owner)
 		con.owned = false;
 		con.owner = 0;
 		con.head = con.tail = 0;
+		if (conband_hide)
+			conband_hide();
 	}
 }
 

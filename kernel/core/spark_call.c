@@ -25,6 +25,7 @@
 #include "ntver.h"
 #include "sched.h"
 #include <emberix/spark_gui.h>
+#include "../arch/x86_64/cpu.h"
 
 #define API_SELECTOR_BIT   (1ULL << 63)
 /* A generated import thunk asks for a stand-in by name: rax = bit 62 | length, rdi = name. */
@@ -96,10 +97,238 @@ static struct spark_ret do_file_open(struct cup *c, uint64_t path_ptr, uint64_t 
 	return ret(SPARK_E_UNSUPPORTED, 0);
 }
 
+/* ---- the console, as a Windows program sees it ---- */
+/*
+ * A program that owns the screen asks for it the Windows way: AllocConsole, then WriteConsoleW
+ * and ReadConsoleInputW, then FreeConsole. Those are not the shape of the console's own Spark
+ * calls - Win32 hands text over as UTF-16 and wants a count written back, and it reads
+ * INPUT_RECORDs - so each name gets a provider here that does the conversion in the kernel. The
+ * program sees the Windows contract; the console stays one thing with one owner.
+ */
+#define CON_UNITS 128                     /* UTF-16 units copied out of the Cup at a time */
+#define CON_BYTES 512                     /* their worst-case UTF-8, plus the NUL */
+#define INPUT_RECORD_SIZE 20              /* KEY_EVENT record on x64: 4 + 16 */
+
+/* The GUI's console owner, or 0. Weak: a host build of this file has no window manager. */
+extern unsigned sparkgui_console_owner(void) __attribute__((weak));
+
+static bool prov_is(const char *name, size_t len, const char *want, size_t want_len)
+{
+	return len == want_len && memcmp(name, want, len) == 0;
+}
+
+/* UTF-16LE to UTF-8. An unpaired surrogate becomes '?': a program that hands over broken text
+ * gets a replacement character, not a kernel fault. */
+static size_t u16_to_utf8(const uint16_t *w, size_t n, char *out)
+{
+	size_t o = 0;
+	for (size_t i = 0; i < n; i++) {
+		uint32_t cp = w[i];
+		if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n &&
+		    w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+			cp = 0x10000u + ((cp - 0xD800u) << 10) + (w[i + 1] - 0xDC00u);
+			i++;
+		} else if (cp >= 0xD800 && cp <= 0xDFFF) {
+			cp = '?';
+		}
+		if (cp < 0x80) {
+			out[o++] = (char)cp;
+		} else if (cp < 0x800) {
+			out[o++] = (char)(0xC0 | (cp >> 6));
+			out[o++] = (char)(0x80 | (cp & 0x3F));
+		} else if (cp < 0x10000) {
+			out[o++] = (char)(0xE0 | (cp >> 12));
+			out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+			out[o++] = (char)(0x80 | (cp & 0x3F));
+		} else {
+			out[o++] = (char)(0xF0 | (cp >> 18));
+			out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+			out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+			out[o++] = (char)(0x80 | (cp & 0x3F));
+		}
+	}
+	out[o] = '\0';
+	return o;
+}
+
+/* The virtual-key code for an ordinary character, the way a console program expects one:
+ * letters are their uppercase code, digits and space are themselves, anything else has none. */
+static uint16_t vk_for_char(char ch)
+{
+	if (ch >= 'a' && ch <= 'z')
+		return (uint16_t)(ch - 'a' + 'A');
+	if (ch >= 'A' && ch <= 'Z')
+		return (uint16_t)ch;
+	if (ch >= '0' && ch <= '9')
+		return (uint16_t)ch;
+	if (ch == ' ')
+		return 0x20;
+	return 0;
+}
+
+/* A special key, as enum kbd_special (kernel/gui/kbd.h) and as a Windows virtual key. */
+static uint16_t vk_for_special(uint32_t k)
+{
+	switch (k) {
+	case 1: return 0x0D;              /* KBD_ENTER */
+	case 2: return 0x08;              /* KBD_BACKSPACE */
+	case 3: return 0x09;              /* KBD_TAB */
+	case 4: return 0x1B;              /* KBD_ESC */
+	case 5: return 0x20;              /* KBD_SPACE */
+	case 6: return 0x26;              /* KBD_UP */
+	case 7: return 0x28;              /* KBD_DOWN */
+	case 8: return 0x25;              /* KBD_LEFT */
+	case 9: return 0x27;              /* KBD_RIGHT */
+	case 10: return 0x24;             /* KBD_HOME */
+	case 11: return 0x23;             /* KBD_END */
+	case 12: return 0x2E;             /* KBD_DELETE */
+	case 13: return 0x21;             /* KBD_PAGEUP */
+	case 14: return 0x22;             /* KBD_PAGEDOWN */
+	case 15: return 0x5B;             /* KBD_SUPER: the left Windows key */
+	case 16: return 0x70;             /* KBD_F1 */
+	case 17: return 0x71;
+	case 18: return 0x72;
+	case 19: return 0x73;
+	case 20: return 0x74;
+	case 21: return 0x75;
+	case 22: return 0x76;
+	case 23: return 0x77;
+	case 24: return 0x78;
+	case 25: return 0x79;             /* KBD_F10 */
+	case 26: return 0x7A;
+	case 27: return 0x7B;             /* KBD_F12 */
+	default: return 0;
+	}
+}
+
+/* The character a special key also carries, as a console key event does. */
+static uint16_t char_for_special(uint32_t k)
+{
+	switch (k) {
+	case 1: return 0x0D;              /* Enter */
+	case 2: return 0x08;              /* Backspace */
+	case 3: return 0x09;              /* Tab */
+	case 4: return 0x1B;              /* Esc */
+	case 5: return 0x20;              /* Space */
+	default: return 0;
+	}
+}
+
+/* AllocConsole: the console's one handle, or 0 when another Cup already owns the screen. */
+static struct spark_ret do_con_alloc(struct cup *c)
+{
+	if (!spark_gui || !spark_gui->console)
+		return ret(SPARK_E_UNSUPPORTED, 0);
+	return ret(spark_gui->console(c->id, 0, 0, NULL) > 0 ? 1 : 0, 0);
+}
+
+/* GetStdHandle(kind): the console has one handle for in and out, and it is 1. */
+static struct spark_ret do_con_handle(struct cup *c)
+{
+	if (!spark_gui || !spark_gui->console)
+		return ret(SPARK_E_UNSUPPORTED, 0);
+	if (!sparkgui_console_owner || sparkgui_console_owner() != c->id)
+		return ret(0, 0);            /* no console, or not this Cup's: the handle is NULL */
+	return ret(1, 0);
+}
+
+/* WriteConsoleW(handle, text, chars, &written, reserved). The text is UTF-16 in the Cup; it
+ * goes out as bytes, in pieces, because the console takes a bounded string per call. */
+static struct spark_ret do_con_write(struct cup *c, uint64_t h, uint64_t buf, uint64_t chars,
+				     uint64_t written_ptr)
+{
+	uint16_t w[CON_UNITS];
+	char out[CON_BYTES];
+	uint64_t done = 0;
+	uint32_t wrote = 0;
+	if (!spark_gui || !spark_gui->console_write)
+		return ret(SPARK_E_UNSUPPORTED, 0);
+	if (h != 1 || chars == 0 || chars > (1ULL << 20))
+		return ret(SPARK_E_INVALID, 0);
+	if (sparkgui_console_owner && sparkgui_console_owner() != c->id)
+		return ret(SPARK_E_PROHIBITED, 0);    /* someone else's screen is not this Cup's to write on */
+	while (done < chars) {
+		size_t n = (chars - done) < CON_UNITS ? (size_t)(chars - done) : CON_UNITS;
+		if (!cup_copy_in(c, w, buf + done * 2, n * 2))
+			return ret(SPARK_E_PROHIBITED, 0);
+		u16_to_utf8(w, n, out);
+		if (!spark_gui->console_write(1, out))
+			break;
+		done += n;
+	}
+	wrote = (uint32_t)done;
+	if (written_ptr && !cup_copy_out(c, written_ptr, &wrote, sizeof(wrote)))
+		return ret(SPARK_E_PROHIBITED, 0);
+	return ret(done == chars ? 1 : 0, 0);
+}
+
+/* ReadConsoleInputW(handle, records, count, &read): one key event per call, and TRUE with zero
+ * records when there is nothing waiting - which is what a console in a desktop does. */
+static struct spark_ret do_con_read(struct cup *c, uint64_t h, uint64_t rec_ptr, uint64_t count,
+				    uint64_t read_ptr)
+{
+	uint64_t value = 0;
+	uint32_t n = 0;
+	if (!spark_gui || !spark_gui->console_key)
+		return ret(SPARK_E_UNSUPPORTED, 0);
+	if (h != 1 || count == 0 || count > 1024)
+		return ret(SPARK_E_INVALID, 0);
+	if (sparkgui_console_owner && sparkgui_console_owner() != c->id)
+		return ret(SPARK_E_PROHIBITED, 0);
+	int64_t kind = spark_gui->console_key(1, 0, &value);
+	if (kind < 0)
+		return ret(SPARK_E_BAD_HANDLE, 0);
+	if (kind == 1 || kind == 2) {
+		uint8_t rec[INPUT_RECORD_SIZE];
+		uint16_t vk = 0, ch = 0;
+		for (size_t i = 0; i < sizeof(rec); i++)
+			rec[i] = 0;
+		if (kind == 1) {
+			ch = (uint16_t)(value & 0xFF);
+			vk = vk_for_char((char)ch);
+		} else {
+			vk = vk_for_special((uint32_t)value);
+			ch = char_for_special((uint32_t)value);
+		}
+		rec[0] = 1;                       /* EventType = KEY_EVENT */
+		rec[4] = 1;                       /* bKeyDown = TRUE */
+		rec[8] = 1;                       /* wRepeatCount = 1 */
+		rec[10] = (uint8_t)(vk & 0xFF);
+		rec[11] = (uint8_t)(vk >> 8);
+		rec[14] = (uint8_t)(ch & 0xFF);
+		rec[15] = (uint8_t)(ch >> 8);
+		if (!cup_copy_out(c, rec_ptr, rec, sizeof(rec)))
+			return ret(SPARK_E_PROHIBITED, 0);
+		n = 1;
+	}
+	if (read_ptr && !cup_copy_out(c, read_ptr, &n, sizeof(n)))
+		return ret(SPARK_E_PROHIBITED, 0);
+	return ret(1, 0);
+}
+
+/* FreeConsole: the whole screen goes back, band and all. */
+static struct spark_ret do_con_free(void)
+{
+	if (!spark_gui || !spark_gui->console_release)
+		return ret(SPARK_E_UNSUPPORTED, 0);
+	return ret(spark_gui->console_release(1) ? 1 : 0, 0);
+}
+
 /* Stand-ins that exist only inside the cup: values the personality answers with, so no
  * process, no registry and no window manager has to exist for a program to ask about itself. */
-static struct spark_ret do_synthesize(struct cup *c, const char *name, size_t len)
+static struct spark_ret do_synthesize(struct cup *c, const char *name, size_t len, uint64_t a1,
+				      uint64_t a2, uint64_t a3, uint64_t a4)
 {
+	if (prov_is(name, len, "cup-console-alloc", sizeof("cup-console-alloc") - 1))
+		return do_con_alloc(c);
+	if (prov_is(name, len, "cup-console-handle", sizeof("cup-console-handle") - 1))
+		return do_con_handle(c);
+	if (prov_is(name, len, "cup-console-write", sizeof("cup-console-write") - 1))
+		return do_con_write(c, a1, a2, a3, a4);
+	if (prov_is(name, len, "cup-console-read", sizeof("cup-console-read") - 1))
+		return do_con_read(c, a1, a2, a3, a4);
+	if (prov_is(name, len, "cup-console-free", sizeof("cup-console-free") - 1))
+		return do_con_free();
 	if (len == 9 && !memcmp(name, "cup-clock", 9))          /* GetTickCount64: ms since boot */
 		return ret(0, eclock_monotonic_ns() / 1000000ULL);
 	if (len == 7 && !memcmp(name, "cup-env", 7))            /* an empty environment for now */
@@ -152,6 +381,12 @@ struct spark_ret spark_dispatch(struct cup *c, unsigned id, uint64_t a0, uint64_
 		if (!eclock_now(&t))
 			return ret(SPARK_E_UNSUPPORTED, 0);
 		return ret(t.sec, t.nsec);
+	}
+	case SPARK_TIME_SLEEP: {
+		/* (milliseconds, nanoseconds): a program that waits gives the CPU up */
+		uint64_t ns = a0 * 1000000ULL + a1;
+		sched_sleep_ns(ns);
+		return ret(SPARK_E_OK, 0);
 	}
 	case SPARK_TIME_MONO:
 		return ret(0, eclock_monotonic_ns());
@@ -209,9 +444,17 @@ struct spark_ret spark_dispatch(struct cup *c, unsigned id, uint64_t a0, uint64_
 		return ret(kind, value);
 	}
 	case SPARK_GUI_CONSOLE: {
+		char header[384];
 		if (!spark_gui || !spark_gui->console)
 			return ret(SPARK_E_UNSUPPORTED, 0);
-		int64_t h = spark_gui->console(c->id, (int64_t)a0, (int64_t)a1);
+		header[0] = '\0';
+		if (a3) {
+			if (a3 > sizeof(header) - 1 || !cup_copy_in(c, header, a2, a3))
+				return ret(SPARK_E_INVALID, 0);
+			header[a3] = '\0';
+		}
+		int64_t h = spark_gui->console(c->id, (int64_t)a0, (int64_t)a1,
+					       a3 ? header : NULL);
 		/* another Cup has it: that is policy, not a failure to allocate */
 		return h > 0 ? ret(h, 0) : ret(SPARK_E_PROHIBITED, 0);
 	}
@@ -274,7 +517,7 @@ struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64
 			return ret(SPARK_E_PROHIBITED, 0);
 		prov[len] = '\0';
 		c->synthesized++;
-		return do_synthesize(c, prov, len);
+		return do_synthesize(c, prov, len, a1, a2, a3, a4);
 	}
 	if (sel & API_SELECTOR_BIT) {
 		char name[96];
@@ -291,7 +534,7 @@ struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64
 			return ret(SPARK_E_PROHIBITED, 0);
 		case APIMAP_SYNTH:
 			c->synthesized++;
-			return do_synthesize(c, r.detail, r.detail_len);
+			return do_synthesize(c, r.detail, r.detail_len, a1, a2, a3, a4);
 		default: {
 			if (!r.spark)
 				return ret(SPARK_E_INVALID, 0);

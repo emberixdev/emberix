@@ -69,6 +69,8 @@ struct thread *thread_create_raw(const char *name, uint8_t kind);
 void sched_ready(struct thread *t);
 void sched_block(void);
 void sched_wake(struct thread *t);
+/* Blocks the calling thread until `ns` has passed. The timer tick wakes it. */
+void sched_sleep_ns(uint64_t ns);
 /* Hands the CPU to the next ready thread. Safe from a thread and from an interrupt. */
 void sched_yield(void);
 /* Timer tick: accounting, sleeping threads, and preemption. */
