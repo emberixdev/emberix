@@ -1198,10 +1198,18 @@ void glapi_host_thunk_reset(void)
 
 void *glapi_host_thunk(void *handler, int slot)
 {
-	if (slot < 0 || slot > 127)
+	/* The page holds GLAPI_THUNK_SLOTS stubs of GLAPI_THUNK_STRIDE bytes each. The limit used to
+	 * be a literal 127, which was the old binding table's last index and not its capacity: the
+	 * console's five bindings pushed five opengl32 entries off the end, their stubs came back
+	 * NULL, and a PE load reported it as a missing import rather than as a full table. */
+	if (slot < 0 || slot >= GLAPI_THUNK_SLOTS) {
+		/* No message here: this file has no stdio in the test bed. The caller names the import
+		 * it could not bind, and says the stub page was the reason (win32_run does). */
 		return NULL;
+	}
 	if (!thunk_page) {
-		thunk_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+		thunk_page = mmap(NULL, (size_t)GLAPI_THUNK_SLOTS * GLAPI_THUNK_STRIDE,
+				  PROT_READ | PROT_WRITE | PROT_EXEC,
 				  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (thunk_page == MAP_FAILED) {
 			thunk_page = NULL;
@@ -1210,7 +1218,7 @@ void *glapi_host_thunk(void *handler, int slot)
 	}
 	/* 32 bytes a slot, and both addresses absolute: the page and the kernel's text can be
 	 * further apart than a 32-bit jump reaches, which a relative jump here got wrong. */
-	uint8_t *p = thunk_page + 32 * slot;
+	uint8_t *p = thunk_page + (size_t)GLAPI_THUNK_STRIDE * slot;
 	uint64_t h = (uint64_t)(uintptr_t)handler;
 	uint64_t t = (uint64_t)(uintptr_t)gl_tramp_common;
 	p[0] = 0x49;                       /* movabs $handler,%r11 */

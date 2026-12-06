@@ -54,6 +54,13 @@ void glapi_texture_state(unsigned name, int *levels, int *mip_filter, int *filte
 /* How many triangles took the textured path (a diagnostic for the tests). */
 unsigned glapi_tex_draws(void);
 
+/* How many of the host test bed's OpenGL stubs exist: one per Win32 binding slot, because
+ * win32.c hands glapi_host_thunk the binding's index. The table is 131 entries today, so this is
+ * the page's capacity and not a guess; win32.c asserts its binding table fits inside it, which is
+ * what turns "one more binding" from a silent NULL into a build error. */
+#define GLAPI_THUNK_STRIDE 32
+#define GLAPI_THUNK_SLOTS  2048
+
 #ifdef HOST_TEST
 /* A stub that spills xmm0-xmm3 for `handler` and jumps to the shared trampoline: the host test
  * bed's half of the calling convention above. `slot` picks one 32-byte place in a page of them,

@@ -76,6 +76,12 @@ static void read_name(const uint8_t *image, size_t size, const struct pe_image *
 /* How many imports one image may have. A hand-written test program uses about 32; a real GL
  * program imports a good many more, and a silent truncation here would leave IAT entries pointing
  * at nothing, so the number is stated once and the loader refuses to bind past it. */
+/*
+ * How many imports one program may have. walk_imports stops when the list is full, so a program
+ * with more would load with IAT slots nobody wrote - a call through address 0 much later, with
+ * nothing in the log to say why. Every caller therefore treats "the list is full" as a refusal
+ * with a name, which is the only honest reading of a table that small.
+ */
 #define WIN32_MAX_IMPORTS 48
 
 static unsigned walk_imports(const uint8_t *image, size_t size, const struct pe_image *img,
@@ -153,6 +159,14 @@ bool win32_check_imports(const uint8_t *image, size_t size, struct win32_import_
 		return false;
 	struct win32_import list[WIN32_MAX_IMPORTS];
 	out->declared = walk_imports(image, size, &img, list, WIN32_MAX_IMPORTS);
+	if (out->declared >= WIN32_MAX_IMPORTS) {
+		/* the list filled before the image ran out: the imports past it were never looked at,
+		 * and this says so rather than reporting a program that has no such import */
+		out->unresolved++;
+		snprintf(out->first_missing, sizeof(out->first_missing), "more than %d imports",
+			 WIN32_MAX_IMPORTS);
+		return true;
+	}
 	for (unsigned i = 0; i < out->declared; i++) {
 		if (host_import_thunk(list[i].dll, list[i].name)) {
 			out->resolved++;
@@ -218,6 +232,10 @@ bool win32_load(const uint8_t *image, size_t size, struct win32_result *out)
 	}
 	struct win32_import list[WIN32_MAX_IMPORTS];
 	out->imports = walk_imports(image, size, &img, list, WIN32_MAX_IMPORTS);
+	if (out->imports >= WIN32_MAX_IMPORTS) {
+		snprintf(out->failed, sizeof(out->failed), "more than %d imports", WIN32_MAX_IMPORTS);
+		return false;
+	}
 	out->base = img.image_base;
 	out->entry = img.image_base + img.entry_rva;
 	out->loaded = true;
@@ -2596,6 +2614,17 @@ static const struct win32_binding bindings[] = {
 
 #define BINDING_COUNT (sizeof(bindings) / sizeof(bindings[0]))
 
+/*
+ * Two capacities this table has to fit inside, checked when the kernel is built rather than
+ * noticed when a program will not load. The first is the host test bed's stub page: one 32-byte
+ * stub per binding, handed out by index. The second is the gate's selector window: a stub's
+ * selector is W32_SEL_BASE + index, and syscall_dispatch claims 0x10000..0x10FFF for it.
+ */
+_Static_assert(BINDING_COUNT <= GLAPI_THUNK_SLOTS,
+	       "the Win32 binding table has more entries than the test bed's OpenGL stub page holds");
+_Static_assert(BINDING_COUNT + 2 <= 0xFFFu,
+	       "the Win32 binding table outgrew the gate's selector window (0x10000..0x10FFF)");
+
 /* ---- DLLs written in Cinder: each translated export gets one ms_abi stub that passes its four
  * argument registers to the translator. The slot number is fixed per stub, so no state is shared. */
 #define LT_STUB(n) static uint64_t __attribute__((ms_abi)) lt_stub##n(uint64_t a, uint64_t b, \
@@ -2769,6 +2798,10 @@ bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
 	struct win32_import list[WIN32_MAX_IMPORTS];
 	unsigned n = walk_imports(image, size, &img, list, WIN32_MAX_IMPORTS);
 	out->imports = n;
+	if (n >= WIN32_MAX_IMPORTS) {
+		snprintf(out->failed, sizeof(out->failed), "more than %d imports", WIN32_MAX_IMPORTS);
+		return false;
+	}
 	dbg_bind_count = 0;
 	for (unsigned i = 0; i < n; i++) {
 		uint64_t thunk = host_import_thunk(list[i].dll, list[i].name);
@@ -2791,8 +2824,13 @@ bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
 		}
 		if (!thunk || list[i].iat_rva + 8 > span) {
 			out->denied++;
-			snprintf(out->failed, sizeof(out->failed), "%.16s!%.40s", list[i].dll,
-				 list[i].name[0] ? list[i].name : "#ordinal");
+			/* A name that is in the table but has no thunk is not a missing API: in the test
+			 * bed it means the stub page had no slot left, so the message says which it is
+			 * instead of sending the next person after a function that is right there. */
+			bool bound = win32_import_note(list[i].dll, list[i].name) != NULL;
+			snprintf(out->failed, sizeof(out->failed), "%.12s!%.20s%s", list[i].dll,
+				 list[i].name[0] ? list[i].name : "#ordinal",
+				 bound ? " (bound, no stub slot left)" : "");
 			exec_free(mem, span);
 			return false;
 		}
