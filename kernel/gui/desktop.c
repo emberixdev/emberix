@@ -498,6 +498,9 @@ static void desktop_start_clicked(void)
  * same program work, so what is broken is the raw Spark call from ring 3 once the desktop is
  * running, not the shell. Put the call back at the end of desktop_run's set-up when that is fixed.
  */
+extern uint32_t apic_timer_lvt(void);
+extern uint32_t apic_timer_count(void);
+extern bool apic_in_service(uint8_t vec);
 extern bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
 
 static void launch_console_shell(void)
@@ -534,10 +537,16 @@ static void launch_console_shell(void)
 		size_t ssz = sp >= 0 ? vfs_size(sp) : 0;
 		if (sp >= 0 && ssz > 0x404)
 			vfs_read(sp, 0x400, sb, 4);
+		uint64_t fl;
+		__asm__ volatile("pushfq; popq %0" : "=r"(fl));
 		kprintf("[probe] onespark.exe %u bytes, code at 0x400: %02x %02x %02x %02x; "
 			"spin.exe %u bytes, code: %02x %02x %02x %02x\n",
 			(unsigned)size, blob[0x400], blob[0x401], blob[0x402], blob[0x403],
 			(unsigned)ssz, sb[0], sb[1], sb[2], sb[3]);
+		kprintf("[probe] before launch: vector 0x40 in service %d, timer count 0x%x, "
+			"LVT 0x%x, IF %d\n", (int)apic_in_service(0x40),
+			(unsigned)apic_timer_count(), (unsigned)apic_timer_lvt(),
+			(int)((fl >> 9) & 1));
 	}
 	char why[64];
 	if (!win32_start_in_cup(blob, size, why, sizeof(why))) {

@@ -66,6 +66,16 @@ void interrupt_dispatch(struct trapframe *tf)
 		}
 		exception_panic(tf);
 	}
+	/* Every exit from an interrupt passes this point - the normal return, and the two that
+	 * never return (a Cup killed on the next interrupt, a ring 3 fault). The local APIC timer's
+	 * end-of-interrupt is sent here, before any of them can leave, because a vector left in
+	 * service blocks itself and every lower priority: the timer stops, the keyboard still
+	 * arrives, and every thread created afterwards never gets a tick. That is exactly what the
+	 * deliberate-kill path did - it ended the Cup's thread from inside the timer interrupt, so
+	 * timer_irq never ran and no EOI was ever sent. The gates are interrupt gates, so IF is
+	 * clear from entry to iretq and nothing can nest between this and the handler. */
+	if (tf->vector == APIC_TIMER_VECTOR)
+		apic_eoi();
 	/* A Cup that has been asked to stop is ended here, on the next interrupt that finds it running
 	 * in its own code - CPL 3, the same condition a fault uses. That condition matters: the
 	 * teardown exits the current thread, so it is only correct when the interrupted thread is the

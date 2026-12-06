@@ -30,6 +30,21 @@ static inline void lwrite(uint32_t off, uint32_t v) { lapic[off / 4] = v; }
 bool apic_ready(void) { return ready; }
 uint32_t apic_id(void) { return ready ? (lread(LAPIC_ID) >> 24) & 0xFF : 0; }
 void apic_eoi(void) { if (ready) lwrite(LAPIC_EOI, 0); }
+
+/* Probes: the in-service bit for a vector (LAPIC_ISR, 0x100..0x170) and the timer's live
+ * count. A vector left in service blocks its own priority and lower, and no other code can
+ * send that EOI afterwards, so this is the first thing to read when one interrupt stops and
+ * a higher-priority one still arrives. */
+bool apic_in_service(uint8_t vec)
+{
+	if (!ready)
+		return false;
+	uint32_t word = lread(0x100 + (uint32_t)(vec / 32) * 0x10);
+	return (word >> (vec % 32)) & 1u;
+}
+
+uint32_t apic_timer_count(void) { return ready ? lread(0x390) : 0; }
+uint32_t apic_timer_lvt(void) { return ready ? lread(LAPIC_LVT_TIMER) : 0; }
 uint64_t timer_ticks(void) { return ticks; }
 
 bool apic_init(uint64_t lapic_base)
@@ -114,7 +129,7 @@ const char *timer_start(uint32_t hz, uint64_t tsc_khz)
 void timer_irq(uint8_t vector)
 {
 	if (vector == APIC_TIMER_VECTOR) {
-		apic_eoi();
+		/* the EOI is sent by interrupt_dispatch, which every exit passes */
 	} else if (vector == PIC_IRQ0_VECTOR) {
 		outb(0x20, 0x20);                                       /* PIC end of interrupt */
 	} else {
