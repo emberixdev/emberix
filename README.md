@@ -12,14 +12,14 @@ system is described by a **Shape**.
 
 ## Read this first: what has and has not been booted
 
-**The current version, 0.5.26-m5, is host-tested only. It has not been booted, in an emulator
+**The current version, 0.5.27-m5, is host-tested only. It has not been booted, in an emulator
 or on hardware.** The build sandbox it is written in has no QEMU, so the project owner boots
 builds separately and reports back.
 
 - **Booted under QEMU:** 0.3.0-m3, 0.4.0-m4, 0.4.1-m4, 0.4.5-m4 and 0.5.7-m5.
 - **0.5.7-m5 reached the desktop**, which looked right, but **the mouse did not work**. That
   is the last build known to have booted.
-- **Not booted:** everything after 0.5.7, including 0.5.25-m5, 0.5.26-m5 and the current tree. The
+- **Not booted:** everything after 0.5.7, including 0.5.25-m5, 0.5.26-m5, 0.5.27-m5 and the current tree. The
   features listed below as working were added after that boot, and are proven only by host tests.
 - The host tests are real: `make test` runs 62 suites and about 3.9 million checks, all passing.
 - The screenshots below are rendered by the host test code, not captured from a running machine.
@@ -48,7 +48,7 @@ builds separately and reports back.
 
 ## What is not done
 
-- **Win32 coverage is tiny.** 19 of the 520 functions that Firefox 2.0.0.20 imports exist
+- **Win32 coverage is tiny.** 51 of the 520 Windows functions that Firefox 2.0.0.20 imports are bound
   (`docs/FIREFOX-GAP.md`). Programs are notepad-class: no relocations, no TLS directory, and a
   128 KiB size limit.
 - **No TLS**, so `https` is refused by name. No IPv6.
@@ -61,7 +61,11 @@ builds separately and reports back.
 
 ## Screenshots
 
-All five are rendered on the host by the Emberix desktop code from the 0.5.26-m5 tree. None of them is captured from a booted machine, and nothing here has been booted.
+All six are rendered on the host by the Emberix desktop code from the 0.5.27-m5 tree. None of them is captured from a booted machine, and nothing here has been booted.
+
+![Desktop](docs/screenshots/desktop.png)
+
+The desktop with the Emberix mark on the wallpaper, rendered on the host and not booted.
 
 ![Start menu](docs/screenshots/start-menu.png)
 
@@ -89,6 +93,8 @@ A checkered flag with EMBER on a pale band. There is no flame in it. The header 
 version; the flat version is used at small sizes. See `docs/BRAND.md`. The word is EMBER wherever
 it fits, and EMBR or EMR only where the space cannot take the full word. It never shrinks to fit.
 
+The mark also sits on the desktop wallpaper. It is drawn by the same code that renders the mark assets, not blitted from a plate, so it flutters at any desktop size and picks up its ink from whatever wallpaper is behind it.
+
 | size | word | files in `media/mark/` |
 | --- | --- | --- |
 | 256 px and 512 px | EMBER | `mark-256.png`, `mark-512.png` (flat), `mark-256-wave.png`, `mark-512-wave.png` (waving) |
@@ -111,7 +117,7 @@ make run        # boot the UEFI path (needs OVMF; or OVMF=/path/OVMF.fd)
 `make run-bios` runs this, which is the command to use with the release image too:
 
 ```sh
-qemu-system-x86_64 -drive format=raw,file=emberix-0.5.26-m5.img -m 256M -serial stdio -no-reboot -display gtk
+qemu-system-x86_64 -drive format=raw,file=emberix-0.5.27-m5.img -m 256M -serial stdio -no-reboot -display gtk
 ```
 
 The image is a raw 1 MiB disk image. Everything also prints to the serial port.
