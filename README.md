@@ -12,16 +12,16 @@ system is described by a **Shape**.
 
 ## Read this first: what has and has not been booted
 
-**The current version, 0.5.27-m5, is host-tested only. It has not been booted, in an emulator
+**The current version, 0.5.28-m5, is host-tested only. It has not been booted, in an emulator
 or on hardware.** The build sandbox it is written in has no QEMU, so the project owner boots
 builds separately and reports back.
 
 - **Booted under QEMU:** 0.3.0-m3, 0.4.0-m4, 0.4.1-m4, 0.4.5-m4 and 0.5.7-m5.
 - **0.5.7-m5 reached the desktop**, which looked right, but **the mouse did not work**. That
   is the last build known to have booted.
-- **Not booted:** everything after 0.5.7, including 0.5.25-m5, 0.5.26-m5, 0.5.27-m5 and the current tree. The
+- **Not booted:** everything after 0.5.7, including 0.5.25-m5, 0.5.26-m5, 0.5.27-m5, 0.5.28-m5 and the current tree. The
   features listed below as working were added after that boot, and are proven only by host tests.
-- The host tests are real: `make test` runs 62 suites and about 3.9 million checks, all passing.
+- The host tests are real: `make test` runs 68 test binaries, all passing.
 - The screenshots below are rendered by the host test code, not captured from a running machine.
 - If you boot it and something fails, that is expected news. Please open an issue with the
   serial output.
@@ -52,11 +52,17 @@ builds separately and reports back.
   (`docs/FIREFOX-GAP.md`). Programs are notepad-class: no relocations, no TLS directory, and a
   128 KiB size limit.
 - **No TLS**, so `https` is refused by name. No IPv6.
-- **Files are small and live in memory.** The filesystem is a RAM tree of 96 nodes, 20 of them
+- **The system tree is still in memory.** It is a RAM tree of 96 nodes, 20 of them
   user-written files of up to 10 KiB each, and nothing survives a reboot.
+- **Storage is new and host-tested only.** A block layer, an ATA PIO driver, MBR partition
+  parsing (GPT is refused, not misparsed) and a read-only FAT12/16/32 driver exist, with mount
+  so a volume appears in the system tree. They are proven on the host against real images made
+  by `mkfs.fat` and `mtools` (a FAT12 floppy, a 16 MB FAT16 and a 64 MB FAT32). No disk has been
+  mounted on real hardware, there is no FAT write support, and NTFS is not started. See
+  `docs/STORAGE.md`.
 - The 1 MiB `wget` acceptance download has not been run, and no transfer long enough to move
   the TCP window has been tested (the host test body is 200 bytes).
-- No SMP, no real disk driver, no audio playback, no GL mipmaps or linear filtering.
+- No SMP, no audio playback, no GL mipmaps or linear filtering.
 - Details and the full running record are in `docs/STATUS.md`.
 
 ## Screenshots
@@ -117,7 +123,7 @@ make run        # boot the UEFI path (needs OVMF; or OVMF=/path/OVMF.fd)
 `make run-bios` runs this, which is the command to use with the release image too:
 
 ```sh
-qemu-system-x86_64 -drive format=raw,file=emberix-0.5.27-m5.img -m 256M -serial stdio -no-reboot -display gtk
+qemu-system-x86_64 -drive format=raw,file=emberix-0.5.28-m5.img -m 256M -serial stdio -no-reboot -display gtk
 ```
 
 The image is a raw 1 MiB disk image. Everything also prints to the serial port.
