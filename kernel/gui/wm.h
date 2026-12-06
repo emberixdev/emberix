@@ -146,7 +146,9 @@ unsigned wm_content_cols(const struct wm_window *w);
 void wm_set_start(const char *label, const struct image *icon);
 void wm_set_clock(const char *text);
 void wm_set_title_icon(const struct image *icon);
-void wm_set_desktop_logo(const struct image *img);
+/* Where the watermark on the wallpaper goes: the mark, mid-flutter, in the middle of the free
+ * desktop. False on a screen too small to carry one. The drawing and the tests share this box. */
+bool wm_desktop_mark_rect(int screen_w, int screen_h, int *x, int *y, int *size);
 
 /* What the shell asks the manager to draw in the two bars. */
 void wm_set_status(const char *text);

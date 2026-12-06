@@ -1196,3 +1196,81 @@ and a clean re-load in a fresh address space.
 
 *Test:* `test_gui` (373 checks) still passes with the badge and the watermark on the waving path;
 the flat mark's checks are unchanged, because `mark_draw()` is `mark_draw_impl(..., amp = 0)`.
+
+## 17. Win32 memory, strings and identity, reached by a real program
+
+*Fixed:*
+- Nineteen kernel32 imports Firefox needs were unbound: the heap quartet, the global and local
+  allocators, the last-error pair, `lstrlenW`, `GetACP`, the two LCIDs and the two ids. They are
+  bound now, each with a one-line account in the table that `dlls` and `resolve` print.
+- The host build had no kernel heap, so `win32.c` carries a `HOST_TEST` shim with the same contract
+  as `kmalloc`/`kzalloc`/`kfree`/`ksize`; the kernel build uses the heap itself. Without it the
+  personality could not be tested on the host at all.
+
+- Files: `CreateFileW`, `ReadFile`, `WriteFile`, `SetFilePointer` and `CloseHandle` are bound over
+  a sixteen-slot handle table onto the VFS. A handle is a slot with a fixed high word, a slot holds
+  the node and the position, and a path directly in the root now creates under the root - the test
+  program found that one, because the test bed has no `/Home`.
+- Sync and identity: the critical-section quartet counts in the program's own structure (one
+  thread, so nothing to block, and the count a program reads is the truth), `InterlockedIncrement`
+  and `InterlockedDecrement` are real atomics on the program's memory, and `TlsAlloc` /
+  `TlsSetValue` / `TlsGetValue` work on a 64-slot table that `win32_sync_reset()` clears per run,
+  with `0xFFFFFFFF` for no free slot and `ERROR_INVALID_PARAMETER` for an index never allocated.
+- `WaitForSingleObject` refuses instead of pretending: `WAIT_FAILED` with `ERROR_NOT_SUPPORTED`.
+  There is no scheduler behind it, and returning `WAIT_OBJECT_0` would let a program run ahead of
+  state it thought it had waited for. It is the loud failure the honesty rule asks for.
+
+*Test:* `tools/wintest/api2.S` is a second Win32 program for the sync half - one import section
+holds 23 names and the file test uses 21 slots - with twelve imports, every answer checked inside
+it, and the exit code set to the number of the check that failed so a red run names itself. It
+proves the counter goes 1, 2, 1, 0, that the interlocked pair returns 8 then 7 and really changes
+the word, that a TLS slot round-trips 1234, and that the wait returns `WAIT_FAILED` with
+`ERROR_NOT_SUPPORTED` from `GetLastError`. `tests/test_exe.c` runs it and checks that it ran, that
+nothing was denied, that twelve imports resolved and that it exited 0.
+
+The one bug it found was in the test: the program stored the TLS index as 32 bits and read it back
+as 64, so `TlsGetValue` got an index that was never allocated and correctly refused it. The handler
+was right and the caller was wrong, and only running a real program could tell the two apart -
+which is the whole reason this test bed exists.
+
+*Test:* `tools/wintest/api.S` is a Win32 program that calls sixteen of them and checks every
+answer - zeroed blocks, sizes at least what was asked, `GlobalLock` returning the block itself,
+`lstrlenW("ABC")` three, `GetACP` 1252, the last-error round trip, and the ids - then exits 0 only
+if all passed. `tests/test_exe.c` runs it and checks that it ran, that nothing was denied, that all
+twenty-one imports resolved and that it exited 0, and it round-trips a file: create `/api.txt`,
+write two bytes, rewind, read them back, close (test_exe is 102 checks with both programs). This is the point of the
+program: a name that is bound but never reached has no check, so it cannot pass by absence.
+
+## 18. The watermark is drawn on the wallpaper, not decoded onto it
+
+*Found:* the desktop carried no mark on its wallpaper at all. `wm_set_desktop_logo()` existed in
+`kernel/gui/wm.c` and `kernel/gui/desktop.c` never called it, and the only candidate picture was
+`/Media/logo.bmp`, the decoder's test ramp. `docs/BRAND.md`, `docs/LOOK.md` and the 0.5.25 handoff
+all described a watermark that was not there.
+
+*Fixed:*
+- The mark is drawn: `draw_desktop_mark()` in `wm.c` calls `mark_draw_wave()` at a quarter of the
+  shorter side of the free desktop (184 px at 1024x768, held between 96 and 224 px), centred in the
+  work area. That is above `MARK_WAVE_MIN`, so the cloth flutters, and it is the same code
+  `tools/mkmark.c` renders the PNG assets from, so the wallpaper and the assets cannot drift.
+- The picture route was rejected on the pixels, not on effort: `mark-256-wave.png` is the mark on an
+  opaque `#1B3E63` plate, so a blit would put a blue square on the photograph, and the desktop's
+  logo path was a 96 x 96 pool with a 160 x 120 blit box (`LOGO_MAX_PX`, `gui_blit_image`) - below
+  the wave threshold anyway. Shrinking the mark until it fit was the one answer ruled out.
+- The ink is derived from the wallpaper pixel under the middle of the mark: toward white when that
+  pixel is dark, toward black when it is light, with the word left as the wallpaper itself knocked
+  out of the band. The first cut mixed toward white only, and on the Graphite photograph - a pale
+  sky - the mark disappeared; the luminance test is what fixed that, and the three themes were
+  rendered and looked at afterwards.
+- `wm_set_desktop_logo()` and its static are gone, with the `logo.bmp` decode and its 36 KiB pool in
+  `desktop.c`: one path instead of a hook nothing called. The boot log's desktop line now prints the
+  mark's size and position.
+- `EMBERIX_VERSION` is `0.5.27-m5`, so the desktop, the shell and the about panel read `0.5.27 ALPHA`
+  (they read `0.5.26` before this cut), and `test_gui`'s version checks moved with it.
+
+*Test:* `test_gui` (387 checks) renders the desktop at 800x480 over a flat wallpaper and pins the box
+`wm_desktop_mark_rect()` returns: above the wave threshold, centred within a pixel, clear of the
+version label, more than 2000 pixels changed inside the box and nothing changed outside it, the
+cloth's top edge moving from column to column while the pole stays one straight column.
+`mkshot desk` renders it at 1024x768 on all three themes, and those images were inspected before
+this was called done.

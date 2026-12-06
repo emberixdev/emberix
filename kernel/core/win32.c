@@ -9,6 +9,7 @@
 #include "ltrans.h"
 #include "dll.h"
 #include "../route/apimap.h"
+#include "../fs/vfs.h"
 #include "../gpu/glapi.h"
 
 #ifdef HOST_TEST
@@ -938,6 +939,438 @@ static uint64_t __attribute__((ms_abi)) host_sleep(uint64_t ms)
 	return 0;
 }
 
+/* The host has no kernel heap, so these stand in for kmalloc and friends under the test harness:
+ * the same contract, with a size word in front of every block so ksize() answers the question it
+ * answers in the kernel. In the kernel they are the heap itself. */
+#ifdef HOST_TEST
+static void *win32_kmalloc(size_t n)
+{
+	size_t *p = malloc(n + 16);
+	if (!p)
+		return NULL;
+	p[0] = n;
+	return (char *)p + 16;
+}
+
+static void *win32_kzalloc(size_t n)
+{
+	void *p = win32_kmalloc(n);
+	if (p)
+		memset(p, 0, n);
+	return p;
+}
+
+static void win32_kfree(void *q)
+{
+	if (q)
+		free((char *)q - 16);
+}
+
+static size_t win32_ksize(const void *q)
+{
+	return q ? ((const size_t *)((const char *)q - 16))[0] : 0;
+}
+#else
+#define win32_kmalloc kmalloc
+#define win32_kzalloc kzalloc
+#define win32_kfree   kfree
+#define win32_ksize   ksize
+#endif
+
+/* The last error, one word per run. Win32 programs set it and read it back around a failing call;
+ * it is cleared when a run starts so one program cannot inherit another's error. */
+static uint32_t last_error;
+void win32_clear_last_error(void) { last_error = 0; }
+
+static uint64_t __attribute__((ms_abi)) host_set_last_error(uint64_t e)
+{
+	last_error = (uint32_t)e;
+	return 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_last_error(void)
+{
+	return last_error;
+}
+
+/* kernel32!GetProcessHeap(): there is one heap, so every program gets the same pseudo-handle. */
+#define WIN32_PROCESS_HEAP 0x00430000u
+static uint64_t __attribute__((ms_abi)) host_get_process_heap(void)
+{
+	return WIN32_PROCESS_HEAP;
+}
+
+/* HeapAlloc and GlobalAlloc are the same heap with different flags: HEAP_ZERO_MEMORY and
+ * GMEM_ZEROINIT both mean "zeroed", and nothing else in the flags matters here. A zero-byte
+ * request still gets a real block, because Win32 says the pointer is valid until it is freed. */
+static void *win32_alloc(uint64_t flags, uint64_t size, uint32_t zero_flag)
+{
+	size_t n = size ? (size_t)size : 1;
+	return (flags & zero_flag) ? win32_kzalloc(n) : win32_kmalloc(n);
+}
+
+static uint64_t __attribute__((ms_abi)) host_heap_alloc(uint64_t heap, uint64_t flags, uint64_t size)
+{
+	(void)heap;
+	return (uint64_t)(uintptr_t)win32_alloc(flags, size, 0x00000008u /* HEAP_ZERO_MEMORY */);
+}
+
+static uint64_t __attribute__((ms_abi)) host_heap_free(uint64_t heap, uint64_t flags, uint64_t p)
+{
+	(void)heap;
+	(void)flags;
+	win32_kfree((void *)(uintptr_t)p);
+	return 1;
+}
+
+/* HeapSize answers from the allocator itself: ksize() knows the usable bytes behind a block, so
+ * nothing is stored twice and a block allocated by one of these calls can be measured by any. */
+static uint64_t __attribute__((ms_abi)) host_heap_size(uint64_t heap, uint64_t flags, uint64_t p)
+{
+	(void)heap;
+	(void)flags;
+	return p ? (uint64_t)win32_ksize((const void *)(uintptr_t)p) : 0xFFFFFFFFu;
+}
+
+static uint64_t __attribute__((ms_abi)) host_global_alloc(uint64_t flags, uint64_t size)
+{
+	return (uint64_t)(uintptr_t)win32_alloc(flags, size, 0x00000002u /* GMEM_ZEROINIT */);
+}
+
+static uint64_t __attribute__((ms_abi)) host_global_free(uint64_t p)
+{
+	win32_kfree((void *)(uintptr_t)p);
+	return 0;
+}
+
+/* A global is a heap block, so its lock is itself: Lock hands the pointer back and Unlock
+ * succeeds. Nothing here can move a block, so there is no handle to invalidate. */
+static uint64_t __attribute__((ms_abi)) host_global_lock(uint64_t p)
+{
+	return p;
+}
+
+static uint64_t __attribute__((ms_abi)) host_global_unlock(uint64_t p)
+{
+	(void)p;
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_global_size(uint64_t p)
+{
+	return p ? (uint64_t)win32_ksize((const void *)(uintptr_t)p) : 0;
+}
+
+/* LocalAlloc and LocalFree are the same heap again, which is what they are on Win32. */
+static uint64_t __attribute__((ms_abi)) host_local_alloc(uint64_t flags, uint64_t size)
+{
+	return (uint64_t)(uintptr_t)win32_alloc(flags, size, 0x00000040u /* LMEM_ZEROINIT */);
+}
+
+static uint64_t __attribute__((ms_abi)) host_local_free(uint64_t p)
+{
+	win32_kfree((void *)(uintptr_t)p);
+	return 0;
+}
+
+/* Sync and identity. There is one thread, so a critical section is a counter and the interlocked
+ * pair are real atomics on the program's own memory; TLS is a small table of words. None of that
+ * is a lie about what exists. WaitForSingleObject is the one that has to refuse: with no scheduler
+ * behind it, returning WAIT_OBJECT_0 would tell a program a wait happened when it did not, so it
+ * fails and sets ERROR_NOT_SUPPORTED. */
+#define WIN32_TLS_SLOTS 64
+#define WIN32_WAIT_FAILED 0xFFFFFFFFu
+#define WIN32_ERROR_NOT_SUPPORTED 50u
+
+static uint64_t win32_tls[WIN32_TLS_SLOTS];
+static bool win32_tls_used[WIN32_TLS_SLOTS];
+
+void win32_sync_reset(void)
+{
+	for (int i = 0; i < WIN32_TLS_SLOTS; i++) {
+		win32_tls[i] = 0;
+		win32_tls_used[i] = false;
+	}
+}
+
+static uint64_t __attribute__((ms_abi)) host_init_critical_section(uint64_t cs)
+{
+	if (cs)
+		*(uint32_t *)(uintptr_t)cs = 0;
+	return 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_delete_critical_section(uint64_t cs)
+{
+	if (cs)
+		*(uint32_t *)(uintptr_t)cs = 0;
+	return 0;
+}
+
+/* Enter and Leave count, because with one thread there is nothing to block. The count is visible
+ * to the program in its own structure, so a program that checks it sees the truth. */
+static uint64_t __attribute__((ms_abi)) host_enter_critical_section(uint64_t cs)
+{
+	if (cs)
+		__atomic_add_fetch((uint32_t *)(uintptr_t)cs, 1, __ATOMIC_ACQ_REL);
+	return 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_leave_critical_section(uint64_t cs)
+{
+	if (cs)
+		__atomic_sub_fetch((uint32_t *)(uintptr_t)cs, 1, __ATOMIC_ACQ_REL);
+	return 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_interlocked_increment(uint64_t p)
+{
+	return p ? (uint64_t)__atomic_add_fetch((uint32_t *)(uintptr_t)p, 1, __ATOMIC_ACQ_REL) : 0;
+}
+
+static uint64_t __attribute__((ms_abi)) host_interlocked_decrement(uint64_t p)
+{
+	return p ? (uint64_t)__atomic_sub_fetch((uint32_t *)(uintptr_t)p, 1, __ATOMIC_ACQ_REL) : 0;
+}
+
+/* TlsAlloc hands out the next free index, and 0xFFFFFFFF when there is none - the same contract
+ * Win32 has, so a program that checks for it is not surprised. */
+static uint64_t __attribute__((ms_abi)) host_tls_alloc(void)
+{
+	for (int i = 0; i < WIN32_TLS_SLOTS; i++)
+		if (!win32_tls_used[i]) {
+			win32_tls_used[i] = true;
+			win32_tls[i] = 0;
+			return (uint64_t)i;
+		}
+	return 0xFFFFFFFFu;
+}
+
+static uint64_t __attribute__((ms_abi)) host_tls_get_value(uint64_t idx)
+{
+	if (idx >= WIN32_TLS_SLOTS || !win32_tls_used[idx]) {
+		last_error = 0x57;              /* ERROR_INVALID_PARAMETER */
+		return 0;
+	}
+	return win32_tls[idx];
+}
+
+static uint64_t __attribute__((ms_abi)) host_tls_set_value(uint64_t idx, uint64_t val)
+{
+	if (idx >= WIN32_TLS_SLOTS || !win32_tls_used[idx]) {
+		last_error = 0x57;
+		return 0;
+	}
+	win32_tls[idx] = val;
+	return 1;
+}
+
+/* WaitForSingleObject: there is no scheduler behind this yet, so it says so - WAIT_FAILED and
+ * ERROR_NOT_SUPPORTED - rather than returning as if the wait had happened. */
+static uint64_t __attribute__((ms_abi)) host_wait_for_single_object(uint64_t h, uint64_t ms)
+{
+	(void)h;
+	(void)ms;
+	last_error = WIN32_ERROR_NOT_SUPPORTED;
+	return WIN32_WAIT_FAILED;
+}
+
+/* Files: a handle table over the VFS. A node index is not a handle a program may keep, so a
+ * handle is a slot number with a fixed high word, a slot holds the node and the position, and
+ * CloseHandle gives the slot back. Sixteen open files is what the personality offers; the
+ * seventeenth call fails with an error instead of quietly reusing someone's slot. */
+#define WIN32_FILE_SLOTS 16
+#define WIN32_HANDLE_BASE 0x00010000u
+#define WIN32_INVALID_HANDLE 0xFFFFFFFFFFFFFFFFull
+
+struct win32_file {
+	bool used;
+	int node;
+	size_t pos;
+};
+static struct win32_file win32_files[WIN32_FILE_SLOTS];
+
+void win32_files_reset(void)
+{
+	for (int i = 0; i < WIN32_FILE_SLOTS; i++) {
+		win32_files[i].used = false;
+		win32_files[i].node = -1;
+		win32_files[i].pos = 0;
+	}
+}
+
+static struct win32_file *file_slot(uint64_t h)
+{
+	uint32_t idx = (uint32_t)h;
+	if (h >> 32 || idx < WIN32_HANDLE_BASE)
+		return NULL;
+	idx -= WIN32_HANDLE_BASE;
+	if (idx >= WIN32_FILE_SLOTS || !win32_files[idx].used)
+		return NULL;
+	return &win32_files[idx];
+}
+
+/* A UTF-16 path to the tree's own ASCII paths. Anything outside ASCII is refused rather than
+ * mangled, because a wrong path is worse than a failure that says so. */
+static bool win32_path(uint64_t p, char *out, size_t cap)
+{
+	const uint16_t *w = (const uint16_t *)(uintptr_t)p;
+	if (!w || cap < 2)
+		return false;
+	size_t i = 0;
+	for (; w[i]; i++) {
+		if (i + 1 >= cap || w[i] > 0x7F)
+			return false;
+		out[i] = (char)w[i];
+	}
+	out[i] = 0;
+	return i > 0;
+}
+
+/* kernel32!CreateFileW(path, access, share, security, disposition, flags, template). The
+ * dispositions that matter: 1 CREATE_NEW, 2 CREATE_ALWAYS, 3 OPEN_EXISTING, 4 OPEN_ALWAYS. */
+static uint64_t __attribute__((ms_abi)) host_create_file_w(uint64_t path, uint64_t access,
+							    uint64_t share, uint64_t sec,
+							    uint64_t disposition, uint64_t flags,
+							    uint64_t tmpl)
+{
+	(void)access; (void)share; (void)sec; (void)flags; (void)tmpl;
+	char name[128];
+	if (!win32_path(path, name, sizeof name))
+		return WIN32_INVALID_HANDLE;
+	int node = vfs_find(name);
+	bool create = disposition == 1 || disposition == 2 || disposition == 4;
+	if (node < 0) {
+		if (!create)
+			return WIN32_INVALID_HANDLE;
+		/* create it beside its parent, which must exist */
+		char dir[128];
+		size_t cut = 0;
+		for (size_t i = 0; name[i]; i++)
+			if (name[i] == '/')
+				cut = i;
+		for (size_t i = 0; i < cut; i++)
+			dir[i] = name[i];
+		dir[cut] = 0;
+		/* a path directly in the root has no directory part, and the root is still a parent */
+		int parent = cut == 0 ? vfs_root() : vfs_find(dir);
+		if (parent < 0)
+			return WIN32_INVALID_HANDLE;
+		node = vfs_create(parent, name + cut + 1);
+		if (node < 0)
+			return WIN32_INVALID_HANDLE;
+	} else if (disposition == 1) {
+		return WIN32_INVALID_HANDLE;      /* CREATE_NEW on something that exists */
+	}
+	for (int i = 0; i < WIN32_FILE_SLOTS; i++)
+		if (!win32_files[i].used) {
+			win32_files[i].used = true;
+			win32_files[i].node = node;
+			win32_files[i].pos = 0;
+			return WIN32_HANDLE_BASE + (uint32_t)i;
+		}
+	return WIN32_INVALID_HANDLE;
+}
+
+/* ReadFile(handle, buffer, want, *got, overlap): from the handle's position, which moves. */
+static uint64_t __attribute__((ms_abi)) host_read_file(uint64_t h, uint64_t buf, uint64_t want,
+						       uint64_t got, uint64_t ovl)
+{
+	(void)ovl;
+	struct win32_file *f = file_slot(h);
+	if (!f)
+		return 0;
+	size_t n = vfs_read(f->node, f->pos, (void *)(uintptr_t)buf, (size_t)want);
+	f->pos += n;
+	if (got)
+		*(uint32_t *)(uintptr_t)got = (uint32_t)n;
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_write_file(uint64_t h, uint64_t buf, uint64_t want,
+							uint64_t wrote, uint64_t ovl)
+{
+	(void)ovl;
+	struct win32_file *f = file_slot(h);
+	if (!f)
+		return 0;
+	size_t n = vfs_write(f->node, f->pos, (const void *)(uintptr_t)buf, (size_t)want);
+	f->pos += n;
+	if (wrote)
+		*(uint32_t *)(uintptr_t)wrote = (uint32_t)n;
+	return 1;
+}
+
+/* SetFilePointer(handle, low, *high, method): 0 from the start, 1 from here, 2 from the end. */
+static uint64_t __attribute__((ms_abi)) host_set_file_pointer(uint64_t h, uint64_t low,
+							      uint64_t high, uint64_t method)
+{
+	struct win32_file *f = file_slot(h);
+	if (!f)
+		return 0xFFFFFFFFu;
+	int64_t delta = (int32_t)(uint32_t)low;
+	int64_t base = method == 2 ? (int64_t)vfs_size(f->node) : method == 1 ? (int64_t)f->pos : 0;
+	int64_t np = base + delta;
+	if (np < 0)
+		np = 0;
+	f->pos = (size_t)np;
+	if (high)
+		*(uint32_t *)(uintptr_t)high = (uint32_t)(np >> 32);
+	return (uint64_t)(uint32_t)np;
+}
+
+/* CloseHandle: a file handle gives its slot back; anything else is refused rather than guessed. */
+static uint64_t __attribute__((ms_abi)) host_close_handle(uint64_t h)
+{
+	struct win32_file *f = file_slot(h);
+	if (!f)
+		return 0;
+	f->used = false;
+	f->node = -1;
+	f->pos = 0;
+	return 1;
+}
+
+/* kernel32!lstrlenW(s): the length of a UTF-16 string, and NULL is zero, not a fault. */
+static uint64_t __attribute__((ms_abi)) host_lstrlen_w(uint64_t p)
+{
+	const uint16_t *s = (const uint16_t *)(uintptr_t)p;
+	if (!s)
+		return 0;
+	uint64_t n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+/* The code page and the locale are stated, not guessed: 1252 and en-US, which is what the
+ * programs that ask are written for. */
+static uint64_t __attribute__((ms_abi)) host_get_acp(void)
+{
+	return 1252;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_system_default_lcid(void)
+{
+	return 0x0409;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_user_default_lcid(void)
+{
+	return 0x0409;
+}
+
+/* One thread and one process exist, so both ids are 1 and say so. */
+static uint64_t __attribute__((ms_abi)) host_get_current_thread_id(void)
+{
+	return 1;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_current_process_id(void)
+{
+	return 1;
+}
+
 /* kernel32!GetModuleHandleW(name): the program itself when the name is NULL, and the same
  * handle for its own module name, which is all a program of this size asks for. */
 static uint64_t __attribute__((ms_abi)) host_get_module_handle(uint64_t name)
@@ -1295,6 +1728,41 @@ static const struct win32_binding bindings[] = {
 	{ "kernel32.dll", "GetCommandLineW", MSABI_CAST(host_get_command_line), "the program's name", 0 },
 	{ "kernel32.dll", "GetTickCount", MSABI_CAST(host_get_tick_count), "a monotonic count", 0 },
 	{ "kernel32.dll", "Sleep", MSABI_CAST(host_sleep), "returns at once", 0 },
+	{ "kernel32.dll", "GetLastError", MSABI_CAST(host_get_last_error), "the last error word", 0 },
+	{ "kernel32.dll", "SetLastError", MSABI_CAST(host_set_last_error), "sets it", 0 },
+	{ "kernel32.dll", "GetProcessHeap", MSABI_CAST(host_get_process_heap), "the one heap", 0 },
+	{ "kernel32.dll", "HeapAlloc", MSABI_CAST(host_heap_alloc), "the kernel heap", 0 },
+	{ "kernel32.dll", "HeapFree", MSABI_CAST(host_heap_free), "back to the kernel heap", 0 },
+	{ "kernel32.dll", "HeapSize", MSABI_CAST(host_heap_size), "the block's usable bytes", 0 },
+	{ "kernel32.dll", "GlobalAlloc", MSABI_CAST(host_global_alloc), "the kernel heap", 0 },
+	{ "kernel32.dll", "GlobalFree", MSABI_CAST(host_global_free), "back to the kernel heap", 0 },
+	{ "kernel32.dll", "GlobalLock", MSABI_CAST(host_global_lock), "the block itself", 0 },
+	{ "kernel32.dll", "GlobalUnlock", MSABI_CAST(host_global_unlock), "true", 0 },
+	{ "kernel32.dll", "GlobalSize", MSABI_CAST(host_global_size), "the block's usable bytes", 0 },
+	{ "kernel32.dll", "LocalAlloc", MSABI_CAST(host_local_alloc), "the kernel heap", 0 },
+	{ "kernel32.dll", "LocalFree", MSABI_CAST(host_local_free), "back to the kernel heap", 0 },
+	{ "kernel32.dll", "lstrlenW", MSABI_CAST(host_lstrlen_w), "the UTF-16 length, NULL is 0", 0 },
+	{ "kernel32.dll", "GetACP", MSABI_CAST(host_get_acp), "1252", 0 },
+	{ "kernel32.dll", "GetSystemDefaultLCID", MSABI_CAST(host_get_system_default_lcid), "0x0409", 0 },
+	{ "kernel32.dll", "GetUserDefaultLCID", MSABI_CAST(host_get_user_default_lcid), "0x0409", 0 },
+	{ "kernel32.dll", "GetCurrentThreadId", MSABI_CAST(host_get_current_thread_id), "1", 0 },
+	{ "kernel32.dll", "GetCurrentProcessId", MSABI_CAST(host_get_current_process_id), "1", 0 },
+	{ "kernel32.dll", "CreateFileW", MSABI_CAST(host_create_file_w), "a slot on a VFS file", 0 },
+	{ "kernel32.dll", "ReadFile", MSABI_CAST(host_read_file), "from the handle's position", 0 },
+	{ "kernel32.dll", "WriteFile", MSABI_CAST(host_write_file), "at the handle's position", 0 },
+	{ "kernel32.dll", "SetFilePointer", MSABI_CAST(host_set_file_pointer), "moves it", 0 },
+	{ "kernel32.dll", "CloseHandle", MSABI_CAST(host_close_handle), "gives the slot back", 0 },
+	{ "kernel32.dll", "InitializeCriticalSection", MSABI_CAST(host_init_critical_section), "clears it", 0 },
+	{ "kernel32.dll", "DeleteCriticalSection", MSABI_CAST(host_delete_critical_section), "clears it", 0 },
+	{ "kernel32.dll", "EnterCriticalSection", MSABI_CAST(host_enter_critical_section), "counts, one thread", 0 },
+	{ "kernel32.dll", "LeaveCriticalSection", MSABI_CAST(host_leave_critical_section), "uncounts", 0 },
+	{ "kernel32.dll", "InterlockedIncrement", MSABI_CAST(host_interlocked_increment), "a real atomic", 0 },
+	{ "kernel32.dll", "InterlockedDecrement", MSABI_CAST(host_interlocked_decrement), "a real atomic", 0 },
+	{ "kernel32.dll", "TlsAlloc", MSABI_CAST(host_tls_alloc), "the next free slot", 0 },
+	{ "kernel32.dll", "TlsGetValue", MSABI_CAST(host_tls_get_value), "the slot's word", 0 },
+	{ "kernel32.dll", "TlsSetValue", MSABI_CAST(host_tls_set_value), "sets it", 0 },
+	{ "kernel32.dll", "WaitForSingleObject", MSABI_CAST(host_wait_for_single_object),
+	  "refused: no scheduler, WAIT_FAILED and ERROR_NOT_SUPPORTED", 0 },
 	{ "kernel32.dll", "GetModuleHandleW", MSABI_CAST(host_get_module_handle), "the program itself", 0 },
 	{ "kernel32.dll", "OutputDebugStringW", MSABI_CAST(host_output_debug_string), "the log", 0 },
 	{ "user32.dll", "BeginPaint", MSABI_CAST(host_begin_paint), "the surface a window paints into", 0 },

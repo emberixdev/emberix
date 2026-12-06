@@ -35,7 +35,11 @@ The Windows side of that is 520 functions:
 | WINSPOOL.DRV | 4 | 0 |
 | VERSION.dll | 3 | 0 |
 
-**501 of 520 are missing.** The 19 that exist are the ones the notepad-class programs needed.
+**469 of 520 are missing.** The 19 that existed when this was measured were the ones the
+notepad-class programs needed; the Win32 port step has since bound 32 more of the 501 - the heap
+and string group, the file handles, and the sync and identity group - so 51 of the 520 are bound
+and each of them is reached by a real PE program in `tests/test_exe.c`. The count below is the
+measurement as taken and has not been re-derived per DLL.
 
 The other 1,683 imports are Firefox's own libraries, which are also PE files and have to load
 and run as well:

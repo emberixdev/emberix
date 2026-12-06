@@ -32,14 +32,12 @@ static bool abs_mode;
 #include "keyroute.h"
 
 #define WP_MAX_PX  (400 * 300)   /* the wallpapers are 400x300 photographs */
-#define LOGO_MAX_PX (96 * 96)
 #define IMG_BYTES_MAX 262144
 
 extern bool rtc_read(struct ember_date *out);
 
 static uint32_t wp_pixels[WP_MAX_PX];
-static uint32_t logo_pixels[LOGO_MAX_PX];
-static struct image wp_img, logo_img;
+static struct image wp_img;
 static int wall_theme = -1;             /* which theme's wallpaper is decoded, or -1 */
 
 /* One photograph per theme, in the theme table's order. Kept in the tree as real files, so the
@@ -127,25 +125,26 @@ bool desktop_start(void)
 
 	bool wall = load_image(wall_paths[theme_current_index() < THEME_COUNT ? theme_current_index() : 0],
 			       &wp_img, wp_pixels, WP_MAX_PX);
-	bool logo = load_image("/Media/logo.bmp", &logo_img, logo_pixels, LOGO_MAX_PX);
 	if (wall)
 		wm_set_wallpaper(&wp_img);
 	wm_set_start("Hearth", icon_image(ICON_MARK));
 	wm_set_title_icon(icon_image(ICON_MARK));
-	/* logo.bmp is the decoder's test picture (a colour ramp), not a designed logo, so the
-	 * desktop does not put it on the wallpaper. wm_set_desktop_logo() is ready for one. */
-	(void)logo;
+	/* The mark on the wallpaper is drawn by the window manager, not decoded: the square PNGs in
+	 * media/mark are the mark on a plate of its own colour, and /Media/logo.bmp is the decoder's
+	 * test picture (a colour ramp). wm_desktop_mark_rect() is the box it lands in. */
+	int mk_x = 0, mk_y = 0, mk_size = 0;
+	bool mark = wm_desktop_mark_rect(w, h, &mk_x, &mk_y, &mk_size);
 	desktop_clock();
 	wm_set_banner("Emberix " EMBERIX_VERSION);
 
 	shell_start();
 	wm_set_status("Hearth: Tab switches windows, Enter opens, F10 text console");
 	smoke_boot();                  /* the self-test: what works on this machine, on screen */
-	kprintf("Desktop: Hearth, %dx%d, wallpaper %s, icons %u/%u from %s, theme %s, glass %s, "
-		"animations %s, %u window(s)\n",
-		w, h, wall ? "decoded" : "missing", icons_ok, (unsigned)ICON_COUNT,
-		icons_source(), theme_current()->name, wm_glass() ? "on" : "off",
-		wm_animations() ? "on" : "off", wm_count());
+	kprintf("Desktop: Hearth, %dx%d, wallpaper %s, mark %d px at %d,%d, icons %u/%u from %s, "
+		"theme %s, glass %s, animations %s, %u window(s)\n",
+		w, h, wall ? "decoded" : "missing", mark ? mk_size : 0, mk_x, mk_y, icons_ok,
+		(unsigned)ICON_COUNT, icons_source(), theme_current()->name,
+		wm_glass() ? "on" : "off", wm_animations() ? "on" : "off", wm_count());
 	if (icons_ok < ICON_COUNT)
 		kprintf("Desktop: icon set incomplete (%s)\n", icons_note());
 	return true;

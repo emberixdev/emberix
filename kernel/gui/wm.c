@@ -34,7 +34,6 @@ static char mods_text[32];
 static const struct image *wallpaper;
 static const struct image *start_icon;
 static const struct image *title_icon;
-static const struct image *desktop_logo;
 static char start_label[24];
 static char clock_text[24];
 
@@ -742,10 +741,6 @@ void wm_set_title_icon(const struct image *icon)
 	title_icon = icon;
 }
 
-void wm_set_desktop_logo(const struct image *img)
-{
-	desktop_logo = img;
-}
 
 static int text_len(const char *t)
 {
@@ -2210,6 +2205,69 @@ static void draw_cursor(struct surface *s)
 	}
 }
 
+/*
+ * The watermark on the wallpaper: the mark, mid-flutter, drawn straight onto the wallpaper rather
+ * than blitted from a picture. Drawing it is what makes it a watermark: the square PNGs in
+ * media/mark are the mark on a plate of its own colour, so blitting one would put a blue square on
+ * the photograph, and the desktop's decode pool and blit box are sized for a 96 px logo besides.
+ * The ink is mixed from the wallpaper under the mark, so it reads on all three themes: the cloth
+ * and its band are the wallpaper a little lighter, and the word is the wallpaper itself, knocked
+ * out of the band. It sits in the middle of the free desktop - clear of the Start menu, of any
+ * icon and of the version label in the bottom-right corner - and it flutters, because its size is
+ * always above MARK_WAVE_MIN. */
+#define WM_MARK_MIN 96
+#define WM_MARK_MAX 224
+
+static uint32_t surface_pixel(const struct surface *s, int x, int y)
+{
+	if (!s || !s->px || x < 0 || y < 0 || x >= s->w || y >= s->h)
+		return 0;
+	return s->px[(size_t)y * (size_t)s->pitch + (size_t)x];
+}
+
+bool wm_desktop_mark_rect(int screen_w_, int screen_h_, int *x, int *y, int *size)
+{
+	int work_w = screen_w_ - (screen_w_ >= WM_SIDEBAR_MIN_SCREEN ? WM_SIDEBAR_W + 8 : 0);
+	int work_h = screen_h_ - WM_TASKBAR_H;
+	if (work_w < 240 || work_h < 240)
+		return false;                 /* a small screen keeps its wallpaper plain */
+	int s = (work_w < work_h ? work_w : work_h) / 4;
+	if (s < WM_MARK_MIN)
+		s = WM_MARK_MIN;
+	if (s > WM_MARK_MAX)
+		s = WM_MARK_MAX;
+	if (x)
+		*x = (work_w - s) / 2;
+	if (y)
+		*y = (work_h - s) / 2;
+	if (size)
+		*size = s;
+	return true;
+}
+
+static void draw_desktop_mark(struct surface *s)
+{
+	int x = 0, y = 0, size = 0;
+	if (!wm_desktop_mark_rect(s->w, s->h, &x, &y, &size))
+		return;
+	/* The wallpaper under the middle of the mark decides the ink, so a new theme's photograph
+	 * needs no second table of colours: toward white on a dark field, toward black on a light
+	 * one, which is what keeps the mark visible on the blue Ember gradient and on the pale sky
+	 * of the Graphite photograph alike. The word is the wallpaper itself, knocked out of the
+	 * band, so the letters read as a cut in the cloth rather than as paint on it. */
+	uint32_t base = surface_pixel(s, x + size / 2, y + size / 2);
+	unsigned lum = (((base >> 16) & 0xFF) * 77 + ((base >> 8) & 0xFF) * 150 +
+			(base & 0xFF) * 29) >> 8;
+	uint32_t away = lum > 128 ? 0x000000u : 0xFFFFFFu;
+	struct mark_ink ink;
+	ink.dark = gui_mix(base, away, 40, 255);
+	ink.light = gui_mix(base, away, 90, 255);
+	ink.band = gui_mix(base, away, 62, 255);
+	ink.pole = gui_mix(base, away, 50, 255);
+	ink.letter = base;
+	mark_draw_wave(s, x, y, size, &ink);
+}
+
 void wm_render(struct surface *screen)
 {
 	if (!screen)
@@ -2219,15 +2277,7 @@ void wm_render(struct surface *screen)
 	int body_h = screen->h - WM_TASKBAR_H;
 	if (wallpaper && body_h > 0)
 		gui_blit_stretch(screen, wallpaper, 0, 0, screen->w, body_h);
-	if (desktop_logo) {
-		int lw = desktop_logo->w, lh = desktop_logo->h;
-		if (lw > 160)
-			lw = 160;
-		if (lh > 120)
-			lh = 120;
-		gui_blit_image(screen, desktop_logo, screen->w - lw - 8,
-			       screen->h - WM_TASKBAR_H - lh - 8, lw, lh);
-	}
+	draw_desktop_mark(screen);
 	/* The version label over the desktop's bottom right corner, the way an old game's frame
 	 * counter sat there: the mark, then the public version in the bitmap face, all caps, with a
 	 * hard shadow so it reads over any wallpaper. */

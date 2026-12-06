@@ -186,6 +186,51 @@ $(B)/wintest/notepad.bin: $(B)/wintest/notepad.o tools/wintest/loop.ld
 	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/notepad.elf $<
 	objcopy -O binary --only-section=.text $(B)/wintest/notepad.elf $@
 
+$(B)/wintest/api.o: tools/wintest/api.S
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables $< -o $@
+
+$(B)/wintest/api.bin: $(B)/wintest/api.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/api.elf $<
+	objcopy -O binary --only-section=.text $(B)/wintest/api.elf $@
+
+# The API test program: one call per bound memory, string and identity import, checked inside the
+# program, so a bound name that nothing reaches shows up as a missing check rather than a gap.
+$(B)/testapi.pe: $(B)/wintest/api.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/api.bin kernel32.dll!GetProcessHeap \
+	  kernel32.dll!HeapAlloc kernel32.dll!HeapSize kernel32.dll!HeapFree \
+	  kernel32.dll!GlobalAlloc kernel32.dll!GlobalLock kernel32.dll!GlobalSize \
+	  kernel32.dll!GlobalUnlock kernel32.dll!GlobalFree kernel32.dll!lstrlenW \
+	  kernel32.dll!GetACP kernel32.dll!SetLastError kernel32.dll!GetLastError \
+	  kernel32.dll!GetCurrentProcessId kernel32.dll!GetCurrentThreadId \
+	  kernel32.dll!ExitProcess \
+	  kernel32.dll!CreateFileW kernel32.dll!ReadFile kernel32.dll!WriteFile \
+	  kernel32.dll!SetFilePointer kernel32.dll!CloseHandle
+
+$(B)/gen/testapi_bin.c: $(B)/testapi.pe tools/bin2c.py
+	$(PYTHON) tools/bin2c.py $@ testapi=$<
+
+$(B)/wintest/api2.o: tools/wintest/api2.S
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables $< -o $@
+
+$(B)/wintest/api2.bin: $(B)/wintest/api2.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/api2.elf $<
+	objcopy -O binary --only-section=.text $(B)/wintest/api2.elf $@
+
+# The sync half of the API test: its own program, because one import section holds 23 names.
+$(B)/testapi2.pe: $(B)/wintest/api2.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/api2.bin \
+	  kernel32.dll!InitializeCriticalSection kernel32.dll!DeleteCriticalSection \
+	  kernel32.dll!EnterCriticalSection kernel32.dll!LeaveCriticalSection \
+	  kernel32.dll!InterlockedIncrement kernel32.dll!InterlockedDecrement \
+	  kernel32.dll!TlsAlloc kernel32.dll!TlsSetValue kernel32.dll!TlsGetValue \
+	  kernel32.dll!WaitForSingleObject kernel32.dll!GetLastError \
+	  kernel32.dll!ExitProcess
+
+$(B)/gen/testapi2_bin.c: $(B)/testapi2.pe tools/bin2c.py
+	$(PYTHON) tools/bin2c.py $@ testapi2=$<
+
 $(B)/testnotepad.pe: $(B)/wintest/notepad.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/notepad.bin user32.dll!RegisterClassExW \
 	  user32.dll!CreateWindowExW user32.dll!ShowWindow user32.dll!UpdateWindow \
@@ -420,7 +465,7 @@ SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/controls.c $(K)/
   $(K)/gui/text.c $(B)/gen/font_ui.c $(K)/gui/icons.c $(B)/gen/icons_builtin.c \
   $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(K)/lib/format.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c \
-  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
+  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/heap.c \
   $(K)/time/etime.c
 SRC_test_icons  := $(K)/gui/icons.c $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c \

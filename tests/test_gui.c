@@ -852,9 +852,9 @@ int main(void)
 		/* the version label: the bitmap face, so the width is exact and every edge is a block */
 		for (int i = 0; i < MW * MH; i++)
 			mb[i] = 0x123456u;
-		int lw = mark_label(&ms, 2, 2, 2, "0.5.26 ALPHA", 0xFFFFFFu, 0x101820u);
+		int lw = mark_label(&ms, 2, 2, 2, "0.5.27 ALPHA", 0xFFFFFFu, 0x101820u);
 		CHECK(lw == 12 * 8 * 2);
-		CHECK(mark_label_width(2, "0.5.26 ALPHA") == lw);
+		CHECK(mark_label_width(2, "0.5.27 ALPHA") == lw);
 		int ink = 0, shade = 0;
 		for (int y = 2; y < 2 + 32; y++)
 			for (int x = 2; x < 2 + lw; x++) {
@@ -894,9 +894,119 @@ int main(void)
 		CHECK(strcmp(mark_word(&ms, 2, 2, 2, 60, 0xFFFFFFu, 0), "EMR") == 0);
 
 		/* the public version: the milestone suffix is internal and never reaches a person */
-		CHECK(strcmp(emberix_version_public(), "0.5.26") == 0);
-		CHECK(strcmp(emberix_version_label(), "0.5.26 ALPHA") == 0);
+		CHECK(strcmp(emberix_version_public(), "0.5.27") == 0);
+		CHECK(strcmp(emberix_version_label(), "0.5.27 ALPHA") == 0);
 		free(mb);
+	}
+
+	/* The watermark on the wallpaper. It is the mark, mid-flutter, in the middle of the free
+	 * desktop, and it is drawn rather than blitted: the box it lands in, the flutter itself and
+	 * the clearance from the version label are pinned here, because a watermark that sat on the
+	 * label or stayed flat would look like a sticker. */
+	{
+		enum { WW = 800, WH = 480 };
+		const uint32_t FLAT = 0xFF2A4A6Eu;   /* opaque: the blit honours the alpha byte */
+		uint32_t *wb = malloc((size_t)WW * WH * 4);
+		CHECK(wb != NULL);
+		if (wb) {
+			/* a flat wallpaper, so "not FLAT" means "the mark drew here" */
+			static uint32_t flat[4 * 3];
+			for (int i = 0; i < 4 * 3; i++)
+				flat[i] = FLAT;
+			struct image wi;
+			wi.w = 4;
+			wi.h = 3;
+			wi.px = flat;
+			wi.cap_px = 4 * 3;
+			struct surface ws;
+			surf_init(&ws, wb, WW, WH, WW);
+			wm_init(WW, WH);
+			wm_set_glass(false);
+			wm_set_wallpaper(&wi);
+			wm_set_clock("12:00");
+			wm_render(&ws);
+
+			int mx = 0, my = 0, ms = 0;
+			CHECK(wm_desktop_mark_rect(WW, WH, &mx, &my, &ms));
+			CHECK(ms > MARK_WAVE_MIN);        /* above the threshold, so it flutters */
+			/* it is in the middle of the free desktop, not against an edge */
+			int work_w = WW - wm_sidebar_width() - 8;
+			int work_h = WH - WM_TASKBAR_H;
+			CHECK(mx > 8 && my > 8);
+			CHECK(mx + ms < work_w - 8 && my + ms < work_h - 8);
+			CHECK(mx - (work_w - ms - mx) < 3);        /* centred, within a pixel */
+			CHECK(my - (work_h - ms - my) < 3);
+			/* clear of the version label in the bottom-right corner: the label is 32 px tall
+			 * and sits 12 px above the taskbar */
+			CHECK(my + ms < WH - WM_TASKBAR_H - 32 - 12);
+
+			int inside = 0;
+			for (int py = my; py < my + ms; py++)
+				for (int px = mx; px < mx + ms; px++)
+					if (ws.px[(size_t)py * WW + px] != FLAT)
+						inside++;
+			CHECK(inside > 2000);             /* the cloth, the band and the word */
+			/* and nothing of it lands outside its box */
+			int outside = 0;
+			for (int py = 0; py < WH - WM_TASKBAR_H - 60; py++)
+				for (int px = 0; px < work_w; px++)
+					if ((px < mx || px >= mx + ms || py < my || py >= my + ms) &&
+					    ws.px[(size_t)py * WW + px] != FLAT)
+						outside++;
+			if (outside) {
+				int fx = -1, fy = -1;
+				for (int py = 0; py < WH - WM_TASKBAR_H - 60 && fy < 0; py++)
+					for (int px = 0; px < work_w; px++)
+						if ((px < mx || px >= mx + ms || py < my || py >= my + ms) &&
+						    ws.px[(size_t)py * WW + px] != FLAT) {
+							fx = px; fy = py;
+							break;
+						}
+				fprintf(stderr, "DEBUG outside=%d at %d,%d mx=%d my=%d ms=%d work=%dx%d\n",
+					outside, fx, fy, mx, my, ms, work_w, work_h);
+			}
+			CHECK(outside == 0);
+
+			/* the flutter: the cloth's top edge moves from column to column, and the pole
+			 * does not - it is one straight column, which is what pins the wave */
+			int first = -1, last = -1, steps = 0;
+			for (int px = mx + 2; px < mx + ms - 2; px++) {
+				int top = -1;
+				for (int py = my; py < my + ms; py++)
+					if (ws.px[(size_t)py * WW + px] != FLAT) {
+						top = py;
+						break;
+					}
+				if (top < 0)
+					continue;
+				if (first < 0)
+					first = top;
+				else if (top != last)
+					steps++;
+				last = top;
+			}
+			CHECK(first > 0);
+			CHECK(steps >= 4);                /* the edge is a wave, not a straight line */
+			/* the pole is straight: the same top on the first few columns */
+			int pole_top = -1, pole_moves = 0;
+			for (int px = mx; px < mx + ms / 12 - 1; px++) {
+				int top = -1;
+				for (int py = my; py < my + ms; py++)
+					if (ws.px[(size_t)py * WW + px] != FLAT) {
+						top = py;
+						break;
+					}
+				if (top < 0)
+					continue;
+				if (pole_top < 0)
+					pole_top = top;
+				else if (top != pole_top)
+					pole_moves++;
+			}
+			CHECK(pole_top > 0);
+			CHECK(pole_moves == 0);
+			free(wb);
+		}
 	}
 
 	free(fb);

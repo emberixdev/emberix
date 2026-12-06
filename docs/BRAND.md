@@ -39,8 +39,13 @@ Chosen for the smallest size first, because 16 px is where a detailed flag turns
 
 | name | cloth | band and word | used on |
 | --- | --- | --- | --- |
-| `mark_ink_dark` | navy `#0B1B2B` and white checks, white pole | pale blue band `#DCE6F1`, navy word `#0B1B2B` | light and mid-blue backgrounds, the start orb, the desktop watermark, the square PNG assets |
+| `mark_ink_dark` | navy `#0B1B2B` and white checks, white pole | pale blue band `#DCE6F1`, navy word `#0B1B2B` | light and mid-blue backgrounds, the start orb, the square PNG assets |
 | `mark_ink_bright` | blue `#2E5C8A` and white checks, white pole | pale blue band `#DCE6F1`, near-black word `#14202E` | dark backgrounds: the social preview, the flipped assets |
+
+The desktop watermark uses neither colourway. Its ink is mixed from the wallpaper under it, toward
+white on a dark field and toward black on a light one, and the word is the wallpaper itself knocked
+out of the band - so the same drawing reads on the blue Ember gradient and on the pale sky of the
+Graphite photograph, and a new theme's picture needs no new table of colours.
 
 ## Assets
 

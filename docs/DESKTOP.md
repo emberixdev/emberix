@@ -63,8 +63,9 @@ The order is the order the layers were built, because each one is what the next 
    it is decoded by the same PNG decoder at boot.
 9. **Hearth itself** (`kernel/gui/desktop.{h,c}`): decodes the wallpaper and the icons through
    the image library, builds the window manager on the framebuffer, starts the shell, and runs
-   one loop that polls the keyboard, hands keys to the focused window and redraws. F10 returns
-   to the text console.
+   one loop that polls the keyboard, hands keys to the focused window and redraws. The mark on the
+   wallpaper is not decoded: the window manager draws it (`draw_desktop_mark()` in `wm.c`), so it
+   needs no picture and no plate behind it. F10 returns to the text console.
 
 ## Themes
 

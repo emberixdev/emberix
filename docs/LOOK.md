@@ -144,8 +144,9 @@ is recorded here and not smoothed over:
   line. Green-gradient start button with the Emberix mark, one rounded task button per window
   (the focused one pressed in: its gradient flips and darkens), the status text right-aligned
   ahead of the tray (capped at a third of the bar so a long hint can never eat the task
-  buttons), and a recessed tray with the clock. The top bar is gone; the version banner is a
-  watermark on the desktop's bottom-right corner.
+  buttons), and a recessed tray with the clock. The top bar is gone; the version label sits in
+  the desktop's bottom-right corner, and the mark itself is a watermark in the middle of the
+  wallpaper, drawn rather than blitted and inked from the wallpaper under it.
 - **Icons**: `tools/mkicons.py` draws eight original RGBA PNGs at 4x and downscales
   (folder, file, picture, program, library, warning, the mark at 16 and 32 px). The plan said
   24 px for the second mark; it ships at 32 px, which reads better on the start button's 24 px

@@ -1,5 +1,6 @@
-# HANDOFF: 0.5.21-m5
-Build is final. make all + make test green. Image 1 MiB, kernel 950800 B (+ a 128 KiB R/W/X arena in bss).
+# HANDOFF: 0.5.27-m5 (cut): the Win32 port, steps 1 to 4, and the mark on the wallpaper
+Build is final. make all + make test green: 69 suites, 0 failed, test_exe 102 checks. Image 1,048,576 B (1 MiB),
+kernel 893,596 B (+ a 128 KiB R/W/X arena in bss, which is not in the binary). Host-tested only; nothing here has booted.
 DONE (host-tested): personality manager; Lua translator; Ember API + Cinder apps (/Apps/lights.cin, pad.cin); GL window + `gl`;
 opengl32.dll as a native library (34 GL 1.1 entry points over the software rasteriser, /Apps/glcube.exe draws a cube);
 netstack/pcm with `ping`/`beep`; the e1000 driver on those rings; the AC'97 stream behind `beep`;
@@ -7,14 +8,49 @@ the Vulkan shape (pipelines, a descriptor set, a command buffer, a fence) behind
 boot smoke test (`smoke` command, runs at desktop init).
 PARTIAL: Win32 PE programs run in-kernel twice over: ring 0 (`exe`, interactive, NO isolation) and ring 3 in the program's
 own Cup (`exe3`, isolated, batch). Ring 3 has never executed on a CPU (no QEMU here), so fault containment is proven as
-policy on the host only. The kernel path itself has never executed either. Notepad-class only: the 24 imports in /Apps/notepad.exe, no relocations,
-128 KiB limit. Network: e1000 driver with 32-slot tx/rx rings wired into `ping`; audio: an AC'97 stream path behind `beep`.
+policy on the host only. The kernel path itself has never executed either. Past notepad-class now: 40 kernel32 imports are
+bound, 31 of them reached and checked by a real PE program, the loader applies relocations, and the shell's old 64 KiB
+image cap is gone (`EXE_FILE_MAX`, 16 MiB). Network: e1000 driver with 32-slot tx/rx rings wired into `ping`; audio: an AC'97 stream path behind `beep`.
 Both are host-tested only (no QEMU here), so nothing has met the real cards. The ring-3 route (win32_start_in_cup) remains.
 NOT DONE: the e1000 interrupt vector (polling only, e1000_irq is written and waiting); rtl8139 is identified but not
 driven; a boot that confirms the ring-3 page-fault kill; any actual boot on real QEMU (unknown whether it boots, whether
 vmmouse/Bochs-VBE/e1000/AC'97 registers match his setup); real Windows programs beyond notepad-class (more imports needed).
 Smoke test: ten lines (cinder, ember, gl, vulkan, personality, pe-load, pe-run, gdi, network, audio). Host 8 pass/0 fail/2 unsupported (network, audio).
 Kernel at boot (expected, not run): 6 pass, 4 unsupported (pe-run, gdi skipped at boot, network, audio). `smoke` in the shell (expected): 8 pass, 2 unsupported.
+
+## 0.5.27-m5 (cut): the Win32 port, steps 1 to 4, and the mark on the wallpaper
+
+STATE: cut from the preserved tree on 6 December 2026. `make all` and `make test` are green: 69
+suites, 0 failed, test_exe 102 checks, kernel 893,596 B of the 1 MiB budget, image 1,048,576 B.
+Host-tested only; nothing in this build has booted.
+
+The mark is on the wallpaper (`kernel/gui/wm.c`, `draw_desktop_mark()`): the waving mark, at a
+quarter of the shorter side of the free desktop (184 px at 1024x768, held between 96 and 224 px),
+centred in the work area and clear of the Start menu and of the version label in the bottom-right
+corner. It is drawn, not decoded. The square PNGs in `media/mark` are the mark on a plate of its
+own colour, so a blit would put a blue square on the photograph, and the desktop's decode pool and
+blit box were sized for a 96 px logo besides. Its ink is mixed from the wallpaper under it -
+toward white on a dark field, toward black on a light one - so one drawing reads as a watermark on
+all three theme photographs, and the word is the wallpaper itself knocked out of the band.
+`wm_desktop_mark_rect()` is the one place the box is worked out; `test_gui` pins it (387 checks:
+above the wave threshold, the cloth's top edge moving column to column while the pole does not,
+and nothing drawn outside the box). It costs nothing measurable: `bench_frame` at 800x600 with four
+windows is 8.69 ms/frame with the mark and 8.74 ms without, which is noise. The version reads
+`0.5.27 ALPHA` on the desktop, in the shell and in the about panel; the milestone suffix `-m5`
+stays in the build log and the source tarball.
+
+40 kernel32 imports are bound. 31 of them are imported and checked by a real PE program
+(`tools/wintest/api.S` and `api2.S`, run by `tests/test_exe.c`): the heap and string group, five
+file calls over a sixteen-slot handle table onto the VFS, and the sync and identity group
+(critical-section quartet, interlocked pair, TLS triad, and `WaitForSingleObject`, which refuses
+with `WAIT_FAILED` and `ERROR_NOT_SUPPORTED` because there is no scheduler behind it). The other
+nine - `GetCommandLineW`, `GetModuleHandleW`, the two LCIDs, `GetTickCount`, `Sleep`, `LocalAlloc`,
+`LocalFree`, `OutputDebugStringW` - are bound for programs not written yet and are named here so
+nobody counts them as proven. Against Firefox's measurement in `docs/FIREFOX-GAP.md`, 51 of its
+520 Windows functions are now bound.
+Not done: registry, COM, GDI objects, the window class table - step 5, and then `firefox.exe`
+itself. Host-tested only; none of this has booted. `docs/WIN32-PORT.md` has the step-by-step
+record and `docs/AUDIT.md` item 17 the review.
 
 ## 0.5.25-m5 (in progress): the shell restyle, then texture filtering, mipmaps, lighting, blending
 

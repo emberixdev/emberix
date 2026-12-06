@@ -34,6 +34,10 @@ extern const uint8_t builtin_testloop[];
 extern const size_t builtin_testloop_size;
 extern const uint8_t builtin_testnotepad[];
 extern const size_t builtin_testnotepad_size;
+extern const uint8_t builtin_testapi[];
+extern const size_t builtin_testapi_size;
+extern const uint8_t builtin_testapi2[];
+extern const size_t builtin_testapi2_size;
 extern const size_t builtin_testexe_size;
 
 static struct wm_window *find_title(const char *title)
@@ -182,6 +186,26 @@ int main(void)
 
 
 	/* ---------- Notepad: GDI text, a menu bar, and keyboard editing ---------- */
+	/* The API test program: every memory, string and identity import the personality binds is
+	 * called by a real PE and checked inside it, and it exits 0 only if all of them answer
+	 * correctly. A name that is bound but never reached has no line here. */
+	{
+		struct win32_result ra;
+		CHECK(win32_run(builtin_testapi, builtin_testapi_size, &ra));
+		CHECK(ra.ran);
+		CHECK(ra.denied == 0);
+		CHECK(ra.imports == 21);
+		CHECK(ra.exit_code == 0);
+
+		/* the sync half, in its own program for the import-section limit */
+		struct win32_result rb;
+		CHECK(win32_run(builtin_testapi2, builtin_testapi2_size, &rb));
+		CHECK(rb.ran);
+		CHECK(rb.denied == 0);
+		CHECK(rb.imports == 12);
+		CHECK(rb.exit_code == 0);
+	}
+
 	{
 		static const unsigned typed[] = { 'H', 'e', 'l', 'l', 'o', 0x08 };
 		struct win32_result rn;
