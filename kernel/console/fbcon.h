@@ -12,4 +12,7 @@ uint32_t *fbcon_framebuffer(int *w, int *h, int *pitch);
 void fbcon_putc(char c);
 void fbcon_set_color(uint32_t fg_rgb, uint32_t bg_rgb);
 void fbcon_clear(void);
+/* Keep the top `px` pixels for a band the system draws; the grid starts below it. Returns the
+ * rows left. 0 restores the whole screen. */
+unsigned fbcon_set_top(unsigned px);
 #endif

@@ -16,6 +16,7 @@ static struct {
 	uint32_t pitch, width, height;
 	uint8_t rp, rs, gp, gs, bp, bs;
 	uint32_t cols, rows, cx, cy;
+	uint32_t top;         /* first pixel row of the grid: the band above belongs to the system */
 	uint32_t fg, bg;      /* already packed to native pixel format */
 	bool active;
 } fb;
@@ -46,6 +47,7 @@ bool fbcon_init(const struct eb_framebuffer *f)
 	fb.gp = f->green_pos; fb.gs = f->green_size;
 	fb.bp = f->blue_pos;  fb.bs = f->blue_size;
 	fb.cols = f->width / CW;
+	fb.top = 0;
 	fb.rows = f->height / CH;
 	fb.active = true;
 	fbcon_set_color(COL_FG, COL_BG);
@@ -89,7 +91,7 @@ void fbcon_clear(void)
 {
 	if (!fb.active)
 		return;
-	fill_rows(0, fb.height, fb.bg);
+	fill_rows(fb.top, fb.height, fb.bg);
 	fb.cx = fb.cy = 0;
 }
 
@@ -97,8 +99,9 @@ static void scroll(void)
 {
 	uint64_t row_bytes = (uint64_t)fb.pitch * CH;
 	uint64_t keep = row_bytes * (fb.rows - 1);
-	memmove((void *)fb.base, (const void *)(fb.base + row_bytes), keep);
-	fill_rows((fb.rows - 1) * CH, fb.rows * CH, fb.bg);
+	uint8_t *grid = (uint8_t *)fb.base + (uint64_t)fb.top * fb.pitch;
+	memmove((void *)grid, (const void *)(grid + row_bytes), keep);
+	fill_rows(fb.top + (fb.rows - 1) * CH, fb.top + fb.rows * CH, fb.bg);
 	fb.cy = fb.rows - 1;
 }
 
@@ -110,11 +113,33 @@ static void draw_glyph(uint32_t col, uint32_t row, char c)
 	const uint8_t *g = font8x16[idx - 32];
 	for (uint32_t y = 0; y < CH; y++) {
 		volatile uint32_t *p = (volatile uint32_t *)(fb.base +
-			(uint64_t)(row * CH + y) * fb.pitch) + col * CW;
+			(uint64_t)(fb.top + row * CH + y) * fb.pitch) + col * CW;
 		uint8_t bits = g[y];
 		for (uint32_t x = 0; x < CW; x++)
 			p[x] = (bits & (0x80 >> x)) ? fb.fg : fb.bg;
 	}
+}
+
+/*
+ * Reserve the top `px` pixels for the system's own band: the grid starts below it, scrolls inside
+ * what is left, and never draws over it. Rounded down to whole cells, and the screen keeps at
+ * least four rows so a bad number cannot make the console unusable. Returns the rows left.
+ */
+unsigned fbcon_set_top(unsigned px)
+{
+	if (!fb.active)
+		return 0;
+	uint32_t top = (px / CH) * CH;
+	uint32_t room = fb.height - top;
+	if (room < 4 * CH) {
+		top = 0;
+		room = fb.height;
+	}
+	fb.top = top;
+	fb.rows = room / CH;
+	fb.cx = fb.cy = 0;
+	fbcon_clear();
+	return fb.rows;
 }
 
 void fbcon_putc(char c)

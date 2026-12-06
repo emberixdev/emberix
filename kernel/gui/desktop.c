@@ -18,6 +18,10 @@
 #include "pointer.h"
 #include "sparkgui.h"
 #include "vmmouse.h"
+#include "mark.h"
+#include "text.h"
+#include "surface.h"
+#include <emberix/version.h>
 #include "../core/cup.h"
 #include "../drivers/i8042.h"
 
@@ -207,6 +211,47 @@ static bool con_owned_now(void)
  * machine telling the user something is wrong when nothing is. The serial port is where a
  * watchdog line belongs - read by whoever is watching the machine, not by whoever is using it.
  */
+/*
+ * The console's header band: the system's chrome, drawn as pixels above the character grid. The
+ * program below owns the grid and cannot paint over the band, so the one instruction that gets a
+ * person out of a full-screen program lives here, out of the program's reach.
+ *
+ * It is drawn once, at handover, into the framebuffer itself - no Spark call, nothing for the
+ * program to ask for. The mark is the same drawing the wallpaper and the title bars use, at 48 px,
+ * which is the size the assets ship for a band this tall.
+ */
+#define CONSOLE_BAND_H 64
+static void desktop_console_band(void)
+{
+	int w = 0, h = 0, pitch = 0;
+	uint32_t *fb = fbcon_framebuffer(&w, &h, &pitch);
+	if (!fb || !w || !h)
+		return;
+	struct surface s;
+	surf_init(&s, fb, w, h, pitch / 4);
+
+	const uint32_t bg = 0x14181Fu, fg = 0xE6E9EEu, dim = 0xA8B0BCu, rule = 0x3A4250u;
+	gui_fill_rect(&s, 0, 0, w, CONSOLE_BAND_H, bg);
+
+	int mark_size = CONSOLE_BAND_H - 16;
+	mark_draw(&s, 8, 8, mark_size, &mark_ink_bright);
+
+	int x = 8 + mark_size + 12;
+	fnt_draw(&s, &font_title, x, 6, "Emberix command console", 22, fg);
+
+	char right[64];
+	int n = ksnprintf(right, sizeof(right), "%s   %dx%d   x86-64", EMBERIX_VERSION, w, h);
+	int rw = fnt_width(&font_small, right, (size_t)n);
+	fnt_draw(&s, &font_small, w - 12 - rw, 12, right, (size_t)n, dim);
+
+	fnt_draw(&s, &font_small, x, 34, "The shell below is a program, not the kernel.", 45, dim);
+	static const char hint[] = "Ctrl+Alt+F10 returns to the desktop";
+	int hw = fnt_width(&font_bold, hint, sizeof(hint) - 1);
+	fnt_draw(&s, &font_bold, w - 12 - hw, 34, hint, sizeof(hint) - 1, fg);
+
+	gui_fill_rect(&s, 0, CONSOLE_BAND_H - 3, w, 3, rule);
+}
+
 static void log_line(const char *s)
 {
 	for (const char *p = s; *p; p++)
@@ -625,18 +670,13 @@ void desktop_run(void)
 		if (con != con_screen) {
 			con_screen = con;
 			if (con) {
-				fbcon_clear();   /* the program that owns the screen starts on a clean one */
+				/* The system's band goes at the top and the grid starts under it: the
+				 * program gets the screen below the band and never the band. */
+				(void)fbcon_set_top(CONSOLE_BAND_H);
+				desktop_console_band();
 				log_line("Console: screen handed over; the desktop stops drawing\n");
-				/* One line on the screen itself, so the way out is findable by looking:
-				 * the program draws over it as soon as it starts, and its own header
-				 * repeats it. */
-				{
-					static const char hint[] =
-						"Emberix console - Ctrl+Alt+F10 returns to the desktop\r\n";
-					for (const char *h = hint; *h; h++)
-						console_putc(*h);
-				}
 			} else {
+				(void)fbcon_set_top(0);
 				log_line("Console: screen returned to the desktop\n");
 				dirty = true;
 			}
