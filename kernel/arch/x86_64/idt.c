@@ -62,7 +62,7 @@ void interrupt_dispatch(struct trapframe *tf)
 			uint64_t cr2 = 0;
 			if (tf->vector == 14)
 				__asm__ volatile("movq %%cr2, %0" : "=r"(cr2));
-			cup_kill(tf->vector, tf->error, tf->rip, cr2);   /* does not return */
+			cup_kill(tf->vector, tf->error, tf->rip, cr2, tf->rsp);   /* does not return */
 		}
 		exception_panic(tf);
 	}

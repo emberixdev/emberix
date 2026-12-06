@@ -91,7 +91,7 @@ void cup_exit(int64_t code) __noreturn;
 /* A fault taken in ring 3 (page fault, general protection, invalid opcode, ...): print what
  * happened, drop the Cup, wake whoever waits for it, and leave this thread. Does not return,
  * so the kernel keeps running with one Cup fewer instead of panicking. */
-void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2) __noreturn;
+void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2, uint64_t rsp) __noreturn;
 
 /* Ending a Cup that will not stop by itself. The request only sets a flag: the scheduler owns the
  * thing that runs a Cup, so it owns the thing that ends one, and the flag is honoured on the next

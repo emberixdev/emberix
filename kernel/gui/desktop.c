@@ -500,7 +500,7 @@ static void desktop_start_clicked(void)
  */
 extern bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
 
-__attribute__((unused)) static void launch_console_shell(void)
+static void launch_console_shell(void)
 {
 	char note[192];
 	int node = vfs_find("/Apps/onespark.exe");
@@ -551,6 +551,7 @@ void desktop_run(void)
 	mouse_controller_init();
 	mouse_set_wheel(&mouse, mouse_has_wheel);
 	mouse_set_speed(&mouse, 6);      /* a little quicker than the plain scale */
+	launch_console_shell();          /* TEMPORARY: the probe, while the stack rule is checked */
 	if (mouse_has_wheel)
 		kprintf("Desktop: the mouse has a wheel, its motion scrolls the focused window\n");
 	/* The absolute pointer first: a hypervisor that offers one makes the cursor the host's own

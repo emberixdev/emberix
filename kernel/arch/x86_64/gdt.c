@@ -31,6 +31,7 @@ uint64_t gdt_ist_top(int n) { return (uint64_t)(uintptr_t)ist_stacks[n - 1] + IS
  * it to the running thread's kernel stack on every switch, so a Cup never lands on another
  * thread's stack. */
 void tss_set_rsp0(uint64_t rsp0) { tss.rsp[0] = rsp0; }
+uint64_t tss_get_rsp0(void) { return tss.rsp[0]; }
 
 void gdt_init(void)
 {

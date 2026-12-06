@@ -13,6 +13,7 @@
 
 void syscall_init(void);
 void syscall_set_kernel_stack(uint64_t top);
+uint64_t syscall_get_kernel_stack(void);
 
 extern uint64_t g_kernel_rsp;
 extern uint64_t g_user_rsp;

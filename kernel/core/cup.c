@@ -7,6 +7,7 @@
 #include "../time/eclock.h"
 #include "../route/route.h"
 #include "cup.h"
+#include "../arch/x86_64/syscall.h"
 #include "pe.h"
 #include "pe_load.h"
 #include "dll.h"
@@ -253,6 +254,37 @@ static void cup_thread_main(void *arg)
 	struct cup *c = arg;
 	cup_set_current(c);
 	vmm_activate(&c->space);
+	/*
+	 * Every way into ring 3 sets the stacks an interrupt or a syscall from ring 3 will land on.
+	 * sched_on_switch does this on a context switch, but a Cup thread's first entry into ring 3
+	 * happens on the path that created it, with no switch in between: without this, the first
+	 * syscall lands on whatever stack the last switched-in thread left in the MSRs - another
+	 * thread's, which is a bug about stacks rather than about the program that found it.
+	 */
+	extern void tss_set_rsp0(uint64_t top);     /* arch/x86_64/gdt.c */
+	extern uint64_t tss_get_rsp0(void);
+	struct thread *self = sched_current();
+	if (self) {
+		tss_set_rsp0(self->kstack_top);
+		syscall_set_kernel_stack(self->kstack_top);
+		/* The check, not the promise: read both back before the first entry into ring 3 and
+		 * say so in the boot log. If they ever disagree, the next syscall lands on a stack
+		 * that is not this thread's, and the failure would look like a broken program. */
+		static bool stacks_checked;
+		if (!stacks_checked) {
+			uint64_t a = tss_get_rsp0(), b = syscall_get_kernel_stack();
+			stacks_checked = true;
+			if (a == b && a == self->kstack_top)
+				kprintf("[ ok ] ring 3 stacks: tss rsp0 and the syscall stack are both "
+					"0x%llx, this thread's kernel stack top\n",
+					(unsigned long long)a);
+			else
+				kprintf("[fail] ring 3 stacks disagree: tss rsp0 0x%llx, syscall stack "
+					"0x%llx, thread kstack_top 0x%llx\n",
+					(unsigned long long)a, (unsigned long long)b,
+					(unsigned long long)self->kstack_top);
+		}
+	}
 	enter_user(c->entry, c->stack_top);
 }
 
@@ -351,7 +383,7 @@ void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *
 	if (cr2) *cr2 = last_fault_cr2;
 }
 
-void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2)
+void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2, uint64_t rsp)
 {
 	struct cup *c = cup_current();
 	last_fault_vector = vector;
@@ -369,6 +401,38 @@ void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2)
 			"The Cup is gone; the kernel carries on.\n",
 			c ? c->name : "?", exception_name(vector), (unsigned long long)rip,
 			(unsigned long long)error);
+	/* What a fault at ring 3 needs to be readable: where the program was told its stack was,
+	 * what the page it touched actually is, and what memory the Cup was given at all. A fault
+	 * address alone names the symptom; these three name the cause. */
+	if (vector == 14) {
+		extern uint64_t tss_get_rsp0(void);
+		kprintf("  [cup] faulting rsp 0x%llx, entry 0x%llx, initial stack top 0x%llx\n",
+			(unsigned long long)rsp, (unsigned long long)(c ? c->entry : 0),
+			(unsigned long long)(c ? c->stack_top : 0));
+		kprintf("  [cup] stacks at fault: tss rsp0 0x%llx, syscall stack 0x%llx\n",
+			(unsigned long long)tss_get_rsp0(),
+			(unsigned long long)syscall_get_kernel_stack());
+		uint64_t pa = 0, flags = 0;
+		if (c && vmm_translate(&c->space, cr2 & ~0xFFFULL, &pa, &flags))
+			kprintf("  [cup] page 0x%llx -> 0x%llx: %s%s%s%s\n",
+				(unsigned long long)(cr2 & ~0xFFFULL), (unsigned long long)pa,
+				(flags & VM_P) ? "present " : "not-present ",
+				(flags & VM_W) ? "writable " : "read-only ",
+				(flags & VM_U) ? "user " : "supervisor-only ",
+				(flags & VM_NX) ? "nx" : "executable");
+		else
+			kprintf("  [cup] page 0x%llx: not mapped in this Cup\n",
+				(unsigned long long)(cr2 & ~0xFFFULL));
+		if (c)
+			for (unsigned i = 0; i < c->ranges; i++)
+				kprintf("  [cup] map 0x%llx-0x%llx %s%s%s%s\n",
+					(unsigned long long)c->range[i].start,
+					(unsigned long long)c->range[i].end,
+					(c->range[i].flags & VM_P) ? "present " : "not-present ",
+					(c->range[i].flags & VM_W) ? "writable " : "read-only ",
+					(c->range[i].flags & VM_U) ? "user " : "supervisor-only ",
+					(c->range[i].flags & VM_NX) ? "nx" : "executable");
+	}
 	console_set_color(COL_FG, COL_BG);
 	if (c) {
 		c->thread = NULL;

@@ -30,6 +30,7 @@ uint64_t g_user_rsp;
 void syscall_entry(void);
 
 void syscall_set_kernel_stack(uint64_t top) { g_kernel_rsp = top; }
+uint64_t syscall_get_kernel_stack(void) { return g_kernel_rsp; }
 
 void syscall_init(void)
 {
