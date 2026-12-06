@@ -2323,6 +2323,15 @@ static uint64_t __attribute__((ms_abi)) host_read_console_input_w(uint64_t h, ui
 		*(uint32_t *)(uintptr_t)read = 0;
 	return 0;
 }
+static uint64_t __attribute__((ms_abi)) host_write_console_a(uint64_t h, uint64_t text,
+							     uint64_t bytes, uint64_t wrote,
+							     uint64_t reserved)
+{
+	(void)h; (void)text; (void)bytes; (void)reserved;
+	if (wrote)
+		*(uint32_t *)(uintptr_t)wrote = 0;
+	return 0;
+}
 static uint64_t __attribute__((ms_abi)) host_free_console(void) { return 0; }
 #else
 static uint32_t con_owner_id(void)
