@@ -505,6 +505,12 @@ struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64
 				  uint64_t a4)
 {
 	struct cup *c = cup_current();
+	static unsigned probe_calls;
+	if (probe_calls < 8) {
+		probe_calls++;
+		kprintf("[probe] syscall sel 0x%llx from %s, cup %u\n", (unsigned long long)sel,
+			c ? "a live Cup" : "NO CUP", c ? c->id : 0u);
+	}
 	if (!c)
 		return ret(SPARK_E_INVALID, 0);
 	c->calls++;

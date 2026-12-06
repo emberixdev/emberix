@@ -27,6 +27,24 @@
 	.globl syscall_entry
 	.type syscall_entry, @function
 syscall_entry:
+	/* The first thing, before any state: one raw byte to COM1 ('G' = gate reached) and the
+	 * low byte of the selector. If a syscall never gets here, no amount of C-level logging
+	 * inside the handler can say so. rax is put back exactly as it was. */
+	pushq %rax
+	pushq %rdx
+	movw $0x3f8, %dx
+	xorl %eax, %eax
+	outb %al, %dx
+	movb $0x47, %al
+	outb %al, %dx
+	popq %rdx
+	popq %rax
+	pushq %rax
+	pushq %rdx
+	movw $0x3f8, %dx
+	outb %al, %dx
+	popq %rdx
+	popq %rax
 	movq %rsp, g_user_rsp(%rip)
 	movq g_kernel_rsp(%rip), %rsp
 	pushq g_user_rsp(%rip)     /* the user stack pointer comes back at the end */

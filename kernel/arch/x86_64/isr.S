@@ -1,12 +1,33 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * 256 interrupt stubs, 16 bytes each, contiguous, so the IDT setup can compute
+ * 256 interrupt stubs, 32 bytes each, contiguous, so the IDT setup can compute
  * each address as isr_stubs + 16 * vector. Vectors with a CPU-pushed error code
  * skip the dummy push so the trapframe always has the same shape.
  */
 	.altmacro
 	.macro ISR_STUB vec
-	.balign 16
+	.balign 32
+	/* Before anything else, and before any lock or formatting: raw bytes to COM1 saying which
+	 * vector the CPU actually took. If a frame cannot be built or a handler hangs, this is the
+	 * only witness left. rax and rdx are saved on the stack the CPU just used.
+	 *
+	 * The port goes in dx, not as an immediate: `outb %al, $0x3f8` truncates to 8 bits and
+	 * writes to port 0xF8 instead, and the run then shows no markers at all - which is
+	 * indistinguishable from "the CPU never got here". A marker test that reports nothing
+	 * gets disassembled before it is believed. The NUL before the letter is there because a
+	 * NUL cannot occur in the text log, so the marker can be found and decoded. */
+	pushq %rax
+	pushq %rdx
+	movw $0x3f8, %dx
+	xorl %eax, %eax            /* a NUL first: it cannot appear in the text log */
+	outb %al, %dx
+	movb $0x56, %al            /* 'V' */
+	outb %al, %dx
+	xorl %eax, %eax
+	movb $\vec, %al
+	outb %al, %dx
+	popq %rdx
+	popq %rax
 	.if (\vec == 8) || ((\vec >= 10) && (\vec <= 14)) || (\vec == 17) || (\vec == 21) || (\vec == 29) || (\vec == 30)
 	.else
 	pushq $0
@@ -16,7 +37,7 @@
 	.endm
 
 	.text
-	.balign 16
+	.balign 32
 	.globl isr_stubs
 isr_stubs:
 	.set vec, 0
@@ -24,7 +45,7 @@ isr_stubs:
 	ISR_STUB %vec
 	.set vec, vec + 1
 	.endr
-	.balign 16
+	.balign 32
 	.globl isr_stubs_end
 isr_stubs_end:
 

@@ -40,12 +40,12 @@ static void set_gate(int v, uint64_t handler, uint8_t ist)
 
 void idt_init(void)
 {
-	/* Stubs are exactly 16 bytes each; verify the assembler agreed. */
-	kassert((size_t)(isr_stubs_end - isr_stubs) == 256 * 16);
+	/* Stubs are exactly 32 bytes each; verify the assembler agreed. */
+	kassert((size_t)(isr_stubs_end - isr_stubs) == 256 * 32);
 
 	for (int v = 0; v < 256; v++) {
 		uint8_t ist = v == 8 ? 1 : v == 2 ? 2 : v == 18 ? 3 : 0;
-		set_gate(v, (uint64_t)(uintptr_t)isr_stubs + (uint64_t)v * 16, ist);
+		set_gate(v, (uint64_t)(uintptr_t)isr_stubs + (uint64_t)v * 32, ist);
 	}
 	struct idt_ptr ip = { sizeof(idt) - 1, (uint64_t)(uintptr_t)idt };
 	__asm__ volatile("lidt %0" : : "m"(ip));

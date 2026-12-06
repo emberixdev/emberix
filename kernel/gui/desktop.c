@@ -526,6 +526,19 @@ static void launch_console_shell(void)
 		log_line("Console shell: /Apps/onespark.exe could not be read\n");
 		return;
 	}
+	/* PROBE: is the file we read the image we think it is? Both PE files share one layout, so
+	 * the bytes at file offset 0x400 are the first code byte of each. */
+	{
+		int sp = vfs_find("/Apps/spin.exe");
+		uint8_t sb[4] = {0};
+		size_t ssz = sp >= 0 ? vfs_size(sp) : 0;
+		if (sp >= 0 && ssz > 0x404)
+			vfs_read(sp, 0x400, sb, 4);
+		kprintf("[probe] onespark.exe %u bytes, code at 0x400: %02x %02x %02x %02x; "
+			"spin.exe %u bytes, code: %02x %02x %02x %02x\n",
+			(unsigned)size, blob[0x400], blob[0x401], blob[0x402], blob[0x403],
+			(unsigned)ssz, sb[0], sb[1], sb[2], sb[3]);
+	}
 	char why[64];
 	if (!win32_start_in_cup(blob, size, why, sizeof(why))) {
 		/* the image is the program's for as long as it runs, so it is only freed when it did not

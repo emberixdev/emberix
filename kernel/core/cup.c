@@ -285,6 +285,26 @@ static void cup_thread_main(void *arg)
 					(unsigned long long)self->kstack_top);
 		}
 	}
+	static unsigned probe_entries;
+	if (probe_entries < 6) {
+		probe_entries++;
+		kprintf("[probe] cup %u entering ring 3: rip 0x%llx rsp 0x%llx\n", c->id,
+			(unsigned long long)c->entry, (unsigned long long)c->stack_top);
+	}
+	/* What is actually mapped where the program is about to start, not what the file on disk
+	 * says. The identity map makes the physical page readable here. */
+	{
+		uint64_t pa = 0, fl = 0;
+		if (vmm_translate(&c->space, c->entry & ~0xFFFULL, &pa, &fl)) {
+			const uint8_t *b = (const uint8_t *)(uintptr_t)(pa + (c->entry & 0xFFF));
+			kprintf("[probe] entry bytes at 0x%llx: %02x %02x %02x %02x %02x %02x %02x %02x "
+				"%02x %02x %02x %02x %02x %02x %02x %02x\n",
+				(unsigned long long)c->entry, b[0], b[1], b[2], b[3], b[4], b[5], b[6],
+				b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+		} else
+			kprintf("[probe] entry page 0x%llx is not mapped in this Cup\n",
+				(unsigned long long)c->entry);
+	}
 	enter_user(c->entry, c->stack_top);
 }
 
