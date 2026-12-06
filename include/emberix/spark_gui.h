@@ -30,6 +30,17 @@ struct spark_gui_ops {
 	 * *value as (x << 16) | y, or -1 when the window is not this app's. It never waits: the app
 	 * runs inside the desktop's frame, so waiting here would freeze the desktop. */
 	int64_t (*event)(int64_t win, int64_t wait_ms, uint64_t *value);
+
+	/* The console: a program that owns the whole screen as characters instead of a window,
+	 * which is what a text-mode shell is. One console at a time - a second ask from another
+	 * Cup gets 0 - and it is the person's machine first: F10 still leaves the desktop, and a
+	 * Cup that dies holding the console loses it. `console_key` never waits: it returns 0 for
+	 * nothing, 1 with a character in *value, 2 with a special key (enum kbd_special) in
+	 * *value, and -1 when the handle is not this app's. */
+	int64_t (*console)(uint32_t owner, int64_t cols, int64_t rows);
+	bool (*console_write)(int64_t con, const char *text);
+	int64_t (*console_key)(int64_t con, int64_t wait_ms, uint64_t *value);
+	bool (*console_release)(int64_t con);
 };
 
 /* Set by the GUI at start-up; NULL when the build has no window manager. */

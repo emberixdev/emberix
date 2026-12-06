@@ -50,7 +50,7 @@ KSRC_C := $(wildcard kernel/*.c kernel/arch/x86_64/*.c kernel/console/*.c kernel
 KSRC_S := $(wildcard kernel/arch/x86_64/*.S)
 KOBJ := $(patsubst %.c,$(B)/%.o,$(KSRC_C)) $(patsubst %.S,$(B)/%.o,$(KSRC_S)) \
   $(B)/gen/shapes_builtin.o $(B)/gen/spark_table.o $(B)/gen/maps_builtin.o $(B)/gen/user_demo.o \
-  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/images_builtin.o \
+  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/images_builtin.o \
   $(B)/gen/font_ui.o $(B)/gen/icons_builtin.o $(B)/gen/cinder_apps_builtin.o
 
 # ---------- Shapes (compiled with the demo user "Sam") ----------
@@ -272,6 +272,22 @@ $(B)/testnotepad.pe: $(B)/wintest/notepad.bin tools/mkpexe2.py
 $(B)/gen/testnotepad_bin.c: $(B)/testnotepad.pe tools/bin2c.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/bin2c.py $@ testnotepad=$(B)/testnotepad.pe
+
+# Spin: a program that never stops and never faults, for the kill test.
+$(B)/wintest/spin.o: tools/wintest/spin.S
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables $< -o $@
+
+$(B)/wintest/spin.bin: $(B)/wintest/spin.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/spin.elf $<
+	objcopy -O binary -j .text -j .data $(B)/wintest/spin.elf $@
+
+$(B)/testspin.pe: $(B)/wintest/spin.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/spin.bin kernel32.dll!ExitProcess
+
+$(B)/gen/testspin_bin.c: $(B)/testspin.pe tools/bin2c.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/bin2c.py $@ testspin=$(B)/testspin.pe
 
 # GlCube: a PE that imports opengl32.dll and draws a turning cube through it.
 $(B)/wintest/glcube.o: tools/wintest/glcube.S
@@ -496,7 +512,7 @@ SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/controls.c $(K)/
   $(K)/gui/text.c $(B)/gen/font_ui.c $(K)/gui/icons.c $(B)/gen/icons_builtin.c \
   $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(K)/lib/format.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c \
-  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
+  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testspin_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/heap.c \
   $(K)/time/etime.c $(K)/fs/fat.c
 SRC_test_icons  := $(K)/gui/icons.c $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c \

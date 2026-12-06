@@ -200,8 +200,119 @@ static int64_t sg_event(int64_t win, int64_t wait_ms, uint64_t *value)
 	return 1;
 }
 
+
+/* ---- the console: the whole screen as characters, owned by one Cup ---- */
+/*
+ * A text-mode shell is not a window with text in it: it owns the screen and the keyboard, and
+ * that is a different thing from a window. This is the smallest honest version of it. The
+ * console writes through the same framebuffer console the boot log uses, so there is one place
+ * characters are drawn; ownership is one slot, so a second program cannot take the screen; and
+ * keys arrive in a small queue that keyroute fills, which means the person's keyboard still
+ * reaches F10 and the desktop keeps running underneath.
+ */
+#define SG_CON_KEYS 32
+
+static struct {
+	bool owned;
+	uint32_t owner;
+	unsigned head, tail;
+	struct {
+		uint8_t kind;              /* 1 = a character, 2 = a special key */
+		uint32_t value;
+	} key[SG_CON_KEYS];
+} con;
+
+static int64_t sg_console(uint32_t owner, int64_t cols, int64_t rows)
+{
+	/* the grid is the console's own; a program that asks for a size gets the screen's */
+	(void)cols;
+	(void)rows;
+	if (con.owned && con.owner != owner)
+		return 0;
+	con.owned = true;
+	con.owner = owner;
+	con.head = con.tail = 0;
+	console_clear();
+	return 1;
+}
+
+static bool sg_console_write(int64_t h, const char *text)
+{
+	if (!con.owned || h != 1 || !text)
+		return false;
+	for (const char *p = text; *p; p++)
+		console_putc(*p);
+	return true;
+}
+
+static int64_t sg_console_key(int64_t h, int64_t wait_ms, uint64_t *value)
+{
+	(void)wait_ms;                 /* never waits: the desktop keeps drawing */
+	if (!con.owned || h != 1)
+		return -1;
+	if (con.head == con.tail)
+		return 0;
+	uint8_t kind = con.key[con.head].kind;
+	if (value)
+		*value = con.key[con.head].value;
+	con.head = (con.head + 1) % SG_CON_KEYS;
+	return (int64_t)kind;
+}
+
+static bool sg_console_release(int64_t h)
+{
+	if (!con.owned || h != 1)
+		return false;
+	con.owned = false;
+	con.owner = 0;
+	con.head = con.tail = 0;
+	return true;
+}
+
+/* The window manager's side: is a console owned, feed it a key, or take it away from a Cup that
+ * has died. A dead program must never keep the screen. */
+bool sparkgui_console_owned(void) { return con.owned; }
+
+bool sparkgui_console_key(uint8_t kind, uint32_t value)
+{
+	if (!con.owned || kind == 0)
+		return false;
+	unsigned next = (con.tail + 1) % SG_CON_KEYS;
+	if (next == con.head)
+		return false;                  /* full: a key nobody read is dropped, never queued over */
+	con.key[con.tail].kind = kind;
+	con.key[con.tail].value = value;
+	con.tail = next;
+	return true;
+}
+
+/*
+ * Take the console back whatever the owning program is doing - alive, wedged, or ignoring
+ * everything. This is the escape hatch's other half: the person at the machine must always be
+ * able to get the screen back from a full-screen program, and the kernel does not ask the
+ * program's permission to do it.
+ */
+void sparkgui_console_force_release(void)
+{
+	con.owned = false;
+	con.owner = 0;
+	con.head = con.tail = 0;
+}
+
+void sparkgui_console_drop(uint32_t owner)
+{
+	if (con.owned && con.owner == owner) {
+		con.owned = false;
+		con.owner = 0;
+		con.head = con.tail = 0;
+	}
+}
+
+unsigned sparkgui_console_owner(void) { return con.owned ? con.owner : 0; }
+
 static const struct spark_gui_ops ops = {
 	sg_open, sg_close, sg_clear, sg_colour, sg_rect, sg_text, sg_event,
+	sg_console, sg_console_write, sg_console_key, sg_console_release,
 };
 
 void sparkgui_install(void)

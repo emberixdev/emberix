@@ -29,3 +29,9 @@ void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *
 	if (rip) *rip = 0;
 	if (cr2) *cr2 = 0;
 }
+
+/* The console a host build has none of: the GUI's console object writes through the same two
+ * calls the boot log uses, so a host test links these no-ops instead of a framebuffer. Weak, so
+ * a test that wants to watch the output can define its own. */
+__attribute__((weak)) void console_putc(char c) { (void)c; }
+__attribute__((weak)) void console_clear(void) { }

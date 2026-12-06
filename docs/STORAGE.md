@@ -17,8 +17,10 @@ Not in: any write path on any filesystem, unmount, and NTFS beyond the volume he
 written yet). The system tree is still built in memory at boot and a disk only appears in it after
 `mount`.
 
-Proven by host tests only. Nothing in this document has been booted on real hardware or in QEMU by
-the person who builds this system; where a test is the only evidence, the step table below says so.
+The reader and its checks are host tests; the mount and the boot storage smoke are booted, in
+QEMU 6.2 under TCG on emulated hardware - not on physical hardware. Where a step is only a host
+test, the step table below says so, and the boot record for a release says which of its lines came
+from a boot.
 
 ## The order, and why
 
@@ -74,10 +76,10 @@ qemu-system-x86_64 -m 512 \
   -serial stdio
 ```
 
-**Not run here.** There is no QEMU on the build machine, so this line is written from QEMU's
-`-drive` syntax and from what the driver does, not from a boot. If the existing boot argument
-uses `-fda` or `if=floppy`, keep it and add only the second `-drive`: that changes nothing about
-how the system boots.
+**Run, as written.** This is the line the release boot record uses: QEMU 6.2 under TCG, the image
+as `hd0` and the floppy as `hd1`, `-nic none`, serial to a file. The boot storage smoke prints
+`disk-mount: hd1 mounted on /Disk` on that line and three UNSUPPORTED lines when the second
+`-drive` is left out.
 
 On the desktop, `disk` in the shell lists what the probe found, prints the first 16 bytes of
 sector 0 of each disk, and says whether it ends `55 aa`. The model string and the sector count

@@ -19,9 +19,11 @@ static int group_index(const char *name)
 
 int main(void)
 {
-	CHECK(SPARK_CALL_COUNT == 56);
+	/* 60 calls in 11 groups: the console group (gui.console, con.write, con.key, con.release)
+	 * was added with the text-mode shell, which owns the screen instead of a window. */
+	CHECK(SPARK_CALL_COUNT == 60);
 	CHECK(SPARK_ERROR_COUNT == 16);
-	CHECK(SPARK_GROUP_COUNT == 10);
+	CHECK(SPARK_GROUP_COUNT == 11);
 
 	int last_group = -1, costs[3] = { 0, 0, 0 };
 	for (unsigned i = 1; i <= SPARK_CALL_COUNT; i++) {

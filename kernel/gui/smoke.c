@@ -18,6 +18,8 @@
 #include "../core/sched.h"
 #include "../block/block.h"
 #include "../lib/md5.h"
+#include "sparkgui.h"
+#include <emberix/spark_gui.h>
 
 #define OFF_W 240
 #define OFF_H 240
@@ -450,6 +452,72 @@ static void check_ring3(struct smoke_report *r)
 }
 
 /*
+ * The kill test: a Cup that is alive and will not stop. The escape hatch in the desktop takes the
+ * screen back and asks the kernel to end the Cup; this line is the proof that the kernel honours
+ * that request, that the Cup really goes, and that it goes through the same teardown a fault takes
+ * rather than being abandoned. A program that dies on its own would prove none of it, so the test
+ * first insists that the program is still running when the kill is requested.
+ */
+static void check_kill(struct smoke_report *r)
+{
+#ifdef HOST_TEST
+	add(r, "kill", SMOKE_UNSUPPORTED, "needs the kernel build: a host build has no ring 3");
+#else
+	static uint32_t px[640 * 480];
+	struct surface s;
+	surf_init(&s, px, 640, 480, 640);
+	char why[96] = "";
+	size_t n = load("/Apps/spin.exe");
+	if (!n) {
+		add(r, "kill", SMOKE_UNSUPPORTED, "/Apps/spin.exe is missing or unreadable");
+		return;
+	}
+	if (!win32_start_in_cup(blob, n, why, sizeof(why))) {
+		add(r, "kill", SMOKE_FAIL, "the program did not start: %s", why);
+		return;
+	}
+	int code = 0;
+	bool faulted = false;
+	bool finished = false;
+	unsigned frames = 0;
+	while (frames < 60 && !finished) {
+		wm_render(&s);
+		sched_yield();
+		frames++;
+		finished = win32_exe_finished(&code, &faulted);
+	}
+	if (finished) {
+		win32_stop();
+		add(r, "kill", SMOKE_FAIL,
+		    "the program left on its own after %u frames, so there was nothing to kill", frames);
+		return;
+	}
+	uint32_t id = cup_live_id();
+	bool asked = cup_request_kill(id);
+	unsigned waited = 0;
+	while (waited < 600 && !finished) {
+		wm_render(&s);
+		sched_yield();
+		waited++;
+		finished = win32_exe_finished(&code, &faulted);
+	}
+	win32_stop();
+	if (!asked)
+		add(r, "kill", SMOKE_FAIL, "the kernel would not take a kill request for Cup %u", id);
+	else if (!finished)
+		add(r, "kill", SMOKE_FAIL, "the kill was never honoured: still running after %u frames",
+		    waited);
+	else if (faulted || code != CUP_KILLED)
+		add(r, "kill", SMOKE_FAIL, "the Cup ended as exit %d (faulted %d), not as a kill",
+		    code, (int)faulted);
+	else
+		add(r, "kill", SMOKE_PASS,
+		    "a Cup that would not stop was killed on request in %u frames, its windows and "
+		    "console came back", waited);
+#endif
+}
+
+/*
  * Boot storage smoke: three labelled steps on the first disk after hd0 that holds a FAT volume.
  * A machine with no second disk reports UNSUPPORTED for all three; nothing here can fail the
  * boot. The read step compares BIG.BIN with the md5 of the test floppy this project ships
@@ -530,6 +598,40 @@ static void check_storage(struct smoke_report *r)
 #endif
 }
 
+/*
+ * The console rules, in one line: one owner at a time, a second Cup refused, text written, a key
+ * in and back out, and the screen given back. This is the seam the text-mode shell will sit on,
+ * so it is checked at every boot rather than discovered when the shell arrives.
+ */
+static void check_console(struct smoke_report *r)
+{
+#ifdef HOST_TEST
+	add(r, "console", SMOKE_UNSUPPORTED, "needs the kernel build: no framebuffer console");
+#else
+	const struct spark_gui_ops *g = spark_gui;
+	if (!g || !g->console || !g->console_write || !g->console_key || !g->console_release) {
+		add(r, "console", SMOKE_UNSUPPORTED, "this build has no window manager");
+		return;
+	}
+	int64_t h = g->console(900, 0, 0);                 /* a Cup id no real Cup has */
+	bool one = h > 0 && sparkgui_console_owner() == 900;
+	bool refused = g->console(901, 0, 0) == 0;         /* a second Cup is told no */
+	bool wrote = one && g->console_write(h, "console smoke: the screen is a program's\n");
+	uint64_t v = 0;
+	bool keyed = wrote && sparkgui_console_key(1, 'A') && g->console_key(h, 0, &v) == 1 &&
+		     v == 'A' && g->console_key(h, 0, &v) == 0;
+	bool back = keyed && g->console_release(h) && !sparkgui_console_owned();
+	if (one && refused && wrote && keyed && back)
+		add(r, "console", SMOKE_PASS,
+		    "one owner, a second Cup refused, text written, a key in and out, screen given back");
+	else
+		add(r, "console", SMOKE_FAIL,
+		    "console rules: owner %u, second %s, write %s, key %s, release %s",
+		    sparkgui_console_owner(), refused ? "refused" : "ALLOWED",
+		    wrote ? "ok" : "failed", keyed ? "ok" : "failed", back ? "ok" : "failed");
+#endif
+}
+
 void smoke_run(struct smoke_report *r)
 {
 	memset(r, 0, sizeof(*r));
@@ -541,7 +643,9 @@ void smoke_run(struct smoke_report *r)
 	check_pe(r);
 	check_net_audio(r);
 	check_storage(r);
+	check_console(r);
 	check_ring3(r);
+	check_kill(r);
 	ksnprintf(r->summary, sizeof(r->summary),
 		  "Self-test %s: %u pass, %u fail, %u unsupported%s",
 		  r->fail ? "FAIL" : "PASS", r->pass, r->fail, r->unsupported,

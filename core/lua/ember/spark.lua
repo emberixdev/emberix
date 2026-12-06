@@ -26,7 +26,8 @@
 local M = {}
 
 M.version = 1
-M.groups = { "cup", "mem", "file", "setting", "message", "time", "device", "route", "sys", "gui" }
+M.groups = { "cup", "mem", "file", "setting", "message", "time", "device", "route", "sys", "gui",
+             "con" }
 
 M.calls = {
   { id = 1,  name = "cup.create",     args = 1, rets = 1, cost = 2, cap = "cup" },
@@ -98,6 +99,15 @@ M.calls = {
   { id = 54, name = "gui.text",       args = 5, rets = 0, cost = 1, cap = "cup" },
   { id = 55, name = "gui.colour",     args = 2, rets = 0, cost = 0, cap = "cup" },
   { id = 56, name = "gui.event",      args = 2, rets = 2, cost = 1, cap = "cup" },
+
+  -- The console group: a program that owns the whole screen as characters instead of a window.
+  -- One console at a time, owned by one Cup; a second ask gets 0. The keyboard goes to the
+  -- console while it is owned and F10 still leaves the desktop, so a console program can never
+  -- take the machine away from the person at it. A Cup that dies holding one loses it.
+  { id = 57, name = "gui.console",    args = 2, rets = 1, cost = 1, cap = "cup" },
+  { id = 58, name = "con.write",      args = 3, rets = 1, cost = 1, cap = "cup" },
+  { id = 59, name = "con.key",        args = 2, rets = 2, cost = 1, cap = "cup" },
+  { id = 60, name = "con.release",    args = 1, rets = 0, cost = 1, cap = "cup" },
 }
 
 -- The one error vocabulary. PROHIBITED is the manifesto's clean denial; nothing else is

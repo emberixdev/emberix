@@ -208,6 +208,37 @@ struct spark_ret spark_dispatch(struct cup *c, unsigned id, uint64_t a0, uint64_
 			return ret(SPARK_E_BAD_HANDLE, 0);
 		return ret(kind, value);
 	}
+	case SPARK_GUI_CONSOLE: {
+		if (!spark_gui || !spark_gui->console)
+			return ret(SPARK_E_UNSUPPORTED, 0);
+		int64_t h = spark_gui->console(c->id, (int64_t)a0, (int64_t)a1);
+		/* another Cup has it: that is policy, not a failure to allocate */
+		return h > 0 ? ret(h, 0) : ret(SPARK_E_PROHIBITED, 0);
+	}
+	case SPARK_CON_WRITE: {
+		char text[256];
+		if (!spark_gui || !spark_gui->console_write)
+			return ret(SPARK_E_UNSUPPORTED, 0);
+		if (a2 == 0 || a2 > sizeof(text) - 1 || !cup_copy_in(c, text, a1, a2))
+			return ret(SPARK_E_INVALID, 0);
+		text[a2] = '\0';
+		return ret(spark_gui->console_write((int64_t)a0, text) ? (int64_t)a2
+								       : SPARK_E_BAD_HANDLE, 0);
+	}
+	case SPARK_CON_KEY: {
+		uint64_t value = 0;
+		if (!spark_gui || !spark_gui->console_key)
+			return ret(SPARK_E_UNSUPPORTED, 0);
+		int64_t kind = spark_gui->console_key((int64_t)a0, (int64_t)a1, &value);
+		if (kind < 0)
+			return ret(SPARK_E_BAD_HANDLE, 0);
+		return ret(kind, value);
+	}
+	case SPARK_CON_RELEASE:
+		if (!spark_gui || !spark_gui->console_release)
+			return ret(SPARK_E_UNSUPPORTED, 0);
+		return ret(spark_gui->console_release((int64_t)a0) ? SPARK_E_OK
+								  : SPARK_E_BAD_HANDLE, 0);
 	case SPARK_SYS_INFO:
 		switch (a0) {
 		case 0: return ret(0, eclock_monotonic_ns() / 1000000ULL);

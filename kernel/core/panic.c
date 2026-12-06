@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Panic path: no allocation, no locks, works before the framebuffer exists. */
 #include <kernel.h>
+
+/* The panic banner is the one message that takes the screen back from a console program: the
+ * machine is dead, and a failure nobody can see is the worst outcome there is. */
+extern void console_panic_takeover(void);
 #include "../arch/x86_64/cpu.h"
 #include "../arch/x86_64/trap.h"
 
@@ -55,6 +59,7 @@ static __noreturn void finish(uint64_t rbp)
 void kpanic(const char *fmt, ...)
 {
 	irq_disable();
+	console_panic_takeover();
 	if (panicking++)
 		halt_forever();
 	banner();
@@ -83,6 +88,7 @@ static const char *const exc_name[32] = {
 void exception_panic(const struct trapframe *tf)
 {
 	irq_disable();
+	console_panic_takeover();
 	if (panicking++)
 		halt_forever();
 	banner();

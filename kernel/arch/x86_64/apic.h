@@ -20,6 +20,10 @@
 /* Returns true if the local APIC is usable and enabled. */
 bool apic_init(uint64_t lapic_base);
 bool apic_ready(void);
+/* Set LINT0 to ExtINT delivery so the 8259's lines reach the processor. False when there is no
+ * usable local APIC, in which case the 8259 talks to the processor directly and nothing is
+ * needed here anyway. */
+bool apic_extint_enable(void);
 void apic_eoi(void);
 uint32_t apic_id(void);
 

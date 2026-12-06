@@ -11,3 +11,12 @@ void sparkgui_install(void);
 unsigned sparkgui_open_windows(void);
 
 #endif
+
+/* The console, for the keyboard and for the window manager: whether one is owned, who owns it,
+ * a key to hand it, and taking it away from a Cup that has died. */
+bool sparkgui_console_owned(void);
+unsigned sparkgui_console_owner(void);
+bool sparkgui_console_key(uint8_t kind, uint32_t value);
+void sparkgui_console_drop(uint32_t owner);
+/* Take the console back from whoever owns it, without asking. */
+void sparkgui_console_force_release(void);

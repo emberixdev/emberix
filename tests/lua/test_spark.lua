@@ -3,7 +3,7 @@ local H = require("harness")
 local spark = require("ember.spark")
 
 -- One table, one vocabulary. The kernel's C table is generated from this file.
-H.eq(spark.COUNT, 56, "56 Spark calls")
+H.eq(spark.COUNT, 60, "60 Spark calls")
 H.eq(spark.version, 1, "table version")
 H.eq(spark.id("file.open"), 15, "file.open is 15")
 H.eq(spark.id("time.now"), 35, "time.now is 35")
@@ -22,6 +22,16 @@ for i = 50, 56 do
   H.ok(spark.call(i).cost < 2, "gui call " .. i .. " never waits: an app runs inside the frame")
 end
 H.eq(spark.by_name["gui.colour"].id, 55, "gui.colour sets the colour a rect is filled with")
+-- The console group: a program that owns the screen as characters, which is what a text-mode
+-- shell is. One at a time, and the keyboard is the person's first: F10 still leaves.
+H.eq(spark.call(57).name, "gui.console", "gui.console is 57")
+H.eq(spark.call(58).name, "con.write", "con.write is 58")
+H.eq(spark.call(59).rets, 2, "a key is a kind and a value")
+H.eq(spark.call(60).name, "con.release", "con.release is 60")
+for i = 57, 60 do
+  H.ok(spark.call(i).cap == "cup", "console call " .. i .. " needs a Cup")
+  H.ok(spark.call(i).cost < 2, "console call " .. i .. " never waits")
+end
 H.eq(spark.COST[0], "constant", "cost names")
 
 H.raises(function() return spark.id("file.teleport") end, "no call named", "unknown call name")

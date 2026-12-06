@@ -46,6 +46,7 @@ struct cup {
 	struct thread *thread;
 	uint64_t entry, stack_top;
 	bool exited;                          /* the program left through cup_exit */
+	bool kill_pending;                    /* the kernel has been asked to end this Cup */
 	bool faulted;                         /* it left through cup_kill instead */
 	int64_t exit_code;                    /* what ExitProcess (or the ELF's exit) was given */
 	uint64_t calls, routed, synthesized, denied;
@@ -91,6 +92,17 @@ void cup_exit(int64_t code) __noreturn;
  * happened, drop the Cup, wake whoever waits for it, and leave this thread. Does not return,
  * so the kernel keeps running with one Cup fewer instead of panicking. */
 void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2) __noreturn;
+
+/* Ending a Cup that will not stop by itself. The request only sets a flag: the scheduler owns the
+ * thing that runs a Cup, so it owns the thing that ends one, and the flag is honoured on the next
+ * interrupt - which is the Cup's own thread context, the same place a fault ends it. Nothing here
+ * asks the program to cooperate. */
+#define CUP_KILLED (-2)
+bool cup_request_kill(uint32_t id);
+bool cup_kill_pending(void);
+void cup_kill_deliberate(void) __noreturn;
+/* The id of the Cup that is running, or 0. */
+uint32_t cup_live_id(void);
 /* What the last ring 3 fault was, so a smoke line can say it instead of only that one happened. */
 void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *cr2);
 struct cup *cup_current(void);

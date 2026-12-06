@@ -6,6 +6,10 @@
 #include "startmenu.h"
 #include "wm.h"
 #include "../core/win32.h"
+/* The console lives in the GUI's Spark side, which a host test of this file does not link:
+ * weak, so a build without it simply has no console and every key goes to the windows. */
+extern bool sparkgui_console_owned(void) __attribute__((weak));
+extern bool sparkgui_console_key(uint8_t kind, uint32_t value) __attribute__((weak));
 
 static enum gui_key to_gui_key(enum kbd_special k)
 {
@@ -37,6 +41,16 @@ static enum gui_key to_gui_key(enum kbd_special k)
 
 void keyroute_dispatch(struct kbd_event ev)
 {
+	/* A console program owns the screen and the keyboard, which is what a text shell is.
+	 * F10 never reaches here: the desktop takes it first and leaves, so a console can never
+	 * take the machine away from the person at it. */
+	if (sparkgui_console_owned && sparkgui_console_owned()) {
+		if (ev.special == KBD_NONE && ev.ch)
+			(void)sparkgui_console_key(1, (uint32_t)(unsigned char)ev.ch);
+		else if (ev.special != KBD_NONE)
+			(void)sparkgui_console_key(2, (uint32_t)ev.special);
+		return;
+	}
 	/* Shift+Up/Down and Ctrl+Up/Down scroll, the way PageUp/PageDown do. A machine whose Page
 	 * keys do not arrive as we expect still has a way to scroll, and plain Up/Down keep their
 	 * meaning (history in the shell). */

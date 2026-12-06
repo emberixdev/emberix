@@ -7,6 +7,7 @@
 #include "apic.h"
 #include "../core/cup.h"
 #include "../drivers/net.h"
+#include "../drivers/i8042.h"
 
 struct idt_entry {
 	uint16_t off_lo;
@@ -65,10 +66,26 @@ void interrupt_dispatch(struct trapframe *tf)
 		}
 		exception_panic(tf);
 	}
+	/* A Cup that has been asked to stop is ended here, on the next interrupt that finds it running
+	 * in its own code - CPL 3, the same condition a fault uses. That condition matters: the
+	 * teardown exits the current thread, so it is only correct when the interrupted thread is the
+	 * Cup's. An interrupt taken in the kernel (the boot thread, the desktop loop) is not the
+	 * place to end someone else's thread, and doing it there took the boot down. */
+	if (cup_kill_pending() && (tf->cs & 3) == 3)
+		cup_kill_deliberate();           /* does not return */
+
 	if (tf->vector == APIC_SPURIOUS_VECTOR)
 		return;                                  /* spurious: nothing to acknowledge */
 	if (tf->vector == APIC_TIMER_VECTOR || tf->vector == 0x20) {
 		timer_irq((uint8_t)tf->vector);
+		return;
+	}
+	if (tf->vector == 0x21) {                        /* IRQ1: the keyboard */
+		i8042_irq_keyboard();
+		return;
+	}
+	if (tf->vector == 0x2C) {                        /* IRQ12: the mouse */
+		i8042_irq_mouse();
 		return;
 	}
 	if (tf->vector == NET_IRQ_VECTOR) {

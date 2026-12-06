@@ -711,21 +711,22 @@ int main(void)
 			struct smoke_report sr;
 			smoke_run(&sr);
 
-			CHECK(sr.n == 15);
+			CHECK(sr.n == 17);
 			CHECK(sr.fail == 0);
 			/* network, audio and the three disk lines never pass on a host, and the two
 			 * ring 3 lines cannot run either */
-			CHECK(sr.pass == 8 && sr.unsupported == 7);
+			CHECK(sr.pass == 8 && sr.unsupported == 9);
 			/* every line has to be there, by name, and each skip has to say why */
-			static const char *want[15] = { "cinder", "ember", "gl", "vulkan", "personality",
+			static const char *want[17] = { "cinder", "ember", "gl", "vulkan", "personality",
 							"pe-load", "pe-run", "gdi", "network", "audio",
-							"disk-mount", "disk-list", "disk-read",
-							"ring3", "fault" };
-			for (unsigned i = 0; i < 15; i++)
+							"disk-mount", "disk-list", "disk-read", "console",
+							"ring3", "fault", "kill" };
+			for (unsigned i = 0; i < 17; i++)
 				CHECK(!strcmp(sr.line[i].name, want[i]));
 			for (unsigned i = 0; i < sr.n; i++)
 				if (!strcmp(sr.line[i].name, "ring3") ||
-				    !strcmp(sr.line[i].name, "fault"))
+				    !strcmp(sr.line[i].name, "fault") ||
+				    !strcmp(sr.line[i].name, "kill"))
 					CHECK(sr.line[i].state == SMOKE_UNSUPPORTED &&
 					      sr.line[i].detail[0] != 0);
 			/* the network line names the card, and the card says there is none */

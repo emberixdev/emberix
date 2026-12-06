@@ -19,6 +19,7 @@
 #include "sparkgui.h"
 #include "vmmouse.h"
 #include "../core/cup.h"
+#include "../drivers/i8042.h"
 
 /* How many times one frame drains the keyboard before it draws. Bounded, so a controller that
  * never empties costs these rounds and not the frame. */
@@ -189,6 +190,29 @@ void desktop_render(void)
 	desktop_present();
 }
 
+/* The console object lives in the GUI's Spark side. Weak, so a build without it - and every host
+ * test - simply has no console program, and the desktop keeps the screen. */
+extern bool sparkgui_console_owned(void) __attribute__((weak));
+extern unsigned sparkgui_console_owner(void) __attribute__((weak));
+extern void sparkgui_console_force_release(void) __attribute__((weak));
+
+static bool con_owned_now(void)
+{
+	return sparkgui_console_owned && sparkgui_console_owned();
+}
+
+/*
+ * A line for the log only. kprintf writes to the text console as well, and the text console is
+ * behind the desktop: a liveness line every second would paint over the taskbar, which is the
+ * machine telling the user something is wrong when nothing is. The serial port is where a
+ * watchdog line belongs - read by whoever is watching the machine, not by whoever is using it.
+ */
+static void log_line(const char *s)
+{
+	for (const char *p = s; *p; p++)
+		serial_putc(*p);
+}
+
 void desktop_key(struct kbd_event ev)
 {
 	if (!active)
@@ -197,6 +221,30 @@ void desktop_key(struct kbd_event ev)
 	 * absolute mode turns out to misbehave: the keyboard is the one path that always works. */
 	if (ev.ctrl && ev.alt && ev.ch == 'm') {
 		(void)desktop_pointer_mode(!abs_mode);
+		return;
+	}
+	/* Ctrl+Alt+F10: the unconditional way back from a full-screen console program. It is handled
+	 * here, before the key is routed anywhere, and it does not depend on the program cooperating:
+	 * a program that is wedged rather than dead must not be able to keep the screen. Ctrl+Alt is
+	 * deliberate - plain F10 is the program's key while it owns the screen. */
+	if (ev.ctrl && ev.alt && ev.special == KBD_F10) {
+		if (con_owned_now()) {
+			unsigned owner = 0;
+			if (sparkgui_console_owner)
+				owner = sparkgui_console_owner();
+			if (sparkgui_console_force_release)
+				sparkgui_console_force_release();
+			/* The screen comes back whatever happens next, and the program that would not
+			 * let go is ended: a wedged Cup must not keep burning a core where nobody can
+			 * see it. The kill is honoured on the next tick. */
+			if (owner)
+				(void)cup_request_kill(owner);
+			char line[160];
+			ksnprintf(line, sizeof(line),
+				  "Console: Ctrl+Alt+F10 took the screen back from Cup %u; the program keeps "
+				  "running and its console calls now fail\n", owner);
+			log_line(line);
+		}
 		return;
 	}
 	keyroute_dispatch(ev);
@@ -219,6 +267,36 @@ static uint8_t port_read(void *ctx)
 	return b;
 }
 
+/*
+ * The same two calls, reading the rings the interrupts fill instead of the controller. Once the
+ * lines are open this is the only reader of the keyboard's bytes: the interrupt reads port 0x60
+ * once and pushes, and the pump pops. Nothing polls, so nothing can miss a byte that arrived
+ * between two frames.
+ */
+
+static uint8_t irq_key_status(void *ctx)
+{
+	(void)ctx;
+	return i8042_key_pending() ? KBD_STATUS_DATA : 0;
+}
+static uint8_t irq_key_read(void *ctx)
+{
+	(void)ctx;
+	uint8_t b = i8042_key_pop();
+	last_scancode = b;
+	return b;
+}
+static uint8_t irq_mouse_status(void *ctx)
+{
+	(void)ctx;
+	return i8042_mouse_pending() ? KBD_STATUS_DATA : 0;
+}
+static uint8_t irq_mouse_read(void *ctx)
+{
+	(void)ctx;
+	return i8042_mouse_pop();
+}
+
 /* What a batch of keys did: whether a key was delivered (which needs a redraw) and whether it
  * was F10 (which leaves). Mouse bytes are dropped by the pump and are not a key, so a mouse
  * cannot make the desktop repaint the whole screen. */
@@ -227,12 +305,19 @@ struct desktop_batch {
 	bool quit;
 };
 
+
 static bool desktop_event(const struct kbd_event *ev, void *ctx)
 {
 	struct desktop_batch *b = ctx;
 	if (ev->special == KBD_F10) {
-		b->quit = true;
-		return false;                  /* the rest of the batch waits for the next run */
+		/* F10 leaves the desktop for the text console - but not while a console program owns
+		 * the screen: the system does not get to take the screen away from the program that
+		 * owns it. The key is the program's, and a program that dies gives the console back
+		 * on its own (cup_teardown), so the escape hatch is not needed to get out. */
+		if (!con_owned_now()) {
+			b->quit = true;
+			return false;          /* the rest of the batch waits for the next run */
+		}
 	}
 	desktop_key(*ev);
 	b->key = true;
@@ -421,13 +506,35 @@ void desktop_run(void)
 			absptr.present ? "the backdoor refused absolute mode"
 				       : "no VMware backdoor on this machine");
 	desktop_render();
-	const struct kbd_port port = { port_status, port_read, NULL };
+	const struct kbd_port polled_port = { port_status, port_read, NULL };
+	const struct kbd_port irq_key = { irq_key_status, irq_key_read, NULL };
+	const struct kbd_port irq_mouse = { irq_mouse_status, irq_mouse_read, NULL };
+	/* The interrupts are opened last, after the controller is configured and the pointer mode is
+	 * settled, so a byte the setup itself caused is not delivered as a keypress. When the local
+	 * APIC cannot take the 8259's line the polled port stays and everything still works, only
+	 * without waking the processor. */
+	bool input_irq = i8042_irq_init();
+	const struct kbd_port *port = input_irq ? &irq_key : &polled_port;
+	const struct kbd_port *mport = input_irq ? &irq_mouse : &polled_port;
 	uint64_t last = timer_ticks();
 	uint64_t last_anim = 0;
 	unsigned frames = 0;
+	/* The idle measurement, for the first few seconds only: how much of an untouched desktop
+	 * is real work. It stops reporting on its own, so a boot log is not full of it. */
+	unsigned idle_waits = 0, idle_report = 5, passes = 0;
+	/* The idle watchdog: how often the processor was told to stop, and what brought it back.
+	 * A halt that returns with no timer tick and no input is counted as "neither" - it is not
+	 * proof of a fault on its own (any interrupt returns a halt), but a run of them with the
+	 * tick standing still is exactly what a dead machine would look like if it could speak. */
+	unsigned idle_halts = 0, idle_tick_wakes = 0, idle_input_wakes = 0, idle_other_wakes = 0;
+	unsigned idle_input_sec = 0;
+	unsigned idle_lines = 0;
+	uint64_t idle_last_line = 0;
+	bool con_screen = false;         /* whether the console program currently owns the screen */
 	char key_note[32];
 	key_note[0] = '\0';
 	for (;;) {
+		passes++;
 		bool dirty = false;
 		struct desktop_batch batch = { false, false };
 		/* Drain the controller before drawing. Under slow emulation one frame takes longer
@@ -436,7 +543,7 @@ void desktop_run(void)
 		 * looked like. Bounded rounds, so a controller that never empties cannot hold up the
 		 * frame, and every round still draws once at the end. */
 		for (unsigned round = 0; round < KBD_DRAIN_ROUNDS; round++) {
-			unsigned got = kbd_pump(&keys, &port, KBD_PUMP_BUDGET, desktop_event, &batch);
+			unsigned got = kbd_pump(&keys, port, KBD_PUMP_BUDGET, desktop_event, &batch);
 			if (batch.key) {
 				dirty = true;
 				ksnprintf(key_note, sizeof(key_note), "key 0x%02x",
@@ -465,9 +572,15 @@ void desktop_run(void)
 					"falling back to PS/2 relative motion\n");
 				abs_mode = false;
 			}
+			/* The controller streams anyway while the absolute pointer drives the
+			 * cursor. Those bytes are not read as motion, so they are thrown away
+			 * here: an unread ring would fill and start counting drops that mean
+			 * nothing. */
+			if (input_irq)
+				(void)i8042_mouse_drain(MOUSE_PUMP_BUDGET);
 		} else {
 			/* The mouse's bytes are read by its own pump, in the same bounded way. */
-			unsigned n = mouse_pump(&mouse, &port, MOUSE_PUMP_BUDGET);
+			unsigned n = mouse_pump(&mouse, mport, MOUSE_PUMP_BUDGET);
 			if (n && pointer_apply(&mouse))
 				dirty = true;
 		}
@@ -488,12 +601,87 @@ void desktop_run(void)
 			char perf[24];
 			ksnprintf(perf, sizeof(perf), "%u fps", frames);
 			wm_set_perf(perf);
+			if (idle_report) {
+				idle_report--;
+				char line[192];
+				ksnprintf(line, sizeof(line),
+					  "Desktop idle: %u frames drawn, %u waits for the timer, %u passes, "
+					  "in one second; %u of the waits ended on input\n",
+					  frames, idle_waits, passes, idle_input_sec);
+				log_line(line);
+			}
 			frames = 0;
+			idle_waits = 0;
+			passes = 0;
+			idle_input_sec = 0;
 			dirty = true;                  /* the clock moves once a second */
 		}
+		/* The screen handover. While a console program owns the console it owns the screen
+		 * too: the desktop stops drawing, so nothing of it can appear over the program, and
+		 * the kernel's own messages go to the log only (printk asks the same question). When
+		 * the console is released - including by a program that died - the desktop paints
+		 * the whole screen again. */
+		bool con = con_owned_now();
+		if (con != con_screen) {
+			con_screen = con;
+			if (con) {
+				fbcon_clear();   /* the program that owns the screen starts on a clean one */
+				log_line("Console: screen handed over; the desktop stops drawing\n");
+				/* One line on the screen itself, so the way out is findable by looking:
+				 * the program draws over it as soon as it starts, and its own header
+				 * repeats it. */
+				{
+					static const char hint[] =
+						"Emberix console - Ctrl+Alt+F10 returns to the desktop\r\n";
+					for (const char *h = hint; *h; h++)
+						console_putc(*h);
+				}
+			} else {
+				log_line("Console: screen returned to the desktop\n");
+				dirty = true;
+			}
+		}
+		if (con)
+			dirty = false;           /* nothing of the desktop goes to the screen */
 		if (dirty) {
 			desktop_render();
 			frames++;
+		} else if (!wm_animating() || con) {
+			/* Nothing to draw and nothing moving: stop the processor until the next
+			 * timer tick or a keypress instead of spinning through the pumps again. A
+			 * desktop with nobody touching it must cost nothing - under an emulator a
+			 * spin loop is the most expensive thing the machine can do. Every pump
+			 * above is bounded and leaves its bytes where they are, so the interrupt
+			 * that ends the halt finds them: the timer tick, or IRQ1/IRQ12. */
+			uint64_t t0 = timer_ticks();
+			unsigned k0 = i8042_key_irqs(), m0 = i8042_mouse_irqs();
+			__asm__ volatile("sti; hlt");
+			idle_waits++;
+			idle_halts++;
+			if (timer_ticks() != t0)
+				idle_tick_wakes++;
+			else if (i8042_key_irqs() != k0 || i8042_mouse_irqs() != m0) {
+				idle_input_wakes++;
+				idle_input_sec++;
+			}
+			else
+				idle_other_wakes++;
+			/* The proof that a halted machine is alive rather than dead: the tick number
+			 * moves. Once a second for the first twenty lines, then once a minute, so an
+			 * idle machine is not a stream of them. */
+			uint64_t it = timer_ticks();
+			uint64_t gap = idle_lines < 20 ? TIMER_HZ : (uint64_t)TIMER_HZ * 60;
+			if (it - idle_last_line >= gap) {
+				idle_last_line = it;
+				idle_lines++;
+				char line[192];
+				ksnprintf(line, sizeof(line),
+					  "Desktop idle watchdog: halting at tick %llu, %u halts, "
+					  "%u woke on the timer, %u on input, %u on neither\n",
+					  (unsigned long long)it, idle_halts, idle_tick_wakes,
+					  idle_input_wakes, idle_other_wakes);
+				log_line(line);
+			}
 		}
 		cpu_relax();
 	}

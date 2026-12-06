@@ -47,6 +47,19 @@ bool apic_init(uint64_t lapic_base)
 	return ready;
 }
 
+/* Let the 8259's INTR line through. Delivery mode 7 is ExtINT: the local APIC hands the
+ * interrupt to the processor as if it came from outside, with the vector the 8259 supplied.
+ * Without this the PIC's lines are invisible once the local APIC is enabled, which is why
+ * everything but the timer was polled. */
+bool apic_extint_enable(void)
+{
+	if (!ready)
+		return false;
+	lwrite(LAPIC_LVT_LINT0, 0x700u);           /* ExtINT, unmasked */
+	lwrite(LAPIC_LVT_LINT1, LVT_MASKED);
+	return (lread(LAPIC_LVT_LINT0) & 0x700u) == 0x700u;
+}
+
 /* Burn the timer for about 10 ms and see how many counts that costs, using the TSC as the
  * yardstick (tsc_khz was calibrated against the PIT at boot). */
 static uint64_t calibrate_counts_per_sec(uint64_t tsc_khz)

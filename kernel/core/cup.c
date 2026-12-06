@@ -321,9 +321,15 @@ void cup_run(struct cup *c)
 
 /* Shared tail: the Cup is gone, so wake whoever waits for it and leave this thread for
  * good. Called from a Spark exit and from a fault in ring 3. */
+/* The GUI's console, when this build has one: a Cup that dies holding the screen gives it
+ * back, so a crashed shell leaves a working desktop rather than a blank screen. */
+extern void sparkgui_console_drop(uint32_t owner) __attribute__((weak));
+
 static void cup_teardown(void) __attribute__((noreturn));
 static void cup_teardown(void)
 {
+	if (current && sparkgui_console_drop)
+		sparkgui_console_drop(current->id);
 	if (live == current)
 		live = NULL;
 	current = NULL;
@@ -369,6 +375,41 @@ void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2)
 		c->exited = true;
 		c->faulted = true;
 	}
+	cup_teardown();
+}
+
+/* The id of the Cup that is live, or 0 when none is. */
+uint32_t cup_live_id(void) { return live ? live->id : 0; }
+
+bool cup_request_kill(uint32_t id)
+{
+	if (!live || live->id != id || live->exited || live->faulted)
+		return false;
+	live->kill_pending = true;
+	return true;
+}
+
+bool cup_kill_pending(void) { return current && current->kill_pending; }
+
+/*
+ * The kill itself. It runs in the Cup's own thread context - the interrupt dispatcher calls it on
+ * the next tick after the request - and leaves through cup_teardown, which is the same path a
+ * fault takes: the console and any windows go back, the boot waiter is woken, and the thread is
+ * exited by the scheduler. Nothing is leaked by killing rather than exiting.
+ */
+void cup_kill_deliberate(void)
+{
+	struct cup *c = cup_current();
+	if (!c)
+		sched_exit_current();
+	c->thread = NULL;
+	c->exited = true;
+	c->faulted = false;
+	c->exit_code = CUP_KILLED;
+	console_set_color(COL_WARN, COL_BG);
+	kprintf("[warn] Cup '%s' was killed: it did not stop when asked, so the kernel stopped it. "
+		"Its windows and console are back.\n", c->name);
+	console_set_color(COL_FG, COL_BG);
 	cup_teardown();
 }
 
