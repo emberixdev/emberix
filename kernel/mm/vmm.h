@@ -40,6 +40,19 @@ bool vmm_unmap(struct vmm_space *s, uint64_t va);                               
 bool vmm_translate(const struct vmm_space *s, uint64_t va, uint64_t *pa, uint64_t *flags);
 
 /*
+ * The bytes at va, as a pointer a caller can copy from or into directly, through the kernel's
+ * window on the frame. The page offset is already in the pointer: a caller that wants the byte at
+ * va adds nothing to it. *avail is how many bytes are usable before the next page.
+ *
+ * This exists because vmm_translate hands back a physical address that already carries the page
+ * offset, which looks exactly like a page base and invites adding the offset a second time.
+ * Three callers did, and every program address that was not page-aligned was read and written
+ * 0xfb0 bytes off. Use this when the job is to copy bytes; use vmm_translate only when the
+ * physical address itself is the thing wanted.
+ */
+void *vmm_window(const struct vmm_space *s, uint64_t va, size_t *avail);
+
+/*
  * Identity map of RAM and MMIO up to max(4 GiB, top of memory), 2 MiB pages, with the
  * first 4 MiB in 4 KiB pages so the kernel image gets W^X and page 0 stays unmapped.
  * Areas the memory map does not know about (MMIO) are mapped uncached.

@@ -604,6 +604,18 @@ static bool gate_user_ok(uint64_t va, uint64_t len)
 
 static void gate_exit(int code)
 {
+	/* A test program's own diagnostic, read while its Cup still exists: the check it stopped at,
+	 * the value it saw, its stack pointer and the address it passed. A program that fails and
+	 * says only "failed" costs a whole boot to find out why. */
+	{
+		struct cup *c = cup_current();
+		uint64_t d[4] = { 0, 0, 0, 0 };
+		if (c && cup_copy_in(c, d, 0x8000002000ULL, sizeof d) && d[0])
+			kprintf("[warn] the program stopped at check %llu, value %#llx, rsp %#llx,"
+				" data at %#llx\n", (unsigned long long)d[0],
+				(unsigned long long)d[1], (unsigned long long)d[2],
+				(unsigned long long)d[3]);
+	}
 	win32_gate_end();
 	/* The .exe Cup's sites, printed when it finishes rather than when it starts. */
 	win32_gate_sites_print();

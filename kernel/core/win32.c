@@ -629,10 +629,10 @@ static uint8_t *img_at_n(uint64_t va, uint64_t n)
 		struct cup *c = cup_current();
 		if (!c)
 			return NULL;
-		uint64_t pa = 0, fl = 0;
-		if ((va & (PAGE_SIZE - 1)) + n <= PAGE_SIZE &&
-		    vmm_translate(&c->space, va, &pa, &fl))
-			return (uint8_t *)(uintptr_t)pmm_p2v(pa) + (va & (PAGE_SIZE - 1));
+		size_t avail = 0;
+		void *w = vmm_window(&c->space, va, &avail);
+		if (w && n <= avail)
+			return (uint8_t *)w;
 		if (n > sizeof gate_bounce)
 			return NULL;
 		return cup_copy_in(c, gate_bounce, va, n) ? gate_bounce : NULL;
@@ -1285,39 +1285,112 @@ static bool prog_rmw_u32(uint64_t va, int32_t delta, uint32_t *out)
 	return true;
 }
 
+/*
+ * The Windows critical section, field for field. RTL_CRITICAL_SECTION is DebugInfo, LockCount,
+ * RecursionCount, OwningThread, LockSemaphore, SpinCount, and the counts mean what Microsoft's
+ * own documentation says they mean: LockCount is -1 while the section is free and counts up while
+ * it is held, RecursionCount counts how many times the owner has entered it. An uncontended
+ * EnterCriticalSection therefore takes LockCount from -1 to 0 and RecursionCount from 0 to 1 -
+ * not a plain counter starting at 0, which is what this used to implement and what the test used
+ * to assert. A 32-bit program has a four-byte DebugInfo, so its counts start at +4.
+ */
+#ifdef HOST_TEST
+/* The host test has no Cup: it checks the bookkeeping, on the 64-bit layout. */
+static size_t cs_lock_off(void) { return 8; }
+static size_t cs_size(void) { return 40; }
+#else
+static size_t cs_lock_off(void)
+{
+	struct cup *c = cup_current();
+	return (c && c->user32) ? 4u : 8u;
+}
+
+static size_t cs_size(void)
+{
+	struct cup *c = cup_current();
+	return (c && c->user32) ? 24u : 40u;
+}
+#endif
+
+static bool cs_get(uint64_t cs, size_t off, int32_t *v)
+{
+	const uint8_t *q = img_at_n(cs + off, sizeof *v);
+	if (!q)
+		return false;
+	memcpy(v, q, sizeof *v);
+	return true;
+}
+
+static bool cs_put(uint64_t cs, size_t off, int32_t v)
+{
+	return img_put_n(cs + off, &v, sizeof v);
+}
+
 static uint64_t __attribute__((ms_abi)) host_init_critical_section(uint64_t cs)
 {
 	gate_sites[GS_INIT_CS]++;
-	uint32_t zero = 0;
-	if (cs)
-		img_put_n(cs, &zero, sizeof zero);
+	if (cs) {
+		uint8_t zero[40];
+		memset(zero, 0, sizeof zero);
+		if (img_put_n(cs, zero, cs_size()))
+			cs_put(cs, cs_lock_off(), -1);
+	}
 	return 0;
 }
 
 static uint64_t __attribute__((ms_abi)) host_delete_critical_section(uint64_t cs)
 {
 	gate_sites[GS_DEL_CS]++;
-	uint32_t zero = 0;
-	if (cs)
-		img_put_n(cs, &zero, sizeof zero);
+	if (cs) {
+		uint8_t zero[40];
+		memset(zero, 0, sizeof zero);
+		img_put_n(cs, zero, cs_size());
+	}
 	return 0;
 }
 
-/* Enter and Leave count, because with one thread there is nothing to block. The count is visible
- * to the program in its own structure, so a program that checks it sees the truth. */
+/* Enter and Leave keep the documented bookkeeping. With one thread there is nothing to block, so
+ * this is the uncontended path only: LockCount and RecursionCount both go up on entry, and on
+ * the last leave the owner is cleared and LockCount comes back down. A real implementation would
+ * have to make the increment atomic and wake a waiter; this says so rather than pretending. */
 static uint64_t __attribute__((ms_abi)) host_enter_critical_section(uint64_t cs)
 {
 	gate_sites[GS_ENTER_CS]++;
-	if (cs)
-		prog_rmw_u32(cs, 1, NULL);
+	if (cs) {
+		size_t lo = cs_lock_off();
+		int32_t lock = 0, rec = 0;
+		int32_t owner = 0;
+		if (cs_get(cs, lo, &lock) && cs_get(cs, lo + 4, &rec) && cs_get(cs, lo + 8, &owner)) {
+			/* An uncontended take moves LockCount -1 -> 0. A thread that already owns the
+			 * section only raises its own recursion count: LockCount counts ownership, not
+			 * entries, and it is the last Leave that brings it back down to -1. */
+			if (!(owner == 1 && rec > 0)) {
+				cs_put(cs, lo, lock + 1);
+				cs_put(cs, lo + 8, 1);  /* OwningThread: this kernel's only thread */
+			}
+			cs_put(cs, lo + 4, rec + 1);
+		}
+	}
 	return 0;
 }
 
 static uint64_t __attribute__((ms_abi)) host_leave_critical_section(uint64_t cs)
 {
 	gate_sites[GS_LEAVE_CS]++;
-	if (cs)
-		prog_rmw_u32(cs, -1, NULL);
+	if (cs) {
+		size_t lo = cs_lock_off();
+		int32_t lock = 0, rec = 0;
+		if (cs_get(cs, lo, &lock) && cs_get(cs, lo + 4, &rec) && rec > 0) {
+			/* The recursion count falls on every Leave; the ownership count falls only
+			 * when the owner lets go of the section entirely, which is what puts LockCount
+			 * back to -1. */
+			cs_put(cs, lo + 4, rec - 1);
+			if (rec == 1) {
+				cs_put(cs, lo + 8, 0);
+				cs_put(cs, lo, lock - 1);
+			}
+		}
+	}
 	return 0;
 }
 
@@ -1599,28 +1672,39 @@ static uint64_t __attribute__((ms_abi)) host_close_handle(uint64_t h)
 	return 1;
 }
 
-/* kernel32!lstrlenW(s): the length of a UTF-16 string, and NULL is zero, not a fault. */
+/* kernel32!lstrlenW(s): the length of a UTF-16 string, and NULL is zero, not a fault.
+ *
+ * The pointer is the program's, so the string is read through the gate one unit at a time and
+ * never followed. PROG_STR_MAX is where this refuses: a string that is not terminated inside it
+ * is not a string this kernel will measure, and saying so beats walking off the end of a page
+ * into whatever the kernel has mapped next. */
 static uint64_t __attribute__((ms_abi)) host_lstrlen_w(uint64_t p)
 {
-	const uint16_t *s = (const uint16_t *)(uintptr_t)p;
-	if (!s)
+	if (!p)
 		return 0;
-	uint64_t n = 0;
-	while (s[n])
-		n++;
-	return n;
+	for (uint64_t n = 0; n < PROG_STR_MAX; n++) {
+		uint16_t ch = 0;
+		const uint8_t *q = img_at_n(p + n * 2, sizeof ch);
+		if (!q)
+			return n;
+		memcpy(&ch, q, sizeof ch);
+		if (!ch)
+			return n;
+	}
+	return PROG_STR_MAX;
 }
 
-/* kernel32!lstrlenA(s): bytes before the NUL, NULL is zero. */
+/* kernel32!lstrlenA(s): bytes before the NUL, NULL is zero, read through the gate. */
 static uint64_t __attribute__((ms_abi)) host_lstrlen_a(uint64_t p)
 {
-	const char *s = (const char *)(uintptr_t)p;
-	if (!s)
+	if (!p)
 		return 0;
-	uint64_t n = 0;
-	while (s[n])
-		n++;
-	return n;
+	for (uint64_t n = 0; n < PROG_STR_MAX; n++) {
+		const uint8_t *q = img_at_n(p + n, 1);
+		if (!q || !*q)
+			return n;
+	}
+	return PROG_STR_MAX;
 }
 
 /* One character of a multibyte string, and how many bytes it took: 1252 is one byte per

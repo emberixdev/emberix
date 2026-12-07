@@ -24,38 +24,79 @@ iat:	.space 192
 _start:
 	sub	$0x88, %rsp		/* 0x20 shadow, then locals */
 
-	/* a critical section the program owns: initialize, enter, leave, delete */
+	/* the program's own store and load, before anything calls the gate: if this fails, the
+	 * problem is the program's view of its stack and not the gate at all (check 99) */
+	movl	$0x5A5A, 0x40(%rsp)
+	movl	0x40(%rsp), %eax
+	cmpl	$0x5A5A, %eax
+	mov	$99, %ecx
+	jne	fail
+
+	/* the stack pointer across a gate call: a call that does not come back to the same rsp
+	 * makes every stack read afterwards read the wrong slot (check 98) */
+	mov	%rsp, %rbx
 	lea	0x40(%rsp), %rcx
 	call	*iat+0(%rip)
-	movl	$0, 0x40(%rsp)		/* it must be cleared by Initialize */
+
+	/* check 97: the same store and load as 99, but after one gate call has returned. If this
+	 * fails and 99 passed, a gate call changes what the program's own stack points at. */
+	movl	$0x5A5B, 0x40(%rsp)
+	movl	0x40(%rsp), %eax
+	cmpl	$0x5A5B, %eax
+	mov	$97, %ecx
+	jne	fail
+	cmp	%rbx, %rsp
+	mov	$98, %ecx
+	jne	fail
+
+	/* A critical section the program owns, checked against Windows' own field meanings. On x64
+	 * the structure is DebugInfo (8 bytes), LockCount (+8), RecursionCount (+12), OwningThread
+	 * (+16). LockCount is -1 while free and counts up while held; RecursionCount counts the
+	 * owner's entries. An uncontended Enter takes -1 to 0 and 0 to 1 - it is not a counter that
+	 * starts at 0, which is what this test used to assert. */
 	lea	0x40(%rsp), %rcx
-	call	*iat+0(%rip)
-	lea	0x40(%rsp), %rcx
-	call	*iat+16(%rip)		/* Enter */
-	movl	0x40(%rsp), %eax	/* the count is visible, and it is one */
-	cmpl	$1, %eax
+	call	*iat+0(%rip)			/* InitializeCriticalSection */
+	cmpl	$-1, 0x48(%rsp)			/* LockCount: -1, free */
+	mov	$1, %ecx
+	jne	fail
+	cmpl	$0, 0x4c(%rsp)			/* RecursionCount: 0, unowned */
 	mov	$1, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
-	call	*iat+16(%rip)		/* Enter twice: two */
-	movl	0x40(%rsp), %eax
-	cmpl	$2, %eax
+	call	*iat+16(%rip)			/* Enter, uncontended */
+	cmpl	$0, 0x48(%rsp)			/* LockCount -1 -> 0 */
+	mov	$2, %ecx
+	jne	fail
+	cmpl	$1, 0x4c(%rsp)			/* RecursionCount 0 -> 1 */
 	mov	$2, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
-	call	*iat+24(%rip)		/* Leave */
-	movl	0x40(%rsp), %eax
-	cmpl	$1, %eax
+	call	*iat+16(%rip)			/* Enter again: the owner re-enters, so only the
+						 * recursion count moves - LockCount counts ownership */
+	cmpl	$0, 0x48(%rsp)
+	mov	$3, %ecx
+	jne	fail
+	cmpl	$2, 0x4c(%rsp)
 	mov	$3, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
-	call	*iat+24(%rip)
-	movl	0x40(%rsp), %eax
-	cmpl	$0, %eax
+	call	*iat+24(%rip)			/* Leave once: still owned */
+	cmpl	$1, 0x4c(%rsp)			/* RecursionCount 2 -> 1 */
+	mov	$4, %ecx
+	jne	fail
+	cmpl	$0, 0x48(%rsp)			/* LockCount stays while it is held */
 	mov	$4, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
-	call	*iat+8(%rip)		/* Delete */
+	call	*iat+24(%rip)			/* Leave again: released */
+	cmpl	$-1, 0x48(%rsp)			/* LockCount back to -1 */
+	mov	$41, %ecx
+	jne	fail
+	cmpl	$0, 0x4c(%rsp)			/* RecursionCount back to 0 */
+	mov	$41, %ecx
+	jne	fail
+	lea	0x40(%rsp), %rcx
+	call	*iat+8(%rip)			/* DeleteCriticalSection */
 
 	/* the interlocked pair are real atomics on the program's own memory */
 	movl	$7, 0x44(%rsp)
@@ -222,6 +263,19 @@ fail:
 	mov	$1, %ecx			/* the console's handle */
 	xor	%r9d, %r9d
 	call	*iat+120(%rip)			/* WriteConsoleA */
+	/* And the same numbers into this program's own data page, where the kernel can read them
+	 * before the Cup is torn down: the check, the value, the stack pointer and the address the
+	 * critical section was at. 0x8000002000 is this image's .data when loaded at its base. */
+	lea	diag_out(%rip), %rdi
+	mov	chk(%rip), %rax
+	stosq
+	mov	got(%rip), %rax
+	stosq
+	mov	%rsp, %rax
+	stosq
+	lea	0x40(%rsp), %rax
+	stosq
+
 	/* The exit code carries both: the check number in the low byte, the low byte of the value it
 	 * saw in the next one. The kernel prints the code, so a red run says "check 1, got 0" in the
 	 * boot log without needing a console. */
@@ -270,6 +324,10 @@ txt_got:	.ascii "got 0x"
 	.set txt_got_len, . - txt_got
 
 	.section .data, "aw", @progbits
+diag_out:	.quad 0
+		.quad 0
+		.quad 0
+		.quad 0
 chk:		.quad 0
 got:		.quad 0
 diag:		.space 64

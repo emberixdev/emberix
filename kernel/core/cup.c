@@ -69,14 +69,12 @@ bool cup_copy_in(const struct cup *c, void *dst, uint64_t src, size_t len)
 		return false;
 	uint8_t *d = dst;
 	while (len) {
-		uint64_t pa = 0, fl = 0;
-		if (!vmm_translate(&c->space, src, &pa, &fl))
+		size_t avail = 0;
+		void *w = vmm_window(&c->space, src, &avail);
+		if (!w)
 			return false;           /* a range the Cup owns but never mapped */
-		size_t off = (size_t)(src & (PAGE_SIZE - 1));
-		size_t n = PAGE_SIZE - off;
-		if (n > len)
-			n = len;
-		memcpy(d, (const void *)((uintptr_t)pmm_p2v(pa) + off), n);
+		size_t n = avail < len ? avail : len;
+		memcpy(d, w, n);
 		d += n;
 		src += n;
 		len -= n;
@@ -90,14 +88,12 @@ bool cup_copy_out(const struct cup *c, uint64_t dst, const void *src, size_t len
 		return false;
 	const uint8_t *s = src;
 	while (len) {
-		uint64_t pa = 0, fl = 0;
-		if (!vmm_translate(&c->space, dst, &pa, &fl))
+		size_t avail = 0;
+		void *w = vmm_window(&c->space, dst, &avail);
+		if (!w)
 			return false;
-		size_t off = (size_t)(dst & (PAGE_SIZE - 1));
-		size_t n = PAGE_SIZE - off;
-		if (n > len)
-			n = len;
-		memcpy((void *)((uintptr_t)pmm_p2v(pa) + off), s, n);
+		size_t n = avail < len ? avail : len;
+		memcpy(w, s, n);
 		s += n;
 		dst += n;
 		len -= n;
@@ -689,3 +685,4 @@ void cup_switch_space(struct thread *next)
 	else if (vmm_kernel_space())
 		vmm_activate(vmm_kernel_space());
 }
+

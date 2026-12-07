@@ -167,6 +167,16 @@ bool vmm_map_huge(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags)
 	return true;
 }
 
+void *vmm_window(const struct vmm_space *s, uint64_t va, size_t *avail)
+{
+	uint64_t pa = 0, fl = 0;
+	if (!s || !vmm_translate(s, va, &pa, &fl))
+		return NULL;
+	if (avail)
+		*avail = (size_t)(PAGE_SIZE - (va & (PAGE_SIZE - 1)));
+	return pmm_p2v(pa);
+}
+
 bool vmm_unmap(struct vmm_space *s, uint64_t va)
 {
 	if ((va & (PAGE_SIZE - 1)) || !canonical_low(va))
