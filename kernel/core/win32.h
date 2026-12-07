@@ -85,6 +85,8 @@ void win32_stop(void);
 /* Deliver what is queued for a program's window after its entry point returned (clicks reach it
  * through the window manager's hook), and type a character into it. */
 void win32_pump(void);
+/* The per-site counters for the gate's converted pointer sites, printed at the end of a boot. */
+void win32_gate_sites_print(void);
 bool win32_type(unsigned ch);
 
 /* What each import of the personality becomes: the note for a name, and the whole table for the

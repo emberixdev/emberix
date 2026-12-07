@@ -543,6 +543,64 @@ static bool img_put_n(uint64_t va, const void *src, uint64_t n)
 #endif
 }
 
+/* A program's string, copied into the kernel a window at a time. The gate serves one call at a
+ * time, so these buffers are single-use rather than per-thread. PROG_STR_MAX is the largest
+ * string any of these calls will handle; past it the call is refused by name rather than
+ * quietly truncated. */
+#define PROG_STR_MAX 4096
+static uint8_t prog_str_a[PROG_STR_MAX];
+static uint16_t prog_wide_out[PROG_STR_MAX];
+static uint8_t prog_byte_out[PROG_STR_MAX * 3];
+static uint8_t cmp_a1[PROG_STR_MAX], cmp_a2[PROG_STR_MAX];
+
+/* A NUL-terminated program string, copied one unit at a time. The copy stops at the terminator
+ * it finds, so it never reads past the end of the string the caller gave us - a window copy
+ * would read up to a window past it, which is a read of memory the program may not own. */
+static size_t prog_copy_cstr(uint64_t va, uint8_t *dst, size_t max)
+{
+	size_t i = 0;
+	while (i < max) {
+		const uint8_t *p = img_at_n(va + i, 1);
+		if (!p)
+			return (size_t)-1;
+		dst[i] = p[0];
+		if (!p[0])
+			return i;
+		i++;
+	}
+	return (size_t)-1;              /* no terminator inside the bound */
+}
+
+static size_t prog_copy_wstr(uint64_t va, uint16_t *dst, size_t max_units)
+{
+	size_t i = 0;
+	while (i < max_units) {
+		const uint8_t *p = img_at_n(va + i * 2, 2);
+		if (!p)
+			return (size_t)-1;
+		dst[i] = (uint16_t)(p[0] | (p[1] << 8));
+		if (!dst[i])
+			return i;
+		i++;
+	}
+	return (size_t)-1;
+}
+
+static size_t prog_copy_in(uint64_t va, void *dst, size_t n)
+{
+	size_t done = 0;
+	uint8_t *d = dst;
+	while (done < n) {
+		size_t k = n - done > 512 ? 512 : n - done;
+		const uint8_t *p = img_at_n(va + done, k);
+		if (!p)
+			break;
+		memcpy(d + done, p, k);
+		done += k;
+	}
+	return done;
+}
+
 static uint8_t *img_at(uint64_t va)
 {
 	return img_at_n(va, 80);
@@ -1174,6 +1232,31 @@ void win32_sync_reset(void)
 	}
 }
 
+/* Per-site counters for the pointer sites converted to the gate. A converted site that nothing
+ * calls is not a tested site: the boot prints these at the end, so "converted" and "exercised"
+ * are two different lines in the log rather than one claim. */
+enum { GS_INIT_CS, GS_DEL_CS, GS_ENTER_CS, GS_LEAVE_CS, GS_ILOCK_INC, GS_ILOCK_DEC,
+       GS_SETFP, GS_VEREX, GS_CMP_A, GS_CMP_W, GS_MB2W, GS_W2MB, GS_COUNT };
+static unsigned gate_sites[GS_COUNT];
+#ifndef HOST_TEST
+static const char *const gate_site_names[GS_COUNT] = {
+	"InitCriticalSection", "DeleteCriticalSection", "EnterCriticalSection", "LeaveCriticalSection",
+	"InterlockedIncrement", "InterlockedDecrement", "SetFilePointer", "GetVersionEx",
+	"CompareStringA", "CompareStringW", "MultiByteToWideChar", "WideCharToMultiByte",
+};
+#endif
+
+void win32_gate_sites_print(void)
+{
+#ifndef HOST_TEST
+	/* The host tests have no console: there the counters are read by a test, and the line that
+	 * matters is the one a boot prints. */
+	kprintf("       gate: ");
+	for (int i = 0; i < GS_COUNT; i++)
+		kprintf("%s %u%s", gate_site_names[i], gate_sites[i], i + 1 < GS_COUNT ? ", " : "\n");
+#endif
+}
+
 /* A read-modify-write on a program's 32-bit word, through the gate. The gate serves one call at
  * a time and a Cup is one thread, so the read and the write cannot interleave with another of
  * these; if Cups ever run in parallel this is the line that has to become a real atomic. */
@@ -1193,6 +1276,7 @@ static bool prog_rmw_u32(uint64_t va, int32_t delta, uint32_t *out)
 
 static uint64_t __attribute__((ms_abi)) host_init_critical_section(uint64_t cs)
 {
+	gate_sites[GS_INIT_CS]++;
 	uint32_t zero = 0;
 	if (cs)
 		img_put_n(cs, &zero, sizeof zero);
@@ -1201,6 +1285,7 @@ static uint64_t __attribute__((ms_abi)) host_init_critical_section(uint64_t cs)
 
 static uint64_t __attribute__((ms_abi)) host_delete_critical_section(uint64_t cs)
 {
+	gate_sites[GS_DEL_CS]++;
 	uint32_t zero = 0;
 	if (cs)
 		img_put_n(cs, &zero, sizeof zero);
@@ -1211,6 +1296,7 @@ static uint64_t __attribute__((ms_abi)) host_delete_critical_section(uint64_t cs
  * to the program in its own structure, so a program that checks it sees the truth. */
 static uint64_t __attribute__((ms_abi)) host_enter_critical_section(uint64_t cs)
 {
+	gate_sites[GS_ENTER_CS]++;
 	if (cs)
 		prog_rmw_u32(cs, 1, NULL);
 	return 0;
@@ -1218,6 +1304,7 @@ static uint64_t __attribute__((ms_abi)) host_enter_critical_section(uint64_t cs)
 
 static uint64_t __attribute__((ms_abi)) host_leave_critical_section(uint64_t cs)
 {
+	gate_sites[GS_LEAVE_CS]++;
 	if (cs)
 		prog_rmw_u32(cs, -1, NULL);
 	return 0;
@@ -1225,6 +1312,7 @@ static uint64_t __attribute__((ms_abi)) host_leave_critical_section(uint64_t cs)
 
 static uint64_t __attribute__((ms_abi)) host_interlocked_increment(uint64_t p)
 {
+	gate_sites[GS_ILOCK_INC]++;
 	uint32_t v;
 	if (!p || !prog_rmw_u32(p, 1, &v))
 		return 0;
@@ -1233,6 +1321,7 @@ static uint64_t __attribute__((ms_abi)) host_interlocked_increment(uint64_t p)
 
 static uint64_t __attribute__((ms_abi)) host_interlocked_decrement(uint64_t p)
 {
+	gate_sites[GS_ILOCK_DEC]++;
 	uint32_t v;
 	if (!p || !prog_rmw_u32(p, -1, &v))
 		return 0;
@@ -1469,6 +1558,7 @@ static uint64_t __attribute__((ms_abi)) host_write_file(uint64_t h, uint64_t buf
 static uint64_t __attribute__((ms_abi)) host_set_file_pointer(uint64_t h, uint64_t low,
 							      uint64_t high, uint64_t method)
 {
+	gate_sites[GS_SETFP]++;
 	struct win32_file *f = file_slot(h);
 	if (!f)
 		return 0xFFFFFFFFu;
@@ -1549,15 +1639,33 @@ static uint64_t __attribute__((ms_abi)) host_multi_byte_to_wide(uint64_t cp, uin
 							       uint64_t src, uint64_t srclen,
 							       uint64_t dst, uint64_t dstlen)
 {
+	gate_sites[GS_MB2W]++;
 	(void)flags;
-	const uint8_t *s = (const uint8_t *)(uintptr_t)src;
-	uint16_t *out = (uint16_t *)(uintptr_t)dst;
+	uint16_t *out = prog_wide_out;
 	size_t cap = (size_t)(uint32_t)dstlen;
 	int32_t given = (int32_t)(uint32_t)srclen;
-	if (!s)
+	if (!src)
 		return 0;
 	bool nul = given < 0;
-	size_t limit = nul ? (size_t)-1 : (size_t)given;
+	/* The caller says how much of the string to look at, so the string is copied in whole and
+	 * converted here: no character can straddle a window because nothing is walked in place. */
+	size_t got;
+	if (nul) {
+		got = prog_copy_cstr(src, prog_str_a, PROG_STR_MAX);
+		if (got == (size_t)-1)
+			return 0;               /* no terminator inside the bound: refused */
+	} else {
+		size_t want = (size_t)given;
+		if (want > PROG_STR_MAX)
+			return 0;               /* past the bound: refused by name */
+		if (prog_copy_in(src, prog_str_a, want) != want)
+			return 0;               /* the program's range ended first */
+		got = want;
+	}
+	const uint8_t *s = prog_str_a;
+	size_t limit = nul ? (size_t)-1 : got;
+	if (cap > PROG_STR_MAX)
+		cap = PROG_STR_MAX;
 	size_t i = 0, n = 0;
 	while (i < limit && (nul ? s[i] != 0 : true)) {
 		size_t used = 1;
@@ -1574,6 +1682,11 @@ static uint64_t __attribute__((ms_abi)) host_multi_byte_to_wide(uint64_t cp, uin
 			out[n] = 0;
 		n++;
 	}
+	if (dst) {
+		size_t units = n < cap ? n : cap;
+		if (units && !img_put_n(dst, prog_wide_out, units * sizeof(uint16_t)))
+			return 0;
+	}
 	return n;
 }
 
@@ -1584,16 +1697,40 @@ static uint64_t __attribute__((ms_abi)) host_wide_char_to_multi_byte(uint64_t cp
 								    uint64_t dst, uint64_t dstlen,
 								    uint64_t defchar, uint64_t used_default)
 {
+	gate_sites[GS_W2MB]++;
 	(void)flags;
-	const uint16_t *w = (const uint16_t *)(uintptr_t)src;
-	uint8_t *out = (uint8_t *)(uintptr_t)dst;
+	uint8_t *out = prog_byte_out;
 	size_t cap = (size_t)(uint32_t)dstlen;
 	int32_t given = (int32_t)(uint32_t)srclen;
-	char fallback = defchar ? *(const char *)(uintptr_t)defchar : '?';
-	if (!w)
+	char fallback = '?';
+	if (!src)
 		return 0;
+	if (defchar) {
+		const uint8_t *d = img_at_n(defchar, 1);
+		if (!d)
+			return 0;
+		fallback = (char)d[0];
+	}
 	bool nul = given < 0;
-	size_t limit = nul ? (size_t)-1 : (size_t)given;
+	/* The same rule as the other direction: the caller's length decides how much is copied,
+	 * and the conversion happens entirely in kernel memory. */
+	size_t got_units;
+	if (nul) {
+		got_units = prog_copy_wstr(src, (uint16_t *)(void *)prog_str_a, PROG_STR_MAX);
+		if (got_units == (size_t)-1)
+			return 0;
+	} else {
+		size_t want_units = (size_t)given;
+		if (want_units > PROG_STR_MAX)
+			return 0;
+		if (prog_copy_in(src, prog_str_a, want_units * 2) != want_units * 2)
+			return 0;
+		got_units = want_units;
+	}
+	const uint16_t *w = (const uint16_t *)(const void *)prog_str_a;
+	size_t limit = nul ? (size_t)-1 : got_units;
+	if (cap > sizeof prog_byte_out)
+		cap = sizeof prog_byte_out;
 	size_t i = 0, n = 0;
 	int used = 0;
 	while (i < limit && (nul ? w[i] != 0 : true)) {
@@ -1632,8 +1769,16 @@ static uint64_t __attribute__((ms_abi)) host_wide_char_to_multi_byte(uint64_t cp
 			out[n] = 0;
 		n++;
 	}
-	if (used_default)
-		*(int *)(uintptr_t)used_default = used;
+	if (dst) {
+		size_t bytes = n < cap ? n : cap;
+		if (bytes && !img_put_n(dst, prog_byte_out, bytes))
+			return 0;
+	}
+	if (used_default) {
+		int u = used;
+		if (!img_put_n(used_default, &u, sizeof u))
+			return 0;
+	}
 	return n;
 }
 
@@ -1950,6 +2095,7 @@ static uint64_t __attribute__((ms_abi)) host_get_version(void)
  * of the one table in ntver.c. */
 static uint64_t __attribute__((ms_abi)) host_get_version_ex(uint64_t info)
 {
+	gate_sites[GS_VEREX]++;
 	if (!info)
 		return 0;
 	/* The structure is filled here and written to the program once: the program's address is a
@@ -1974,29 +2120,6 @@ static uint64_t __attribute__((ms_abi)) host_get_version_ex(uint64_t info)
 	if (!img_put_n(info, out, (size_t)(20 + (room ? i + 1 : 0))))
 		return 0;
 	return 1;
-}
-
-/* A program's string, copied into the kernel a window at a time. The gate serves one call at a
- * time, so these buffers are single-use rather than per-thread. PROG_STR_MAX is the largest
- * string any of these calls will handle; past it the call is refused by name rather than
- * quietly truncated. */
-#define PROG_STR_MAX 4096
-static uint8_t prog_str_a[PROG_STR_MAX];
-static uint8_t cmp_a1[PROG_STR_MAX], cmp_a2[PROG_STR_MAX];
-
-static size_t prog_copy_in(uint64_t va, void *dst, size_t n)
-{
-	size_t done = 0;
-	uint8_t *d = dst;
-	while (done < n) {
-		size_t k = n - done > 512 ? 512 : n - done;
-		const uint8_t *p = img_at_n(va + done, k);
-		if (!p)
-			break;
-		memcpy(d + done, p, k);
-		done += k;
-	}
-	return done;
 }
 
 /* The ordinal compare CompareStringA/W answer with: 1 less, 2 equal, 3 greater. The two
@@ -2034,6 +2157,7 @@ static uint64_t __attribute__((ms_abi)) host_compare_string_a(uint64_t lcid, uin
 							      uint64_t a, uint64_t ca,
 							      uint64_t b, uint64_t cb)
 {
+	gate_sites[GS_CMP_A]++;
 	(void)lcid;
 	int32_t n1 = (int32_t)(uint32_t)ca, n2 = (int32_t)(uint32_t)cb;
 	size_t want1 = n1 >= 0 ? (size_t)n1 + 1 : PROG_STR_MAX;
@@ -2053,6 +2177,7 @@ static uint64_t __attribute__((ms_abi)) host_compare_string_w(uint64_t lcid, uin
 							      uint64_t a, uint64_t ca,
 							      uint64_t b, uint64_t cb)
 {
+	gate_sites[GS_CMP_W]++;
 	(void)lcid;
 	int32_t n1 = (int32_t)(uint32_t)ca, n2 = (int32_t)(uint32_t)cb;
 	size_t want1 = n1 >= 0 ? ((size_t)n1 + 1) * 2 : PROG_STR_MAX;

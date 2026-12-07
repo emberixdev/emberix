@@ -540,6 +540,8 @@ void bringup_sched(uint64_t khz)
 #endif
 }
 
+static void gate_sites_probe(void);
+
 /* ---------- Milestone 4: the first program in a Cup ---------- */
 extern const uint8_t builtin_user_demo[];
 extern const size_t builtin_user_demo_size;
@@ -573,6 +575,10 @@ void bringup_cup(void)
 	STEP("Cup: entering ring 3 (if the screen stops here, the ring 3 switch is the culprit)\n");
 	cup_run(&cup);
 	OK("Cup: back in the kernel after the program exited\n");
+	/* Which of the gate's converted pointer sites this boot actually reached. A site at zero
+	 * has not been exercised, whatever the code says. */
+	win32_gate_sites_print();
+	gate_sites_probe();
 #endif
 }
 
@@ -599,6 +605,8 @@ static bool gate_user_ok(uint64_t va, uint64_t len)
 static void gate_exit(int code)
 {
 	win32_gate_end();
+	/* The .exe Cup's sites, printed when it finishes rather than when it starts. */
+	win32_gate_sites_print();
 	cup_exit((int64_t)code);
 }
 
@@ -632,6 +640,50 @@ bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t why
 	exe_reported = false;
 	cup_start(&exe_cup);
 	return true;
+}
+
+/* The gate's converted pointer sites, exercised rather than assumed. api2.exe calls the critical
+ * section, interlocked and codepage families; api3.exe calls CompareStringA/W and GetVersionEx.
+ * Between them they reach eleven of the twelve counters, and the line after each program says
+ * which of them this boot actually ran. */
+extern const uint8_t builtin_testapi2[] __attribute__((weak));
+extern const size_t builtin_testapi2_size __attribute__((weak));
+extern const uint8_t builtin_testapi3[] __attribute__((weak));
+extern const size_t builtin_testapi3_size __attribute__((weak));
+
+static void gate_sites_probe(void)
+{
+	const struct {
+		const uint8_t *img;
+		const size_t *size;
+		const char *name;
+	} progs[2] = {
+		{ builtin_testapi2, &builtin_testapi2_size, "api2.exe" },
+		{ builtin_testapi3, &builtin_testapi3_size, "api3.exe" },
+	};
+	if (!builtin_testapi2 || !builtin_testapi3)
+		return;
+	for (int i = 0; i < 2; i++) {
+		char why[96] = "";
+		if (!win32_start_in_cup(progs[i].img, *progs[i].size, why, sizeof why)) {
+			console_set_color(COL_WARN, COL_BG);
+			kprintf("[skip] gate probe: %s did not start: %s\n", progs[i].name, why);
+			console_set_color(COL_FG, COL_BG);
+			continue;
+		}
+		while (cup_running(&exe_cup))
+			sched_block();
+		int code = 0;
+		bool faulted = false;
+		if (!win32_exe_finished(&code, &faulted))
+			kprintf("[warn] gate probe: %s ended without a result\n", progs[i].name);
+		else if (faulted || code != 0)
+			kprintf("[fail] gate probe: %s exited %d%s\n", progs[i].name, code,
+				faulted ? ", faulted" : "");
+		else
+			kprintf("[ ok ] gate probe: %s exited 0\n", progs[i].name);
+	}
+	win32_gate_sites_print();
 }
 
 bool win32_exe_finished(int *exit_code, bool *faulted)
@@ -1169,7 +1221,10 @@ bool bringup_drivers(void)
 						}
 					}
 				}
-				kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
+				/* A converted pointer site that nothing called is not a tested site: this line
+		 * says which of them ran on this boot. */
+		win32_gate_sites_print();
+		kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
 					" bad %u, snd_una %#x snd_nxt %#x rcv_nxt %#x wnd %u rx %u\n",
 					(unsigned)ni.tcp.state, ni.tcp.sent, ni.tcp.recd,
 					ni.tcp.retransmits, ni.tcp.ooo_held, ni.tcp.ooo_dropped,
