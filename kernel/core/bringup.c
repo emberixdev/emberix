@@ -713,6 +713,10 @@ extern const uint8_t builtin_testapi4[] __attribute__((weak));
 extern const size_t builtin_testapi4_size __attribute__((weak));
 extern const uint8_t builtin_testapi5[] __attribute__((weak));
 extern const size_t builtin_testapi5_size __attribute__((weak));
+/* api6.exe calls the C runtime's memory functions: malloc, free, memcpy, memmove, memcmp. A table
+ * entry nothing calls is a claim; this program is what turns five of them into facts. */
+extern const uint8_t builtin_testapi6[] __attribute__((weak));
+extern const size_t builtin_testapi6_size __attribute__((weak));
 
 /* The gate's test programs need the tree: api3 checks the current directory against the mounted
  * volume. So this runs after bringup_fs(), not with the Cup demo. */
@@ -728,16 +732,17 @@ static void gate_sites_probe(void)
 		const size_t *size;
 		const char *name;
 		bool expect_fault;
-	} progs[4] = {
+	} progs[5] = {
 		{ builtin_testapi2, &builtin_testapi2_size, "api2.exe", false },
 		{ builtin_testapi3, &builtin_testapi3_size, "api3.exe", false },
 		{ builtin_testapi4, &builtin_testapi4_size, "api4.exe", false },
 		/* this one is supposed to die: it writes to its own gate entry */
 		{ builtin_testapi5, &builtin_testapi5_size, "api5.exe", true },
+		{ builtin_testapi6, &builtin_testapi6_size, "api6.exe", false },
 	};
 	if (!builtin_testapi2 || !builtin_testapi3)
 		return;
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		if (!progs[i].img)
 			continue;
 		char why[96] = "";
