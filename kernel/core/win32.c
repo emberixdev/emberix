@@ -1174,17 +1174,36 @@ void win32_sync_reset(void)
 	}
 }
 
+/* A read-modify-write on a program's 32-bit word, through the gate. The gate serves one call at
+ * a time and a Cup is one thread, so the read and the write cannot interleave with another of
+ * these; if Cups ever run in parallel this is the line that has to become a real atomic. */
+static bool prog_rmw_u32(uint64_t va, int32_t delta, uint32_t *out)
+{
+	uint32_t v;
+	if (!img_at_n(va, sizeof v))
+		return false;
+	memcpy(&v, img_at_n(va, sizeof v), sizeof v);
+	v = (uint32_t)(v + delta);
+	if (!img_put_n(va, &v, sizeof v))
+		return false;
+	if (out)
+		*out = v;
+	return true;
+}
+
 static uint64_t __attribute__((ms_abi)) host_init_critical_section(uint64_t cs)
 {
+	uint32_t zero = 0;
 	if (cs)
-		*(uint32_t *)(uintptr_t)cs = 0;
+		img_put_n(cs, &zero, sizeof zero);
 	return 0;
 }
 
 static uint64_t __attribute__((ms_abi)) host_delete_critical_section(uint64_t cs)
 {
+	uint32_t zero = 0;
 	if (cs)
-		*(uint32_t *)(uintptr_t)cs = 0;
+		img_put_n(cs, &zero, sizeof zero);
 	return 0;
 }
 
@@ -1193,25 +1212,31 @@ static uint64_t __attribute__((ms_abi)) host_delete_critical_section(uint64_t cs
 static uint64_t __attribute__((ms_abi)) host_enter_critical_section(uint64_t cs)
 {
 	if (cs)
-		__atomic_add_fetch((uint32_t *)(uintptr_t)cs, 1, __ATOMIC_ACQ_REL);
+		prog_rmw_u32(cs, 1, NULL);
 	return 0;
 }
 
 static uint64_t __attribute__((ms_abi)) host_leave_critical_section(uint64_t cs)
 {
 	if (cs)
-		__atomic_sub_fetch((uint32_t *)(uintptr_t)cs, 1, __ATOMIC_ACQ_REL);
+		prog_rmw_u32(cs, -1, NULL);
 	return 0;
 }
 
 static uint64_t __attribute__((ms_abi)) host_interlocked_increment(uint64_t p)
 {
-	return p ? (uint64_t)__atomic_add_fetch((uint32_t *)(uintptr_t)p, 1, __ATOMIC_ACQ_REL) : 0;
+	uint32_t v;
+	if (!p || !prog_rmw_u32(p, 1, &v))
+		return 0;
+	return v;
 }
 
 static uint64_t __attribute__((ms_abi)) host_interlocked_decrement(uint64_t p)
 {
-	return p ? (uint64_t)__atomic_sub_fetch((uint32_t *)(uintptr_t)p, 1, __ATOMIC_ACQ_REL) : 0;
+	uint32_t v;
+	if (!p || !prog_rmw_u32(p, -1, &v))
+		return 0;
+	return v;
 }
 
 /* TlsAlloc hands out the next free index, and 0xFFFFFFFF when there is none - the same contract
@@ -1453,8 +1478,11 @@ static uint64_t __attribute__((ms_abi)) host_set_file_pointer(uint64_t h, uint64
 	if (np < 0)
 		np = 0;
 	f->pos = (size_t)np;
-	if (high)
-		*(uint32_t *)(uintptr_t)high = (uint32_t)(np >> 32);
+	if (high) {
+		uint32_t h32 = (uint32_t)(np >> 32);
+		if (!img_put_n(high, &h32, sizeof h32))
+			return 0xFFFFFFFFu;
+	}
 	return (uint64_t)(uint32_t)np;
 }
 
@@ -1924,23 +1952,51 @@ static uint64_t __attribute__((ms_abi)) host_get_version_ex(uint64_t info)
 {
 	if (!info)
 		return 0;
-	uint32_t *w = (uint32_t *)(uintptr_t)info;
+	/* The structure is filled here and written to the program once: the program's address is a
+	 * number to be translated, not an address to be written through. */
 	const struct nt_version *v = ntv_current();
-	uint32_t size = w[0];
-	w[1] = v->major;
-	w[2] = v->minor;
-	w[3] = v->build;
-	w[4] = NTV_PLATFORM_NT;
-	char *csd = (char *)(uintptr_t)(info + 20);
+	const uint8_t *sz = img_at_n(info, sizeof(uint32_t));
+	if (!sz)
+		return 0;
+	uint32_t size = (uint32_t)(sz[0] | (sz[1] << 8) | (sz[2] << 16) | ((uint32_t)sz[3] << 24));
+	uint8_t out[20 + 128];
+	memset(out, 0, sizeof out);
+	uint32_t w[5] = { size, v->major, v->minor, v->build, NTV_PLATFORM_NT };
+	memcpy(out, w, sizeof w);
 	uint32_t room = size > 20 ? size - 20 : 0;
 	if (room > 128)
 		room = 128;
 	uint32_t i = 0;
 	for (; v->csd[i] && i + 1 < room; i++)
-		csd[i] = v->csd[i];
+		out[20 + i] = (uint8_t)v->csd[i];
 	if (room)
-		csd[i] = 0;
+		out[20 + i] = 0;
+	if (!img_put_n(info, out, (size_t)(20 + (room ? i + 1 : 0))))
+		return 0;
 	return 1;
+}
+
+/* A program's string, copied into the kernel a window at a time. The gate serves one call at a
+ * time, so these buffers are single-use rather than per-thread. PROG_STR_MAX is the largest
+ * string any of these calls will handle; past it the call is refused by name rather than
+ * quietly truncated. */
+#define PROG_STR_MAX 4096
+static uint8_t prog_str_a[PROG_STR_MAX];
+static uint8_t cmp_a1[PROG_STR_MAX], cmp_a2[PROG_STR_MAX];
+
+static size_t prog_copy_in(uint64_t va, void *dst, size_t n)
+{
+	size_t done = 0;
+	uint8_t *d = dst;
+	while (done < n) {
+		size_t k = n - done > 512 ? 512 : n - done;
+		const uint8_t *p = img_at_n(va + done, k);
+		if (!p)
+			break;
+		memcpy(d + done, p, k);
+		done += k;
+	}
+	return done;
 }
 
 /* The ordinal compare CompareStringA/W answer with: 1 less, 2 equal, 3 greater. The two
@@ -1979,9 +2035,15 @@ static uint64_t __attribute__((ms_abi)) host_compare_string_a(uint64_t lcid, uin
 							      uint64_t b, uint64_t cb)
 {
 	(void)lcid;
-	const uint8_t *s1 = (const uint8_t *)(uintptr_t)a, *s2 = (const uint8_t *)(uintptr_t)b;
 	int32_t n1 = (int32_t)(uint32_t)ca, n2 = (int32_t)(uint32_t)cb;
-	if (!s1 || !s2)
+	size_t want1 = n1 >= 0 ? (size_t)n1 + 1 : PROG_STR_MAX;
+	size_t want2 = n2 >= 0 ? (size_t)n2 + 1 : PROG_STR_MAX;
+	if (want1 > PROG_STR_MAX || want2 > PROG_STR_MAX)
+		return 0;
+	uint8_t *s1 = cmp_a1, *s2 = cmp_a2;
+	memset(s1, 0, PROG_STR_MAX);
+	memset(s2, 0, PROG_STR_MAX);
+	if (prog_copy_in(a, s1, want1) == 0 || prog_copy_in(b, s2, want2) == 0)
 		return 0;
 	return compare_ordinal_a(s1, n1, s2, n2, (flags & 1u) != 0);   /* NORM_IGNORECASE */
 }
@@ -1992,13 +2054,17 @@ static uint64_t __attribute__((ms_abi)) host_compare_string_w(uint64_t lcid, uin
 							      uint64_t b, uint64_t cb)
 {
 	(void)lcid;
-	const uint16_t *s1 = (const uint16_t *)(uintptr_t)a, *s2 = (const uint16_t *)(uintptr_t)b;
 	int32_t n1 = (int32_t)(uint32_t)ca, n2 = (int32_t)(uint32_t)cb;
-	uint32_t u1[2], u2[2];
-	(void)u1;
-	(void)u2;
-	if (!s1 || !s2)
+	size_t want1 = n1 >= 0 ? ((size_t)n1 + 1) * 2 : PROG_STR_MAX;
+	size_t want2 = n2 >= 0 ? ((size_t)n2 + 1) * 2 : PROG_STR_MAX;
+	if (want1 > PROG_STR_MAX || want2 > PROG_STR_MAX)
 		return 0;
+	memset(prog_str_a, 0, PROG_STR_MAX);
+	memset(cmp_a2, 0, PROG_STR_MAX);
+	if (prog_copy_in(a, prog_str_a, want1) == 0 || prog_copy_in(b, cmp_a2, want2) == 0)
+		return 0;
+	const uint16_t *s1 = (const uint16_t *)(const void *)prog_str_a;
+	const uint16_t *s2 = (const uint16_t *)(const void *)cmp_a2;
 	/* UTF-16 units compared one at a time, without copying them anywhere */
 	{
 		size_t i = 0;
