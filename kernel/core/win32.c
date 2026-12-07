@@ -1917,16 +1917,20 @@ void win32_paths_reset(void)
 
 /* An ANSI string from the program's memory, refused rather than truncated when it does not
  * fit. */
+/* A program's string, copied into the kernel one byte at a time through the gate: the pointer is
+ * a number in that Cup's address space, never an address this code may follow. */
 static bool ascii_copy(uint64_t p, char *out, size_t cap)
 {
-	const char *s = (const char *)(uintptr_t)p;
-	if (!s || cap < 2)
+	if (!p || cap < 2)
 		return false;
 	size_t i = 0;
-	for (; s[i]; i++) {
-		if (i + 1 >= cap)
+	for (; i + 1 < cap; i++) {
+		const uint8_t *q = img_at_n(p + i, 1);
+		if (!q)
 			return false;
-		out[i] = s[i];
+		out[i] = (char)*q;
+		if (!*q)
+			return true;
 	}
 	out[i] = 0;
 	return true;
@@ -1943,10 +1947,7 @@ static uint64_t copy_out(uint64_t dst, uint64_t cap, const char *s)
 		return n + 1;
 	if (cap < n + 1)
 		return n + 1;
-	char *d = (char *)(uintptr_t)dst;
-	for (size_t i = 0; i <= n; i++)
-		d[i] = s[i];
-	return n;
+	return img_put_n(dst, s, n + 1) ? n : n + 1;
 }
 
 /* A path resolved against the current directory, with "." and ".." taken out. */
@@ -2067,14 +2068,14 @@ static uint64_t __attribute__((ms_abi)) host_get_full_path_name(uint64_t name, u
 		for (size_t i = 0; i < n; i++)
 			if (full[i] == '/')
 				at = i + 1;
-		*(uint64_t *)(uintptr_t)filepart = buf + at;
+		{
+			uint64_t fv = buf + at;
+			img_put_n(filepart, &fv, sizeof fv);
+		}
 	}
 	if (!buf || cap < n + 1)
 		return n + 1;
-	char *d = (char *)(uintptr_t)buf;
-	for (size_t i = 0; i <= n; i++)
-		d[i] = full[i];
-	return n;
+	return img_put_n(buf, full, n + 1) ? n : n + 1;
 }
 
 /* kernel32!GetFileAttributesA(path): directory, or a file (the archive bit, as Windows sets
@@ -2153,9 +2154,7 @@ static uint64_t __attribute__((ms_abi)) host_expand_environment_strings(uint64_t
 	uint64_t need = (uint64_t)o + 1;
 	if (!dst || cap < need)
 		return need;
-	char *d = (char *)(uintptr_t)dst;
-	for (size_t i = 0; i <= o; i++)
-		d[i] = out[i];
+	img_put_n(dst, out, o + 1);
 	return need;
 }
 

@@ -158,6 +158,7 @@ __noreturn void kmain(void)
 	bringup_sched(khz);
 	bringup_cup();
 	bringup_fs();
+	bringup_gate_probe();
 	bringup_drivers();
 	if (khz)
 		bringup_bench(khz);

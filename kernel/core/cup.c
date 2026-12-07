@@ -521,6 +521,21 @@ bool cup_running(const struct cup *c)
 	return c && c->thread != NULL;
 }
 
+/* Wait for a Cup somebody else started. cup_run() is start-and-wait; this is the wait half on its
+ * own, for a caller that started the Cup through another path (the .exe loader does). Without the
+ * boot_waiter registration the caller blocks with nothing left to wake it: the Cup exits, and the
+ * kernel spins in the idle loop forever. That is exactly what a bare "while (cup_running()) 
+ * sched_block()" did. */
+void cup_wait(struct cup *c)
+{
+	if (!c)
+		return;
+	boot_waiter = sched_current();
+	while (c->thread)
+		sched_block();
+	boot_waiter = NULL;
+}
+
 void cup_run(struct cup *c)
 {
 	cup_start(c);

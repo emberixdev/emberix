@@ -541,6 +541,7 @@ void bringup_sched(uint64_t khz)
 }
 
 static void gate_sites_probe(void);
+void bringup_gate_probe(void);
 
 /* ---------- Milestone 4: the first program in a Cup ---------- */
 extern const uint8_t builtin_user_demo[];
@@ -578,7 +579,6 @@ void bringup_cup(void)
 	/* Which of the gate's converted pointer sites this boot actually reached. A site at zero
 	 * has not been exercised, whatever the code says. */
 	win32_gate_sites_print();
-	gate_sites_probe();
 #endif
 }
 
@@ -663,6 +663,13 @@ extern const size_t builtin_testapi2_size __attribute__((weak));
 extern const uint8_t builtin_testapi3[] __attribute__((weak));
 extern const size_t builtin_testapi3_size __attribute__((weak));
 
+/* The gate's test programs need the tree: api3 checks the current directory against the mounted
+ * volume. So this runs after bringup_fs(), not with the Cup demo. */
+void bringup_gate_probe(void)
+{
+	gate_sites_probe();
+}
+
 static void gate_sites_probe(void)
 {
 	const struct {
@@ -683,10 +690,11 @@ static void gate_sites_probe(void)
 			console_set_color(COL_FG, COL_BG);
 			continue;
 		}
-		while (cup_running(&exe_cup))
-			sched_block();
+		cup_wait(&exe_cup);
 		int code = 0;
 		bool faulted = false;
+		kprintf("[probe] gate probe: %s returned, cup running %d, reported %d\n",
+			progs[i].name, (int)cup_running(&exe_cup), (int)exe_reported);
 		if (!win32_exe_finished(&code, &faulted))
 			kprintf("[warn] gate probe: %s ended without a result\n", progs[i].name);
 		else if (faulted || code != 0)

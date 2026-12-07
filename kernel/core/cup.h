@@ -90,6 +90,7 @@ void cup_start(struct cup *c);
 bool cup_running(const struct cup *c);
 /* Creates the thread and enters ring 3 on it. Does not return until the Cup exits. */
 void cup_run(struct cup *c);
+void cup_wait(struct cup *c);
 /* Adds a message to the Cup's queue and wakes it if it is waiting for one. False when the queue
  * is full, which is a program's bug and is reported by the caller, not swallowed. */
 bool cup_post(struct cup *c, const struct msg *m);

@@ -16,6 +16,7 @@ void bringup_api(void);
 void bringup_timer(uint64_t tsc_khz, uint64_t lapic_base);
 void bringup_sched(uint64_t tsc_khz);
 void bringup_cup(void);
+void bringup_gate_probe(void);
 /* The DLL registry, resolution and a real PE image mapped and run. False = layer skipped. */
 bool bringup_dll(void);
 void bringup_bench(uint64_t tsc_khz);
