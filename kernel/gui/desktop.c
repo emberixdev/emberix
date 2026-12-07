@@ -129,7 +129,7 @@ bool desktop_start(void)
 			       &wp_img, wp_pixels, WP_MAX_PX);
 	if (wall)
 		wm_set_wallpaper(&wp_img);
-	wm_set_start("Hearth", icon_image(ICON_MARK));
+	wm_set_start("start", icon_image(ICON_MARK));   /* Luna's word, still the user's to change in Settings */
 	wm_set_title_icon(icon_image(ICON_MARK));
 	/* The mark on the wallpaper is drawn by the window manager, not decoded: the square PNGs in
 	 * media/mark are the mark on a plate of its own colour, and /Media/logo.bmp is the decoder's

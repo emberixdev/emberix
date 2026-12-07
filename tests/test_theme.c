@@ -19,9 +19,11 @@ int main(void)
 	/* Luna's palette: XP's blue taskbar and title bars, the green start button, the
 	 * light window body */
 	const struct gui_theme *luna = theme_at(0);
-	CHECK(luna->taskbar_top == 0x3A74D8u && luna->taskbar_bottom == 0x1E50A0u);
+	/* the bar's gradient is the target desktop's, measured off it: (80,141,186) at the lit top
+	 * edge down to (20,66,99) at the bottom */
+	CHECK(luna->taskbar_top == 0x508DBAu && luna->taskbar_bottom == 0x144263u);
 	CHECK(luna->title_focus_top == 0x3C81F3u && luna->title_focus_bottom == 0x0055D4u);
-	CHECK(luna->start_hi == 0x7CC463u && luna->start_lo == 0x3E8E33u);
+	CHECK(luna->start_hi == 0x67A64Bu && luna->start_lo == 0x2C6A1Eu);
 	CHECK(luna->window_bg == 0xECE9D8u);
 	CHECK(luna->tray == 0x1290E8u);
 

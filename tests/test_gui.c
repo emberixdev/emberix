@@ -53,6 +53,11 @@ static int blue_of(uint32_t c)
 	return (int)(c & 0xFF);
 }
 
+static int green_of(uint32_t c)
+{
+	return (int)((c >> 8) & 0xFF);
+}
+
 /* Pixels of exactly one colour in a rectangle: the mark a control draws, as opposed to the
  * face it draws it on. */
 static int count_colour(int x0, int y0, int w, int h, uint32_t c)
@@ -269,27 +274,22 @@ int main(void)
 	CHECK(bar_mid != th->desktop);                    /* the bar is not the bare desktop */
 	CHECK(luma(at(W / 2, H - WM_TASKBAR_H)) > luma(bar_mid) + 10);   /* the lit top edge */
 	CHECK(wm_sidebar_width() == 0);                          /* too narrow a screen for one */
-	/* the start orb is round and blue: its own corner is the bar behind it, its middle is not
-	 * the bar and leans blue */
-	int od = WM_TASKBAR_H - 6;
-	int ox = WM_PAD, oy = H - WM_TASKBAR_H + 3;
-	uint32_t orb_corner = at(ox, oy);
-	/* the middle of the orb carries the flag mark, so the blue field is sampled at the top of the
-	 * ball, above it */
-	uint32_t orb_mid = at(ox + od / 2, oy + 2);
-	CHECK(orb_corner != orb_mid);
-	CHECK(blue_of(orb_mid) > red_of(orb_mid) + 30);
-	CHECK(blue_of(orb_mid) > blue_of(orb_corner));
-	/* and the mark itself is on the orb: white squares and near-black ones, both with real area,
-	 * so the flag is actually drawn and not just a blue ball */
+	/* The start button is Luna's, not a blue orb: a green band flush with the screen's left
+	 * edge, rounded on its right, carrying the flag and the label. The field is sampled just
+	 * inside the rim and below the gloss, where nothing else is drawn on it. */
+	uint32_t sb_field = at(2, H - WM_TASKBAR_H + 15);
+	CHECK(green_of(sb_field) > red_of(sb_field) + 30);
+	CHECK(green_of(sb_field) > blue_of(sb_field) + 30);
+	/* and the flag is on it: the mark's light squares and its dark ones, both with real area, so
+	 * the button carries a flag and not just a green field */
 	int flag_light = 0, flag_dark = 0;
-	for (int py = oy; py < oy + od; py++)
-		for (int px = ox; px < ox + od; px++) {
+	for (int py = H - WM_TASKBAR_H + 4; py < H - 4; py++)
+		for (int px = 6; px < 6 + 16; px++) {
 			uint32_t c = at(px, py);
 			if (c == 0xFFFFFFu)
 				flag_light++;
-			if (c == 0x0B1B2Bu)
-				flag_dark++;
+			if (luma(c) < 110)
+				flag_dark++;      /* the flag's dark squares: darker than the green field */
 		}
 	CHECK(flag_light > 20);
 	CHECK(flag_dark > 20);

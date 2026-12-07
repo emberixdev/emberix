@@ -10,7 +10,9 @@ static const struct gui_theme themes[THEME_COUNT] = {
 		.name = "Luna",
 		.note = "Windows XP's blue and green, light windows",
 		.desktop = 0x4A6FA5u,
-		.taskbar_top = 0x3A74D8u, .taskbar_bottom = 0x1E50A0u, .deck_text = 0xFFFFFFu,
+		/* measured off the target desktop, not guessed: the band runs from (80,141,186) at
+		 * its lit top edge to (20,66,99) at the bottom */
+		.taskbar_top = 0x508DBAu, .taskbar_bottom = 0x144263u, .deck_text = 0xFFFFFFu,
 		.accent = 0xE88A18u, .accent_text = 0x14181Cu,
 		.window_bg = 0xECE9D8u, .window_text = 0x14181Cu,
 		.frame = 0x5A6A8Cu, .frame_focus = 0x2A62C8u,
@@ -18,7 +20,7 @@ static const struct gui_theme themes[THEME_COUNT] = {
 		.title_focus_top = 0x3C81F3u, .title_focus_bottom = 0x0055D4u,
 		.title_text = 0xFFFFFFu,
 		.button_hi = 0xF4F2EAu, .button_lo = 0xD8D2C0u, .button_text = 0x14181Cu,
-		.start_hi = 0x7CC463u, .start_lo = 0x3E8E33u, .start_text = 0xFFFFFFu,
+		.start_hi = 0x67A64Bu, .start_lo = 0x2C6A1Eu, .start_text = 0xFFFFFFu,
 		.tray = 0x1290E8u,
 		.dialog_frame = 0xC8A020u,
 	},

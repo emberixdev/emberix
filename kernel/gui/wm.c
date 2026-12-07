@@ -36,6 +36,7 @@ static const struct image *wallpaper;
 static const struct image *start_icon;
 static const struct image *title_icon;
 static char start_label[24];
+#define START_FLAG 16   /* the flag's box on the start button */
 static char clock_text[24];
 
 /* Glass and animation state. Both are settings, so they are switched by the desktop and the
@@ -1712,8 +1713,10 @@ static int start_button_width(void)
 	if (!start_label[0])
 		return 0;
 	int n = text_len(start_label);
-	/* the orb, the gap after it, the label and the padding after that */
-	return (WM_TASKBAR_H - 6) + 6 + fnt_width(&font_bold, start_label, (size_t)n) + WM_PAD;
+	/* the flag, the gap after it, the label and the padding after that: the Luna button is a
+	 * band flush with the screen's left edge, rounded on its right, and drawing uses these same
+	 * four numbers so a click lands where the button is drawn */
+	return 6 + START_FLAG + 6 + fnt_width(&font_bold, start_label, (size_t)n) + WM_PAD;
 }
 
 /* Where the task button for window `i` is, or false when the bar has no room for it. */
@@ -1768,46 +1771,49 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		gui_upsample_bilinear(s, &bd, 0, y, s->w, WM_TASKBAR_H);
 	else
 		gui_fill_rect(s, 0, y, s->w, WM_TASKBAR_H, 0x1A2431u);
-	/* the bar is Aero blue whatever the theme is: the theme colours the window content and
-	 * the accent, not the glass */
-	(void)t;
+	/* The bar is the theme's own band: Luna's blue gradient, top edge lighter than the bottom,
+	 * painted solid so it reads as a raised strip and not as wallpaper seen through glass. The
+	 * colour is data (taskbar_top/taskbar_bottom), so a theme switch moves the bar with it. */
 	for (int gy = 0; gy < WM_TASKBAR_H; gy++) {
-		uint32_t c = gui_mix(0x2A3846u, 0x080D13u, (unsigned)gy, (unsigned)WM_TASKBAR_H);
-		gui_blend_rect(s, 0, y + gy, s->w, 1, c, 236);
+		uint32_t c = gui_mix(t->taskbar_top, t->taskbar_bottom, (unsigned)gy,
+				     (unsigned)WM_TASKBAR_H);
+		gui_blend_rect(s, 0, y + gy, s->w, 1, c, 255);
 	}
-	/* lit along the top edge, the way a pane of glass catches the light */
-	gui_blend_rect(s, 0, y, s->w, 1, 0xFFFFFFu, 170);
-	gui_blend_rect(s, 0, y + 1, s->w, 1, 0xFFFFFFu, 70);
+	/* the thin highlight line Luna runs along the top of the band, and a soft one under it */
+	gui_blend_rect(s, 0, y, s->w, 1, 0xFFFFFFu, 150);
+	gui_blend_rect(s, 0, y + 1, s->w, 1, 0xFFFFFFu, 60);
 
 	int ty = y + 3, th = WM_TASKBAR_H - 6;
 	int x = WM_PAD;
 
 	/* the start orb: a glossy blue ball, brighter at the top, with the label beside it */
 	if (start_label[0]) {
-		int d = th;
-		int ox = x, oy = ty;
-		gui_round_rect(s, ox, oy, d, d, d / 2, 0x1B3E63u, 0x1B3E63u, 255, GUI_CORNER_ALL);
-		gui_round_rect(s, ox + 1, oy + 1, d - 2, d - 2, (d - 2) / 2, 0x7FC3EFu, 0x1D4E8Bu,
-			       255, GUI_CORNER_ALL);
-		/* the gloss over the top half and the light along its rim */
-		gui_round_rect(s, ox + 3, oy + 2, d - 6, d / 2 - 1, (d / 2) / 2, 0xFFFFFFu, 0xFFFFFFu,
-			       96, GUI_CORNER_ALL);
-		gui_blend_rect(s, ox + 3, oy + 1, d - 6, 1, 0xFFFFFFu, 190);
-		/* the mark: the checkered flag with the ember on it, straight on the orb's blue */
-		{
-			int m = d - 6;
-			if (m > 18)
-				m = 18;
-			mark_draw_wave(s, ox + (d - m) / 2, oy + (d - m) / 2, m, &mark_ink_dark);
-		}
+		/* Luna's start button: a green band flush with the screen's left edge, rounded on the
+		 * right, the flag at its left end and the label in white beside it. The greens are the
+		 * theme's (start_hi/start_lo), the same pair the theme has carried all along. */
+		int sw = start_button_width();
+		/* the button fills the bar's height, as Luna's does: it is the bar's left end, not a
+		 * control sitting inside it */
+		int bh = WM_TASKBAR_H;
+		int ox = 0, oy = y;
+		gui_round_rect(s, ox, oy, sw, bh, 7, t->start_hi, t->start_lo, 255,
+			       GUI_CORNER_TR | GUI_CORNER_BR);
+		/* the darker rim the green sits in, then the gloss over its top half */
+		gui_round_rect(s, ox, oy, sw, bh, 7, 0x1E4A18u, 0x14330Fu, 255,
+			       GUI_CORNER_TR | GUI_CORNER_BR);
+		gui_round_rect(s, ox + 1, oy + 1, sw - 2, bh - 2, 6, t->start_hi, t->start_lo, 255,
+			       GUI_CORNER_TR | GUI_CORNER_BR);
+		gui_round_rect(s, ox + 2, oy + 2, sw - 4, bh / 2 - 1, 5, 0xFFFFFFu, 0xFFFFFFu, 70,
+			       GUI_CORNER_TR | GUI_CORNER_BR);
+		gui_blend_rect(s, ox + 4, oy + 1, sw - 8, 1, 0xFFFFFFu, 170);
+		/* the flag, in the mark's own colours, standing on the green */
+		mark_draw(s, ox + 6, oy + (bh - START_FLAG) / 2, START_FLAG, &mark_ink_bright);
 		int n = text_len(start_label);
-		int tw = fnt_width(&font_bold, start_label, (size_t)n);
-		int lx = ox + d + 6;
-		int ly = ty + (th - font_bold.line_height) / 2;
-		fnt_draw(s, &font_bold, lx + 1, ly + 1, start_label, (size_t)n, 0x0A1118u);
-		fnt_draw(s, &font_bold, lx, ly, start_label, (size_t)n, 0xFFFFFFu);
-		(void)tw;
-		x += start_button_width() + WM_PAD;
+		int lx = ox + 6 + START_FLAG + 6;
+		int ly = y + (WM_TASKBAR_H - font_bold.line_height) / 2;
+		fnt_draw(s, &font_bold, lx + 1, ly + 1, start_label, (size_t)n, 0x1E3A12u);
+		fnt_draw(s, &font_bold, lx, ly, start_label, (size_t)n, t->start_text);
+		x += sw + WM_PAD;
 	}
 
 	/* the tray first, so the buttons know how much room is left; the status gets at most a
@@ -1859,6 +1865,15 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		int tw = fnt_width(&font_ui, clock_text, (size_t)n);
 		int cx = s->w - tw - WM_PAD - 4;
 		int cy2 = ty + (th - font_ui.line_height) / 2;
+		/* Luna's tray is a panel set into the bar rather than a space beside it: a darker
+		 * field with its own shadow along the top, and the clock inside it */
+		int px = cx - WM_PAD;
+		int pw = s->w - px - 2;
+		if (pw > 20) {
+			gui_blend_rect(s, px, ty + 1, pw, th - 2, 0x000000u, 90);
+			gui_blend_rect(s, px, ty + 1, pw, 1, 0x000000u, 70);
+			gui_blend_rect(s, px, ty + 1, 1, th - 2, 0x000000u, 40);
+		}
 		gui_blend_rect(s, cx - 10, ty + 3, 1, th - 6, 0xFFFFFFu, 60);
 		fnt_draw(s, &font_ui, cx + 1, cy2 + 1, clock_text, (size_t)n, 0x0A1118u);
 		fnt_draw(s, &font_ui, cx, cy2, clock_text, (size_t)n, 0xFFFFFFu);
