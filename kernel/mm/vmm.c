@@ -85,6 +85,72 @@ bool vmm_map(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags)
 	return true;
 }
 
+/* Child table of t[i], copied first if it is one this space shares with another.
+ *
+ * A Cup's space starts as a copy of the kernel's PML4 and of its slot-0 PDPT, but the tables
+ * below that are the kernel's own. Mapping a page under them would write a user leaf into the
+ * kernel's tables - so every level on the way down is copied here before it is changed. That is
+ * what makes it possible to put a 32-bit program's pages in the low 4 GiB, where the kernel's
+ * identity map lives: the walk copies what it needs and the kernel's tables are never touched. */
+static uint64_t child_private(uint64_t table, unsigned i, bool user)
+{
+	uint64_t e = tbl(table)[i];
+	uint64_t p = 0;
+	if (e & VM_P) {
+		if (e & VM_PS) {
+			/* A 2 MiB page has to be split before a 4 KiB page can sit inside it: the
+			 * private copy of the table is made first, so the split happens in the Cup's
+			 * copy and the kernel's huge page is left exactly as it was. */
+			uint64_t base = e & ADDR_MASK;
+			uint64_t fl = e & VM_FLAG_MASK & ~VM_PS;
+			uint64_t pt = pmm_alloc_zero(0);
+			if (!pt)
+				return 0;
+			for (unsigned k = 0; k < 512; k++)
+				tbl(pt)[k] = (base + (uint64_t)k * PAGE_SIZE) | fl | VM_P;
+			tbl(table)[i] = pt | VM_P | VM_W | (user ? VM_U : 0);
+			return pt;
+		}
+		p = pmm_alloc_zero(0);
+		if (!p)
+			return 0;
+		memcpy(tbl(p), tbl(e & ADDR_MASK), PAGE_SIZE);
+		tbl(table)[i] = (e & ~ADDR_MASK) | p;
+		e = tbl(table)[i];
+	} else {
+		p = pmm_alloc_zero(0);
+		if (!p)
+			return 0;
+		tbl(table)[i] = p | VM_P | VM_W | (user ? VM_U : 0);
+		return p;
+	}
+	if (user && !(e & VM_U))
+		tbl(table)[i] = e | VM_U;
+	return p;
+}
+
+/* Map a page into a space without writing into a table that space shares with another. */
+bool vmm_map_private(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags)
+{
+	if ((va | pa) & (PAGE_SIZE - 1) || !canonical_low(va) || (pa & ~ADDR_MASK))
+		return false;
+	bool u = flags & VM_U;
+	uint64_t pdpt = child_private(s->pml4, ix(va, 39), u);
+	if (!pdpt)
+		return false;
+	uint64_t pd = child_private(pdpt, ix(va, 30), u);
+	if (!pd)
+		return false;
+	uint64_t pt = child_private(pd, ix(va, 21), u);
+	if (!pt)
+		return false;
+	/* The leaf is replaced, not refused: what sits under a Cup's low address is the kernel's
+	 * identity map, and a 32-bit program's page is exactly the page that takes its place in
+	 * this Cup's copy of the tables. The kernel's own tables still hold the identity entry. */
+	tbl(pt)[ix(va, 12)] = pa | leaf_flags(flags) | VM_P;
+	return true;
+}
+
 bool vmm_map_huge(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags)
 {
 	if ((va | pa) & (HUGE_SIZE - 1) || !canonical_low(va) || (pa & ~ADDR_MASK))

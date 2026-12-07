@@ -92,6 +92,63 @@ bool cup_copy_out(const struct cup *c, uint64_t dst, const void *src, size_t len
 	return true;
 }
 
+/* A 32-bit program's pages: below 4 GiB, mapped into this Cup's own copy of the tables that
+ * describe that range. The refusal is a refusal, not a clamp - an image that does not fit says so
+ * with a reason, because a program silently given less address space than it asked for is a bug
+ * that shows up somewhere else entirely. */
+bool cup_map_file_range_low(struct cup *c, int node, uint64_t va, size_t len, const char **err)
+{
+	const char *dummy = "";
+	if (!err)
+		err = &dummy;
+	if (!c || node < 0 || len == 0 || (va & (PAGE_SIZE - 1))) {
+		*err = "not a page-aligned range to map";
+		return false;
+	}
+	if (va == 0) {
+		*err = "the null page is not a program's to map";
+		return false;
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	size_t size = vfs_size(node);
+	if (len > size)
+		len = size;
+	if (va + len > USER32_LIMIT || va + len < va) {
+		*err = "the image does not fit below 4 GiB";
+		return false;
+	}
+	uint64_t span = (uint64_t)((len + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1));
+	uint64_t end = va + span;
+	for (uint64_t a = va; a < end; a += PAGE_SIZE) {
+		uint64_t pa = pmm_alloc_zero(0);
+		if (!pa) {
+			*err = "out of memory while mapping the file";
+			return false;
+		}
+		size_t off = (size_t)(a - va);
+		size_t n = len - off;
+		if (n > PAGE_SIZE)
+			n = PAGE_SIZE;
+		if ((size_t)vfs_read(node, off, (void *)pmm_p2v(pa), n) != n) {
+			*err = "the file could not be read into the page";
+			return false;
+		}
+		if (!vmm_map_private(&c->space, a, pa, VM_P | VM_U | VM_W | VM_NX)) {
+			*err = "cannot map a file page below 4 GiB";
+			return false;
+		}
+	}
+	c->range[c->ranges].start = va;
+	c->range[c->ranges].end = end;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
+	c->ranges++;
+	c->user32 = true;
+	return true;
+}
+
 /* ---- the typed program pointer (see up.h) ---- */
 
 bool up_range_ok(const struct cup *c, struct up p, size_t len, bool write)

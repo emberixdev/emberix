@@ -32,6 +32,10 @@
  * 64 GiB). A Cup's user pages therefore hang off a PML4 entry of their own, created with U=1,
  * instead of sharing slot 0 with the identity map and inheriting its U=0. That was the
  * 0.4.3-m4 #PF: the page was present, but the walk hit a U=0 PML4 entry on the way to it. */
+/* The highest address a 32-bit program can name. Its pages have to live below this, which is
+ * where the kernel's identity map lives too - the private walk in vmm_map_private is what lets
+ * both exist at once. */
+#define USER32_LIMIT   0x0000000100000000ULL
 #define USER_BASE      0x0000008000000000ULL
 #define USER_STACK_TOP (USER_BASE + 0x00100000ULL) /* 1 MiB into the Cup's space */
 
@@ -51,6 +55,7 @@ struct cup {
 	int64_t exit_code;                    /* what ExitProcess (or the ELF's exit) was given */
 	uint64_t calls, routed, synthesized, denied;
 	struct msgq msgs;                     /* the window messages waiting for this program */
+	bool user32;                          /* a 32-bit program: pages below 4 GiB */
 	bool waiting_msg;                     /* a thread is blocked in cup_wait_msg */
 	struct cup_range range[CUP_MAX_RANGES];
 	unsigned ranges;
@@ -74,6 +79,10 @@ bool cup_load_pe(struct cup *c, const void *blob, size_t size, const char **err)
 
 /* Map part of a file into a Cup's space, filling each page from the file through pmm_p2v. */
 bool cup_map_file_range(struct cup *c, int node, uint64_t va, size_t len, const char **err);
+
+/* The same, for a 32-bit program: below 4 GiB, where the kernel's identity map also lives, so
+ * every table on the way down is a private copy. Refuses, by name, a range that does not fit. */
+bool cup_map_file_range_low(struct cup *c, int node, uint64_t va, size_t len, const char **err);
 /* Creates the thread, enters ring 3 on it, and returns: the caller keeps running while the
  * program does. The desktop uses this so a .exe does not freeze it. */
 void cup_start(struct cup *c);

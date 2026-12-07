@@ -32,6 +32,9 @@ bool vmm_new_space(struct vmm_space *s);
  * PDPT for slot 0 so a Cup's own pages never land in the kernel's tables or another Cup's. */
 bool vmm_clone_kernel_mapping(struct vmm_space *s);
 bool vmm_map(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags);        /* 4 KiB */
+/* The same, but every shared table on the way down is copied first: for a Cup's page that has to
+ * live in a range the kernel also maps. */
+bool vmm_map_private(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags);
 bool vmm_map_huge(struct vmm_space *s, uint64_t va, uint64_t pa, uint64_t flags);   /* 2 MiB */
 bool vmm_unmap(struct vmm_space *s, uint64_t va);                                    /* 4 KiB only */
 bool vmm_translate(const struct vmm_space *s, uint64_t va, uint64_t *pa, uint64_t *flags);

@@ -1092,6 +1092,70 @@ bool bringup_drivers(void)
 						}
 					}
 				}
+				/* Step 3: a 32-bit program's pages, below 4 GiB where the kernel's
+				 * identity map lives. One mapping that fits, and one that does not, so
+				 * the refusal is exercised rather than assumed. */
+				if (got_http) {
+					int lnode = vfs_find("/Home/firefox.exe");
+					struct cup lc;
+					const char *lerr = "";
+					if (!cup_create(&lc, "lowmap-probe", NULL, NULL, 0)) {
+						kprintf("       exe: the low-mapping probe could not make a Cup\n");
+					} else if (!cup_map_file_range_low(&lc, lnode, 0x00400000, 16 * PAGE_SIZE,
+									  &lerr)) {
+						console_set_color(COL_WARN, COL_BG);
+						kprintf("       exe: the low mapping failed: %s\n", lerr);
+						console_set_color(COL_FG, COL_BG);
+					} else {
+						uint64_t lpa = 0, lfl = 0, kpa = 0, kfl = 0;
+						const struct vmm_space *ks = vmm_kernel_space();
+						bool cup_ok = vmm_translate(&lc.space, 0x00400000, &lpa, &lfl);
+						bool kern_ok = ks && vmm_translate(ks, 0x00400000, &kpa, &kfl);
+						OK("Exe: 16 pages mapped at 0x400000 for a 32-bit Cup, the Cup sees"
+						   " %s with U=%s, and the kernel still sees %#llx with U=%s\n",
+						   cup_ok ? "its own page" : "NOTHING",
+						   (lfl & VM_U) ? "yes" : "no",
+						   (unsigned long long)(kern_ok ? kpa : 0),
+						   (kfl & VM_U) ? "yes" : "no");
+					}
+					/* the boundary, from both sides: 16 pages at 0xFFFF0000 end
+					 * exactly at 4 GiB and must be allowed; one page more must not. */
+					{
+						const char *oerr = "";
+						if (cup_map_file_range_low(&lc, lnode, 0xFFFF0000ULL,
+									   16 * PAGE_SIZE, &oerr))
+							OK("Exe: 16 pages at 0xFFFF0000 end exactly at 4 GiB and"
+							   " were mapped\n");
+						else
+							kprintf("       exe: the exact fit at 4 GiB was"
+								" refused: %s\n", oerr);
+					}
+					{
+						const char *oerr = "";
+						if (cup_map_file_range_low(&lc, lnode, 0xFFFF0000ULL,
+									   17 * PAGE_SIZE, &oerr)) {
+							console_set_color(COL_BAD, COL_BG);
+							kprintf("       exe: an image past 4 GiB was MAPPED, not"
+								" refused\n");
+							console_set_color(COL_FG, COL_BG);
+						} else {
+							OK("Exe: an image that does not fit below 4 GiB was"
+							   " refused: %s\n", oerr);
+						}
+					}
+					{
+						const char *oerr = "";
+						if (cup_map_file_range_low(&lc, lnode, 0,
+									   PAGE_SIZE, &oerr)) {
+							console_set_color(COL_BAD, COL_BG);
+							kprintf("       exe: the null page was MAPPED, not"
+								" refused\n");
+							console_set_color(COL_FG, COL_BG);
+						} else {
+							OK("Exe: the null page was refused: %s\n", oerr);
+						}
+					}
+				}
 				kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
 					" bad %u, snd_una %#x snd_nxt %#x rcv_nxt %#x wnd %u rx %u\n",
 					(unsigned)ni.tcp.state, ni.tcp.sent, ni.tcp.recd,

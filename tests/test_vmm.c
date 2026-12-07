@@ -46,6 +46,31 @@ int main(void)
 	CHECK(before.free_pages - after.free_pages < 40);
 
 	uint64_t pa, fl;
+	/* A Cup's page inside the low 4 GiB, where the kernel's identity map lives. The mapping
+	 * has to split the kernel's 2 MiB page in the Cup's own copy of the table and leave the
+	 * kernel's tables untouched - that is what makes a 32-bit program's address space possible
+	 * without giving the kernel a view of memory a program can change. */
+	{
+		struct vmm_space cup;
+		CHECK(vmm_new_space(&cup));
+		vmm_set_kernel_space(&sp);
+		CHECK(vmm_clone_kernel_mapping(&cup));
+		uint64_t kpa = 0, kfl = 0;
+		CHECK(vmm_translate(&sp, 0x400000, &kpa, &kfl));      /* the kernel: identity, 2 MiB */
+		CHECK(kpa == 0x400000 && (kfl & VM_P) && !(kfl & VM_U));
+		uint64_t frame = pmm_alloc_zero(0);
+		CHECK(frame != 0);
+		CHECK(vmm_map_private(&cup, 0x400000, frame, VM_P | VM_U | VM_W | VM_NX));
+		uint64_t cpa = 0, cfl = 0;
+		CHECK(vmm_translate(&cup, 0x400000, &cpa, &cfl));
+		CHECK(cpa == frame && (cfl & VM_U));
+		/* the kernel's own view is unchanged: still the identity map, still a huge page */
+		CHECK(vmm_translate(&sp, 0x400000, &kpa, &kfl));
+		CHECK(kpa == 0x400000 && (kfl & VM_P) && !(kfl & VM_U));
+		/* and the neighbours in the split table are the same frames the kernel had */
+		uint64_t npa = 0, nfl = 0;
+		CHECK(vmm_translate(&cup, 0x401000, &npa, &nfl) && npa == 0x401000);
+	}
 	CHECK(!vmm_translate(&sp, 0, &pa, &fl));              /* null page unmapped */
 	CHECK(!vmm_translate(&sp, 0xFFF, &pa, &fl));
 	CHECK(vmm_translate(&sp, 0x1000, &pa, &fl) && pa == 0x1000 && (fl & VM_W) && (fl & VM_NX));
