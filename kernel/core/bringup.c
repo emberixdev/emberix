@@ -1400,9 +1400,25 @@ bool bringup_drivers(void)
 								" pages\n");
 						} else {
 							uint8_t *gp2 = (uint8_t *)pmm_p2v(gpa);
-							gp2[0] = 0xCD;                /* int 0x80, by hand */
-							gp2[1] = 0x80;
-							gp2[2] = 0xFA;                /* cli */
+							/* the entry the kernel writes for this Cup, then a
+							 * call to it, then cli so the Cup ends and the
+							 * counters can be read */
+							{
+								const char *gerr = "";
+								if (!cup_place_gate32(&g32, &gerr))
+									kprintf("       exe: the 32-bit gate"
+										" page: %s\n", gerr);
+							}
+							win32_gate_cup(&g32);
+							uint64_t s0 = w32_gate_thunk32("kernel32.dll", 12,
+										       "GetACP", 6);
+							gp2[0] = 0xE8;                /* call rel32 */
+							int32_t rel = (int32_t)(s0 - (0x00500000u + 5u));
+							memcpy(gp2 + 1, &rel, 4);
+							gp2[5] = 0xFA;                /* cli */
+							if (!s0)
+								kprintf("       exe: no 32-bit entry was"
+									" written\n");
 							g32.entry = 0x00500000;
 							g32.stack_top = 0x00501000 + PAGE_SIZE - 16;
 							g32.user32 = true;
@@ -1415,12 +1431,13 @@ bool bringup_drivers(void)
 							while (cup_running(&g32) && net_ms() < guntil)
 								;
 							w32_gate_compat_counts(&ga, &gp, &gb);
-							if (!cup_running(&g32) && gp > 0)
-								OK("Exe: the 32-bit gate was reached from a"
-								   " 32-bit Cup and refused the hand-made call:"
-								   " %u accepted, %u refused outside the gate page,"
-								   " %u refused for bytes the kernel did not write\n",
-								   ga, gp, gb);
+							if (!cup_running(&g32) && ga > 0)
+								OK("Exe: a 32-bit Cup called an entry the kernel"
+								   " wrote and the gate came back: %u accepted,"
+								   " %u refused outside the gate page, %u refused"
+								   " for bytes the kernel did not write; entry at"
+								   " %#llx\n", ga, gp, gb,
+								   (unsigned long long)s0);
 							else
 								kprintf("       exe: the 32-bit gate's refusal"
 									" count is wrong: running %s, %u accepted,"

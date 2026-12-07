@@ -289,6 +289,47 @@ static bool map_segment(struct cup *c, const struct elf_image *img, const struct
 	return true;
 }
 
+/*
+ * The gate page for a 32-bit Cup, placed below 4 GiB because that is the only place a 32-bit
+ * program can call it. A Cup is created before its program is known to be 32-bit, so this is a
+ * second step rather than a branch in cup_create: the same pages, the same flags, one address.
+ */
+bool cup_place_gate32(struct cup *c, const char **err)
+{
+	const char *dummy = "";
+	if (!err)
+		err = &dummy;
+	if (!c) {
+		*err = "no Cup";
+		return false;
+	}
+	uint64_t pages = ((uint64_t)CUP_GATE_SLOTS * CUP_GATE_STRIDE + PAGE_SIZE - 1) / PAGE_SIZE;
+	uint64_t bottom = CUP_GATE32_VA;
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	for (uint64_t va = bottom; va < bottom + pages * PAGE_SIZE; va += PAGE_SIZE) {
+		uint64_t gp = pmm_alloc_zero(0);
+		if (!gp) {
+			*err = "out of memory for the gate's entries";
+			return false;
+		}
+		if (!vmm_map_private(&c->space, va, gp, VM_P | VM_U)) {
+			*err = "cannot map a gate page below 4 GiB";
+			return false;
+		}
+	}
+	c->range[c->ranges].start = bottom;
+	c->range[c->ranges].end = bottom + pages * PAGE_SIZE;
+	c->range[c->ranges].flags = VM_P | VM_U;
+	c->ranges++;
+	c->gate_va = bottom;
+	c->gate_slots = CUP_GATE_SLOTS;
+	c->user32 = true;
+	return true;
+}
+
 /* One page of stack, just below USER_STACK_TOP, with a hole under it. Shared by the ELF and
  * the PE loader: a Cup's stack is a Cup's stack, whatever kind of program asked for it. */
 static bool map_stack(struct cup *c, const char **err)
@@ -384,7 +425,10 @@ static bool map_stack(struct cup *c, const char **err)
 	 * number from the RIP a syscall came from, so this page is the thing a program cannot forge:
 	 * an entry it did not import has no slot, and a number in a register buys nothing. */
 	uint64_t gate_pages = ((uint64_t)CUP_GATE_SLOTS * CUP_GATE_STRIDE + PAGE_SIZE - 1) / PAGE_SIZE;
-	uint64_t gate_top = heap_bottom;
+	/* Where the entries live. A 32-bit program can only call what is below 4 GiB, so a user32
+	 * Cup's page goes there instead of under the heap; one address, well clear of the image at
+	 * 0x400000 and of the low mappings the loader makes. */
+	uint64_t gate_top = c->user32 ? (0x70000000ULL + gate_pages * PAGE_SIZE) : heap_bottom;
 	uint64_t gate_bottom = gate_top - gate_pages * PAGE_SIZE;
 	for (uint64_t va = gate_bottom; va < gate_top; va += PAGE_SIZE) {
 		uint64_t gp = pmm_alloc_zero(0);

@@ -93,6 +93,10 @@ void win32_gate_sites_print(void);
 struct compat_frame;
 uint64_t w32_gate_compat(struct compat_frame *f);
 void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes);
+/* Why the last 32-bit entry was refused: see the codes in win32.c. 0 means it was accepted. */
+unsigned w32_gate_compat_why(void);
+/* Write one 32-bit entry into the Cup's gate page; its address, or 0. */
+uint64_t w32_gate_thunk32(const char *module, size_t mod_len, const char *fn, size_t fn_len);
 bool win32_type(unsigned ch);
 
 /* What each import of the personality becomes: the note for a name, and the whole table for the

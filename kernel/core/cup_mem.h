@@ -38,6 +38,8 @@
  */
 #define CUP_GATE_SLOTS  192
 #define CUP_GATE_STRIDE 64
+/* Where a 32-bit Cup's gate page goes: below 4 GiB, clear of the image at 0x400000. */
+#define CUP_GATE32_VA 0x70000000ULL
 
 struct cup_heap_block {
 	uint32_t off;              /* offset from the heap's base */

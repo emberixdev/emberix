@@ -3787,6 +3787,16 @@ struct compat_frame {
 };
 
 static unsigned gate32_accepted, gate32_refused_page, gate32_refused_bytes;
+/* Which check refused the last 32-bit entry: a refusal has to name itself, or the count is a
+ * number with no cause. 1 no Cup, 2 not the gate's Cup, 3 not user32, 4 no gate page,
+ * 5 the frame is not 32-bit, 6 the EIP is not after an int 0x80 in the page, 7 no window,
+ * 8 the bytes are not the kernel's. */
+static unsigned gate32_why;
+
+unsigned w32_gate_compat_why(void)
+{
+	return gate32_why;
+}
 
 /* The bytes of one 32-bit entry. `int 0x80` then `ret`: the return value is in eax, because a
  * compat-mode interrupt does not save the general registers, so what the handler leaves in rax is
@@ -3802,24 +3812,76 @@ static size_t gate_entry32_bytes(uint8_t *code, size_t cap)
 	return 3;
 }
 
+/* Write one 32-bit entry and return its address. The binding is the slot: the entry is three
+ * bytes of code with no number in it, and the number the gate acts on comes from the slot the
+ * return EIP lands in, which is a slot the kernel wrote. */
+uint64_t w32_gate_thunk32(const char *module, size_t mod_len, const char *fn, size_t fn_len)
+{
+	char d[32], f[48];
+	if (!gate_cup || !gate_cup->gate_va || gate_slot_count >= gate_cup->gate_slots)
+		return 0;
+	if (mod_len == 0 || mod_len >= sizeof(d) || fn_len == 0 || fn_len >= sizeof(f))
+		return 0;
+	for (size_t i = 0; i < mod_len; i++)
+		d[i] = (module[i] >= 'A' && module[i] <= 'Z') ? (char)(module[i] + 32) : module[i];
+	d[mod_len] = '\0';
+	memcpy(f, fn, fn_len);
+	f[fn_len] = '\0';
+	unsigned idx = gate_index(d, f);
+	if (!idx)
+		return 0;
+	uint8_t code[GATE_STRIDE];
+	if (!gate_entry32_bytes(code, sizeof code))
+		return 0;
+	unsigned slot = gate_slot_count;
+	uint64_t va = gate_cup->gate_va + (uint64_t)slot * GATE_STRIDE;
+	uint8_t *p = vmm_window(&gate_cup->space, va, NULL);
+	if (!p)
+		return 0;
+	memcpy(p, code, sizeof code);
+	gate_slot_sel[slot] = idx;
+	gate_slot_disp[slot] = false;
+	gate_slot_count++;
+	return va;
+}
+
 uint64_t w32_gate_compat(struct compat_frame *f)
 {
 	struct cup *c = cup_current();
-	if (!c || c != gate_cup || !c->user32 || !c->gate_va) {
+	if (!c) {
+		gate32_why = 1;
+		gate32_refused_page++;
+		return 0;
+	}
+	if (c != gate_cup) {
+		gate32_why = 2;
+		gate32_refused_page++;
+		return 0;
+	}
+	if (!c->user32) {
+		gate32_why = 3;
+		gate32_refused_page++;
+		return 0;
+	}
+	if (!c->gate_va) {
+		gate32_why = 4;
 		gate32_refused_page++;
 		return 0;
 	}
 	if (f->cs != SEL_USER_CS32_3) {           /* the frame must be a 32-bit program's */
+		gate32_why = 5;
 		gate32_refused_page++;
 		return 0;
 	}
 	if (f->eip < 2) {
+		gate32_why = 6;
 		gate32_refused_page++;
 		return 0;
 	}
 	uint64_t at = (uint64_t)f->eip - 2;
 	uint64_t end = c->gate_va + (uint64_t)gate_slot_count * GATE_STRIDE;
 	if (at < c->gate_va || at >= end) {
+		gate32_why = 6;
 		gate32_refused_page++;
 		return 0;
 	}
@@ -3830,14 +3892,17 @@ uint64_t w32_gate_compat(struct compat_frame *f)
 	}
 	uint8_t *p = vmm_window(&c->space, at, NULL);
 	if (!p) {
+		gate32_why = 7;
 		gate32_refused_page++;
 		return 0;
 	}
 	memcpy(have, p, sizeof have);
 	if (memcmp(want, have, sizeof have) != 0) {
+		gate32_why = 8;
 		gate32_refused_bytes++;
 		return 0;
 	}
+	gate32_why = 0;
 	gate32_accepted++;
 	return 0;
 }

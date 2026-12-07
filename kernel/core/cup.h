@@ -99,6 +99,8 @@ bool cup_map_file_at(struct cup *c, int node, uint64_t va, size_t foff, size_t l
                      uint64_t flags, const char **err);
 /* Record a range the Cup's pages cover. False when the Cup has no room left to record it. */
 bool cup_add_range(struct cup *c, uint64_t start, uint64_t end, uint64_t flags);
+/* Put a 32-bit Cup's gate page below 4 GiB, where a 32-bit program can call it. */
+bool cup_place_gate32(struct cup *c, const char **err);
 /* Creates the thread, enters ring 3 on it, and returns: the caller keeps running while the
  * program does. The desktop uses this so a .exe does not freeze it. */
 void cup_start(struct cup *c);
