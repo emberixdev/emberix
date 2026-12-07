@@ -204,7 +204,7 @@ int main(void)
 		CHECK(win32_run(builtin_testapi2, builtin_testapi2_size, &rb));
 		CHECK(rb.ran);
 		CHECK(rb.denied == 0);
-		CHECK(rb.imports == 15);
+		CHECK(rb.imports == 16);
 		CHECK(rb.exit_code == 0);
 
 		/* the paths, environment and version half, in its own program again */
