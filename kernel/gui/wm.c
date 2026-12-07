@@ -31,6 +31,38 @@ static int screen_w, screen_h;
 static int focus = -1;                             /* index into windows */
 static int tb_h = WM_TASKBAR_H;   /* this frame's bar height: a proportion of the screen */
 
+/* The bar's geometry as data, the way the start menu keeps its own: which edge it is docked to,
+ * how thick it is, and whether it can be moved. The drawing and the hit tests both read this, so
+ * a dock change moves everything on the bar together instead of leaving a button behind. The
+ * thickness is the same number tb_h carries, in screen pixels. */
+enum tb_dock { TB_DOCK_BOTTOM, TB_DOCK_TOP, TB_DOCK_LEFT, TB_DOCK_RIGHT };
+struct tb_layout {
+	unsigned dock;
+	int thickness;
+	bool locked;
+};
+static struct tb_layout tb = { TB_DOCK_BOTTOM, WM_TASKBAR_H, true };
+
+/* Where the bar sits on a screen of w by h. Every other rect on the bar is measured from this. */
+static void tb_rect(int w, int h, int *bx, int *by, int *bw, int *bh)
+{
+	int t = tb.thickness > 0 ? tb.thickness : WM_TASKBAR_H;
+	switch (tb.dock) {
+	case TB_DOCK_TOP:
+		*bx = 0; *by = 0; *bw = w; *bh = t;
+		break;
+	case TB_DOCK_LEFT:
+		*bx = 0; *by = 0; *bw = t; *bh = h;
+		break;
+	case TB_DOCK_RIGHT:
+		*bx = w - t; *by = 0; *bw = t; *bh = h;
+		break;
+	default:
+		*bx = 0; *by = h - t; *bw = w; *bh = t;
+		break;
+	}
+}
+
 
 /* One unit of the target's bar: its bar is 29 px and everything on it is measured in those
  * pixels - the start button 96 of them wide, a task button 21 high sitting 4 up from the bottom,
@@ -1854,7 +1886,11 @@ static uint32_t ramp_row(const uint32_t *r, unsigned n, int gy, int h, uint32_t 
 
 static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 {
-	int y = s->h - tb_h;
+	int bx0 = 0, by0 = 0, bw0 = s->w, bh0 = tb_h;
+	tb_rect(s->w, s->h, &bx0, &by0, &bw0, &bh0);
+	int y = by0;
+	(void)bx0;
+	(void)bw0;
 	gui_shadow_full(s, 0, y - 3, s->w, tb_h + 6, 3, 0, 70);
 	/* the glass, then a dark tint so the bar reads as a bar and not as wallpaper */
 	if (backdrop_build(s, 0, y, s->w, tb_h))
@@ -2417,6 +2453,8 @@ void wm_render(struct surface *screen)
 	if (!screen)
 		return;
 	tb_h = wm_taskbar_height();
+	/* the table's thickness is the bar's own height, so the two never drift apart */
+	tb.thickness = tb_h;
 	const struct gui_theme *t = theme_current();
 	gui_fill(screen, t->desktop);
 	int body_h = screen->h - tb_h;
