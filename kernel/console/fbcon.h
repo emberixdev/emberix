@@ -31,5 +31,8 @@ bool fbcon_restore(struct fbcon_saved *s);
  * rows left. 0 restores the whole screen. */
 unsigned fbcon_set_top(unsigned px);
 unsigned fbcon_rows(void);
+/* The grid's width and height in cells, for anything that has to map a pixel to a cell. */
+unsigned fbcon_cols(void);
+void fbcon_cell_put(unsigned col, unsigned row, char ch, uint32_t fg_rgb, uint32_t bg_rgb);
 unsigned fbcon_top(void);
 #endif

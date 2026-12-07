@@ -319,3 +319,23 @@ void fbcon_putc(char c)
 	if (fb.cy >= fb.rows)
 		scroll();
 }
+
+/* One cell, written into the store and drawn: the console area still has one writer, and this is
+ * part of it. The chooser needs it for a pointer that is a cell rather than a poke at pixels. */
+void fbcon_cell_put(unsigned col, unsigned row, char ch, uint32_t fg_rgb, uint32_t bg_rgb)
+{
+	if (!fb.active || !cells_reserve(fb.cols, fb.rows) || !cells)
+		return;
+	if (col >= fb.cols || row >= fb.rows)
+		return;
+	uint32_t ofg = fb.fg, obg = fb.bg;
+	fb.fg = pack(fg_rgb);
+	fb.bg = pack(bg_rgb);
+	unsigned id = pal_use();
+	cells[(size_t)row * fb.cols + col] = (uint16_t)((id << 8) | (uint8_t)ch);
+	draw_glyph_in(col, row, ch, fb.fg, fb.bg);
+	fb.fg = ofg;
+	fb.bg = obg;
+}
+
+unsigned fbcon_cols(void) { return fb.cols; }

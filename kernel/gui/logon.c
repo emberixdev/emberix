@@ -1,0 +1,186 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The logon screen.
+ *
+ * It is a chooser. There is no password, no hash and no salt here, because this machine has one
+ * kernel, one filesystem and no isolation between the people who use it - a password would be a
+ * pause and a promise it cannot keep. The screen says so out loud rather than letting the shape of
+ * a logon imply otherwise.
+ *
+ * It carries its own hint line for the same reason the band carries Ctrl+Alt+F10: this is the one
+ * screen where the person may be sitting at a machine whose mouse and arrows do nothing, and an
+ * escape hatch nobody knows about is not an escape hatch.
+ */
+#include <kernel.h>
+#include "../console/fbcon.h"
+#include "../core/profile.h"
+#include "../arch/x86_64/cpu.h"
+#include "../drivers/i8042.h"
+#include "kbd.h"
+#include "logon.h"
+#include "mouse.h"
+
+#define LOGON_FG 0xE8E8E8u
+#define LOGON_BG 0x101820u
+#define LOGON_SEL_FG 0xFFFFFFu
+#define LOGON_SEL_BG 0x1F6FB2u
+#define LOGON_DIM 0x9AA4AEu
+
+static struct kbd_state ks;
+static struct mouse_state ms;
+static int sel;
+static int width, height;
+
+static void line(uint32_t fg, uint32_t bg, const char *s)
+{
+	fbcon_set_color(fg, bg);
+	while (*s)
+		fbcon_putc(*s++);
+	fbcon_putc('\n');
+}
+
+static void draw(void)
+{
+	fbcon_set_top(0);
+	fbcon_set_color(LOGON_FG, LOGON_BG);
+	fbcon_clear();
+	line(LOGON_FG, LOGON_BG, "");
+	line(LOGON_FG, LOGON_BG, "  Emberix 0.5.29-m5");
+	line(LOGON_DIM, LOGON_BG, "  Choose a profile");
+	line(LOGON_FG, LOGON_BG, "");
+	for (unsigned i = 0; i < eb_profile_count(); i++) {
+		const struct eb_profile *p = eb_profile_at(i);
+		char row[64];
+		ksnprintf(row, sizeof row, "   %u. %s%s", i + 1, p->name,
+			  p->admin ? "  (may change settings)" : "");
+		if ((int)i == sel) {
+			/* The selected row is a filled band, not a marker: on a screen with no
+			 * pointer, that is what a person can see from across a room. */
+			char pad[80];
+			ksnprintf(pad, sizeof pad, "%-70s", row);
+			line(LOGON_SEL_FG, LOGON_SEL_BG, pad);
+		} else {
+			line(LOGON_FG, LOGON_BG, row);
+		}
+	}
+	line(LOGON_FG, LOGON_BG, "");
+	line(LOGON_DIM, LOGON_BG, "  Enter select  |  1-9 choose  |  Esc continue");
+	line(LOGON_FG, LOGON_BG, "");
+	line(LOGON_DIM, LOGON_BG, "  This screen does not protect anything. It chooses a name.");
+}
+
+/* The pointer is a cell, not pixels: the console area has exactly one writer, and a cursor that
+ * poked the framebuffer directly would be the second one. */
+static void draw_pointer(void)
+{
+	unsigned cols = fbcon_cols(), rows = fbcon_rows();
+	if (!cols || !rows || width <= 0 || height <= 0)
+		return;
+	unsigned col = (unsigned)ms.x * cols / (unsigned)width;
+	unsigned row = (unsigned)ms.y * rows / (unsigned)height;
+	fbcon_cell_put(col, row, '+', LOGON_SEL_FG, LOGON_SEL_BG);
+}
+
+static bool done;
+static bool dirty;
+
+static bool on_key(const struct kbd_event *ev, void *ctx)
+{
+	(void)ctx;
+	if (ev->special == KBD_UP) {
+		if (sel > 0)
+			sel--;
+		dirty = true;
+	} else if (ev->special == KBD_DOWN) {
+		if (sel + 1 < (int)eb_profile_count())
+			sel++;
+		dirty = true;
+	} else if (ev->special == KBD_TAB) {
+		sel = (sel + 1) % (int)eb_profile_count();
+		dirty = true;
+	} else if (ev->special == KBD_ESC) {
+		sel = 0;                     /* one scancode, no modifier, no layout */
+		done = true;
+		return false;
+	} else if (ev->special == KBD_ENTER) {
+		done = true;
+		return false;
+	} else if (ev->special == KBD_NONE && ev->ch >= '1' && ev->ch <= '9') {
+		unsigned pick = (unsigned)(ev->ch - '1');
+		if (pick < eb_profile_count()) {
+			sel = (int)pick;
+			dirty = true;
+			done = true;
+			return false;
+		}
+	}
+	return true;
+}
+
+static uint8_t lport_status(void *ctx) { (void)ctx; return inb(0x64); }
+static uint8_t lport_read(void *ctx) { (void)ctx; return inb(0x60); }
+
+/* A click on a row chooses it. The profile rows start four text rows below the top of the grid. */
+static void click(void)
+{
+	unsigned rows = fbcon_rows();
+	if (!rows || height <= 0)
+		return;
+	unsigned row = (unsigned)ms.y * rows / (unsigned)height;
+	if (row < 5 || row >= 5 + eb_profile_count())
+		return;
+	sel = (int)(row - 5);
+	done = true;
+}
+
+int logon_run(void)
+{
+	int w = 0, h = 0, pitch = 0;
+	if (!fbcon_active() || !fbcon_framebuffer(&w, &h, &pitch) || w < 320 || h < 200)
+		return -1;
+	width = w;
+	height = h;
+	kbd_state_init(&ks);
+	mouse_init(&ms, w, h);
+	sel = (int)eb_profile_current();
+	if (sel < 0 || sel >= (int)eb_profile_count())
+		sel = 0;
+	done = false;
+	draw();
+	draw_pointer();
+	const struct kbd_port port = { lport_status, lport_read, NULL };
+	while (!done) {
+		/* Both paths: the controller may be delivering into the interrupt rings or answering
+		 * the port directly, depending on how it was opened. */
+		while (!done && i8042_key_pending()) {
+			struct kbd_event ev;
+			if (kbd_decode(&ks, i8042_key_pop(), &ev))
+				on_key(&ev, NULL);
+		}
+		while (i8042_mouse_pending()) {
+			if (mouse_packet(&ms, i8042_mouse_pop())) {
+				click();
+				dirty = true;
+			}
+		}
+		if (done)
+			break;
+		unsigned got = kbd_pump(&ks, &port, KBD_PUMP_BUDGET, on_key, NULL);
+		if (got == 0) {
+			uint8_t st = inb(0x64);
+			if ((st & 0x21) == 0x21) {         /* a byte is waiting and it is the mouse's */
+				if (mouse_packet(&ms, inb(0x60))) {
+					click();
+					dirty = true;
+				}
+			}
+		}
+		if (dirty && !done) {
+			dirty = false;
+			draw();
+			draw_pointer();
+		}
+	}
+	(void)eb_profile_choose((unsigned)sel);
+	return sel;
+}

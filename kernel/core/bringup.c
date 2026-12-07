@@ -16,6 +16,7 @@
 #include "sched.h"
 #include "boot.h"
 #include "bringup.h"
+#include "../gui/logon.h"
 #include "../fs/vfs.h"
 #include "dll.h"
 #include "../fs/sysgen.h"
@@ -909,6 +910,14 @@ bool bringup_desktop(void)
 		return false;
 	}
 	OK("Desktop: running. Type in the shell, Tab switches windows, F10 comes back here\n");
+	{
+		int chosen = logon_run();
+		if (chosen >= 0)
+			kprintf("[ ok ] Logon: profile %u chosen; the chooser keeps nothing secret\n",
+				(unsigned)chosen);
+		else
+			kprintf("[skip] Logon: no framebuffer for the chooser\n");
+	}
 	desktop_run();
 	fbcon_clear();
 	OK("Desktop: left with F10, the text console is back\n");
