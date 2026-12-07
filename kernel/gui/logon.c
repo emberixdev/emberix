@@ -30,6 +30,8 @@ static struct kbd_state ks;
 static struct mouse_state ms;
 static int sel;
 static int width, height;
+static unsigned first_row;          /* the grid row the first profile sits on */
+static uint32_t mbytes, mpackets;   /* what the mouse path has actually delivered */
 
 static unsigned cols_now(void)
 {
@@ -64,8 +66,10 @@ static void draw(void)
 	/* Vertically centred too: twelve lines of block, so the first line is half the slack down. */
 	unsigned rows = fbcon_rows();
 	unsigned block = 12;
-	for (unsigned i = 0; rows > block && i < (rows - block) / 2; i++)
+	unsigned lead = 0;
+	for (unsigned i = 0; rows > block && i < (rows - block) / 2; i++, lead++)
 		centred(LOGON_FG, LOGON_BG, "");
+	first_row = lead + 4;          /* title, rule, "Choose a profile", blank */
 	centred(LOGON_FG, LOGON_BG, title);
 	centred(LOGON_DIM, LOGON_BG, rule);        /* the same shape the band uses under its title */
 	centred(LOGON_DIM, LOGON_BG, "Choose a profile");
@@ -156,16 +160,21 @@ static bool on_key(const struct kbd_event *ev, void *ctx)
 static uint8_t lport_status(void *ctx) { (void)ctx; return inb(0x64); }
 static uint8_t lport_read(void *ctx) { (void)ctx; return inb(0x60); }
 
-/* A click on a row chooses it. The profile rows start four text rows below the top of the grid. */
+/* A click on a row chooses it. The row it lands on is compared with the row the list was drawn
+ * on, so a change to the layout cannot silently move the click target - the constant 5 that used
+ * to be here was already wrong once the block was centred vertically. */
 static void click(void)
 {
 	unsigned rows = fbcon_rows();
+	if (!ms.left)                  /* a hover is not a click */
+		return;
 	if (!rows || height <= 0)
 		return;
-	unsigned row = (unsigned)ms.y * rows / (unsigned)height;
-	if (row < 5 || row >= 5 + eb_profile_count())
+	int hit = logon_row_at(ms.y, height, rows, first_row, eb_profile_count());
+	if (hit < 0)
 		return;
-	sel = (int)(row - 5);
+	sel = hit;
+	kprintf("[ ok ] Logon: click at %d,%d -> profile %d\n", ms.x, ms.y, sel);
 	done = true;
 }
 
@@ -203,6 +212,7 @@ int logon_run(void)
 	done = false;
 	draw();
 	const struct kbd_port port = { lport_status, lport_read, NULL };
+	uint32_t spins = 0;
 	while (!done) {
 		/* Both paths: the controller may be delivering into the interrupt rings or answering
 		 * the port directly, depending on how it was opened. */
@@ -212,7 +222,11 @@ int logon_run(void)
 				on_key(&ev, NULL);
 		}
 		while (i8042_mouse_pending()) {
+			if (!mbytes)
+				kprintf("[ ok ] Logon: first mouse byte arrived on the ring\n");
+			mbytes++;
 			if (mouse_packet(&ms, i8042_mouse_pop())) {
+				mpackets++;
 				click();
 				dirty = true;
 			}
@@ -223,7 +237,11 @@ int logon_run(void)
 		if (got == 0) {
 			uint8_t st = inb(0x64);
 			if ((st & 0x21) == 0x21) {         /* a byte is waiting and it is the mouse's */
+				if (!mbytes)
+					kprintf("[ ok ] Logon: first mouse byte read from the port\n");
+				mbytes++;
 				if (mouse_packet(&ms, inb(0x60))) {
+					mpackets++;
 					click();
 					dirty = true;
 				}
@@ -233,7 +251,12 @@ int logon_run(void)
 			dirty = false;
 			draw();
 		}
+		if ((++spins & 0xFFFF) == 0)
+			kprintf("[ .. ] Logon: pointer %d,%d left %d, %u bytes, %u packets, row %u\n",
+				ms.x, ms.y, ms.left, mbytes, mpackets, first_row);
 	}
+	kprintf("[ ok ] Logon: mouse %u bytes, %u packets, pointer %d,%d, row %u\n",
+		mbytes, mpackets, ms.x, ms.y, first_row);
 	(void)eb_profile_choose((unsigned)sel);
 	return sel;
 }

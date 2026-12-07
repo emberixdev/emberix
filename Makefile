@@ -566,6 +566,7 @@ SRC_test_demoptr := $(K)/core/elf.c
 SRC_test_usermap := $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/vmm.c
 SRC_test_sched  := $(K)/core/sched.c tests/schedstubs.c
 SRC_test_profile := $(K)/core/profile.c
+SRC_test_logon   := $(K)/core/profile.c $(K)/gui/mouse.c $(K)/gui/kbd.c
 SRC_test_keyroute := $(SRC_test_apps) $(K)/gui/keyroute.c
 SRC_test_e2e     := $(SRC_test_apps) $(K)/gui/keyroute.c
 SRC_test_vmmouse := $(K)/gui/vmmouse.c $(K)/gui/mouse.c
@@ -594,7 +595,7 @@ SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c
 SRC_test_vk     := $(SRC_test_gl) $(K)/gpu/vk.c
 TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm test_vmm test_heap \
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
-TESTNAMES := $(TESTNAMES) test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile
+TESTNAMES := $(TESTNAMES) test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile test_logon
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
 .SECONDEXPANSION:
 $(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h
