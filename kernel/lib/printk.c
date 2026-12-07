@@ -11,6 +11,17 @@ static bool panic_mode;
 
 void console_panic_takeover(void) { panic_mode = true; }
 
+/* Who owns the screen. The boot owns it while it is bringing the machine up, because a failure
+ * nobody can see is the worst outcome there is - so boot lines paint. The moment a screen that is
+ * not the log takes it (the chooser, the desktop, or a program's console) the kernel's own lines go
+ * to the log and nowhere else. This is a property of the console, not a rule for callers: a log
+ * line printed from anywhere, on any cadence, can no longer erase the screen a person is looking
+ * at. Only a panic takes it back, because a dead machine must say so on the screen it died on. */
+static bool boot_owns_screen = true;
+
+void console_screen_handoff(void) { boot_owns_screen = false; }
+void console_screen_reclaim(void) { boot_owns_screen = true; }
+
 static void con_put(char c, void *ctx)
 {
 	(void)ctx;
@@ -18,7 +29,8 @@ static void con_put(char c, void *ctx)
 	 * A message from the system must not paint over a program that owns the screen - no status
 	 * line, no warning, no popup. If something genuinely has to reach the person it waits until
 	 * the console is released; the console program decides what the person sees. */
-	if (!panic_mode && sparkgui_console_owned && sparkgui_console_owned()) {
+	if (!panic_mode &&
+	    (!boot_owns_screen || (sparkgui_console_owned && sparkgui_console_owned()))) {
 		serial_putc(c);
 		return;
 	}

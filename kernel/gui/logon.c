@@ -206,6 +206,8 @@ int logon_run(void)
 		kprintf("[ ok ] Logon: the mouse is live before the chooser draws (irq %s)\n",
 			irq ? "yes" : "no, polling");
 	}
+	/* From here the screen is the chooser's: kernel lines go to the serial log. */
+	console_screen_handoff();
 	sel = (int)eb_profile_current();
 	if (sel < 0 || sel >= (int)eb_profile_count())
 		sel = 0;

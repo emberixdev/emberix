@@ -23,6 +23,11 @@ int ksnprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 
 /* lib/printk.c */
 int kprintf(const char *fmt, ...) __printf(1, 2);
+
+/* The screen changes hands from the boot log to whatever is on it: after this the kernel's own
+ * lines go to the serial log only, until a panic reclaims the screen. */
+void console_screen_handoff(void);
+void console_screen_reclaim(void);
 int kvprintf(const char *fmt, va_list ap);
 
 /* console/console.c */

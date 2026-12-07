@@ -580,6 +580,8 @@ void desktop_run(void)
 			absptr.present ? "the backdoor refused absolute mode"
 				       : "no VMware backdoor on this machine");
 	desktop_render();
+	/* The desktop has painted over the log: from here the kernel's lines are the log's alone. */
+	console_screen_handoff();
 	const struct kbd_port polled_port = { port_status, port_read, NULL };
 	const struct kbd_port irq_key = { irq_key_status, irq_key_read, NULL };
 	const struct kbd_port irq_mouse = { irq_mouse_status, irq_mouse_read, NULL };
