@@ -94,6 +94,10 @@ int main(int argc, char **argv)
 	bool games = !strcmp(scene, "games");
 	bool run_exe = !strcmp(scene, "exe");
 	bool start_menu = !strcmp(scene, "start");
+	/* the same menu with the pointer resting on a row, so the hover state is on screen */
+	bool hover_scene = !strcmp(scene, "starthover");
+	if (hover_scene)
+		start_menu = true;
 	bool mines = !strcmp(scene, "mines");
 	bool desk_scene = !strcmp(scene, "desk");
 	bool files_scene = !strcmp(scene, "files");
@@ -719,7 +723,11 @@ int main(int argc, char **argv)
 	wm_cursor_show(!(desk_scene || files_scene || shell_scene || brand_scene || start_menu ||
 			 mines));
 	wm_mouse_move(430, 180);
-	if (start_menu) {
+	if (hover_scene) {
+		startmenu_open();
+		wm_cursor_show(true);
+		wm_mouse_move(300, 414);   /* over Settings, three rows into the right pane */
+	} else if (start_menu) {
 		/* the Start menu open, three rows down, the way a person leaves it mid-reach. It is
 		 * opened last so it is on top, the way it is when a person actually clicks Start. */
 		startmenu_open();
