@@ -722,14 +722,28 @@ static void check_console(struct smoke_report *r)
 		    "one owner, a second Cup refused, the band drawn above the grid, the screen "
 		    "changed when the console painted, text written, a key in and out, whole screen "
 		    "given back, screen unchanged afterwards");
-	else
-		add(r, "console", SMOKE_FAIL,
-		    "console rules: owner %u, second %s, band %s, screen changed %s, write %s, "
-		    "key %s, release %s, screen clean %s",
-		    sparkgui_console_owner(), refused ? "refused" : "ALLOWED",
-		    band ? "ok" : "MISSING", painted ? "ok" : "NO CHANGE IN THE PIXELS",
-		    wrote ? "ok" : "failed", keyed ? "ok" : "failed",
-		    back ? "ok" : "failed", clean ? "ok" : "CHANGED");
+	else {
+		/* Name only what failed: a line that lists eight things and gets cut at the console
+		 * width tells a reader nothing about which one broke. */
+		char why[96];
+		why[0] = 0;
+#define NOTE(cond, text) \
+		if (!(cond)) { \
+			size_t have = strlen(why); \
+			ksnprintf(why + have, sizeof(why) - have, "%s%s", have ? ", " : "", text); \
+		}
+		NOTE(h > 0, "no console");
+		NOTE(one, "owner not set");
+		NOTE(refused, "a second Cup was allowed");
+		NOTE(band, "no band");
+		NOTE(painted, "the pixels did not change");
+		NOTE(wrote, "no write");
+		NOTE(keyed, "no key");
+		NOTE(back, "no release");
+		NOTE(clean, "the screen changed afterwards");
+#undef NOTE
+		add(r, "console", SMOKE_FAIL, "console rules failed: %s", why);
+	}
 #endif
 }
 
