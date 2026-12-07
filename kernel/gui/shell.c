@@ -42,6 +42,10 @@ static int hist_back = -1;      /* -1: editing a fresh line; 0: the newest entry
 
 /* One table for three jobs: what 'help' prints, what Tab completes, and what 'help <command>'
  * explains. A command that is not in here is not a command. */
+/* The loader's probes: off by default, turned on with `debug on`. Defined here because the command
+ * that sets it lives here, and this file is in every build that has a console. */
+bool kernel_debug;
+
 struct shell_cmd {
 	const char *name;
 	const char *args;
@@ -59,6 +63,7 @@ static const struct shell_cmd commands[] = {
 	{ "gl", "[pause]", "open the software rasteriser: a turning, depth-tested cube" },
 	{ "vk", "[pause]", "open the Vulkan shape: pipelines, a descriptor set, a command buffer, a fence" },
 	{ "net", "[irq on|off]", "the network card, and the receive vector switch (off by default)" },
+	{ "debug", "[on|off]", "the loader's ring-3 probes: where a program entered, the bytes at its entry" },
 	{ "disk", "", "the ATA disks found, and the first sector of each" },
 	{ "mount", "[disk folder]", "put a FAT volume on a folder; 'mount' alone lists them" },
 	{ "personality", "[name]", "which Windows this system is: win32 (default), win32-7, winxp" },
@@ -2107,6 +2112,17 @@ static void exec_one(const char *line)
 			     sr.line[i].detail);
 		if (!capturing)
 			smoke_show(&sr);
+	} else if (!strcmp(cmd, "debug")) {
+		const char *what = argc > 1 ? arg[1] : NULL;
+		if (what && !strcmp(what, "on"))
+			kernel_debug = true;
+		else if (what && !strcmp(what, "off"))
+			kernel_debug = false;
+		else if (what && what[0]) {
+			out("debug [on|off]: on shows the loader's probes, off hides them");
+			return;
+		}
+		outf("Debug probes: %s", kernel_debug ? "on" : "off");
 	} else if (!strcmp(cmd, "net")) {
 		cmd_net(argc > 1 ? arg[1] : NULL, argc > 2 ? arg[2] : NULL);
 	} else if (!strcmp(cmd, "disk")) {

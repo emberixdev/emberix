@@ -24,6 +24,13 @@ int ksnprintf(char *buf, size_t size, const char *fmt, ...) __printf(3, 4);
 /* lib/printk.c */
 int kprintf(const char *fmt, ...) __printf(1, 2);
 
+/* The loader's ring-3 probes: where a program entered, the bytes at its entry, and what the gate
+ * saw. Off by default - the results a boot reports are always printed, the instrumentation that
+ * explains them is not - and turned on with the shell's `debug on`. */
+extern bool kernel_debug;
+/* How many probe lines this boot has printed: the switch is checked by counting, not by reading. */
+extern unsigned kernel_probe_lines;
+
 /* The screen changes hands from the boot log to whatever is on it: after this the kernel's own
  * lines go to the serial log only, until a panic reclaims the screen. */
 void console_screen_handoff(void);

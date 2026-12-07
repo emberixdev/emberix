@@ -22,7 +22,7 @@ struct smoke_line {
 	char detail[88];
 };
 
-#define SMOKE_LINES 18
+#define SMOKE_LINES 20
 
 /* What a ring 3 line observed, and the judgement it makes from it. Kept apart from the running so
  * the host suite can check every branch of the judgement without a CPU that has a ring 3. */

@@ -455,6 +455,58 @@ static void check_ring3(struct smoke_report *r)
 }
 
 /*
+ * The probes are a switch, not a fact of the build: a boot that always printed where each program
+ * entered and what its entry bytes were would bury the results it exists to report. So the same
+ * program runs twice, once with the switch off and once with it on, and the lines are counted
+ * rather than read: off must print none, on must print some.
+ */
+static void check_probes(struct smoke_report *r)
+{
+#ifdef HOST_TEST
+	add(r, "probes", SMOKE_UNSUPPORTED, "needs the kernel build: a host build has no ring 3");
+#else
+	static uint32_t px[640 * 480];
+	struct surface s;
+	surf_init(&s, px, 640, 480, 640);
+	const char *path = "/Apps/notepad.exe";
+	unsigned quiet = 0, loud = 0;
+	bool ran = true;
+	for (int pass = 0; pass < 2; pass++) {
+		kernel_debug = pass == 1;
+		unsigned before = kernel_probe_lines;
+		size_t n = load(path);
+		char why[96] = "";
+		if (!n || !win32_start_in_cup(blob, n, why, sizeof(why))) {
+			ran = false;
+		} else {
+			struct smoke_ring3_facts f;
+			memset(&f, 0, sizeof(f));
+			while (f.frames < 200 && !f.finished) {
+				wm_render(&s);
+				sched_yield();
+				f.frames++;
+				f.finished = win32_exe_finished(&f.exit_code, &f.faulted);
+			}
+			win32_stop();
+		}
+		if (pass == 0)
+			quiet = kernel_probe_lines - before;
+		else
+			loud = kernel_probe_lines - before;
+	}
+	kernel_debug = false;
+	if (!ran)
+		add(r, "probes", SMOKE_FAIL, "the program did not start, so nothing was measured");
+	else if (quiet)
+		add(r, "probes", SMOKE_FAIL, "the switch was off and %u probe lines printed", quiet);
+	else if (!loud)
+		add(r, "probes", SMOKE_FAIL, "the switch was on and no probe line printed");
+	else
+		add(r, "probes", SMOKE_PASS, "off: none; on: %u lines", loud);
+#endif
+}
+
+/*
  * The kill test: a Cup that is alive and will not stop. The escape hatch in the desktop takes the
  * screen back and asks the kernel to end the Cup; this line is the proof that the kernel honours
  * that request, that the Cup really goes, and that it goes through the same teardown a fault takes
@@ -755,6 +807,7 @@ void smoke_run(struct smoke_report *r)
 	check_console(r);
 	check_console_store(r);
 	check_ring3(r);
+	check_probes(r);
 	check_kill(r);
 	ksnprintf(r->summary, sizeof(r->summary),
 		  "Self-test %s: %u pass, %u fail, %u unsupported%s",

@@ -541,6 +541,8 @@ void bringup_sched(uint64_t khz)
 }
 
 static void gate_sites_probe(void);
+unsigned kernel_probe_lines;
+
 void bringup_gate_probe(void);
 
 /* ---------- Milestone 4: the first program in a Cup ---------- */
@@ -713,8 +715,11 @@ static void gate_sites_probe(void)
 		cup_wait(&exe_cup);
 		int code = 0;
 		bool faulted = false;
-		kprintf("[probe] gate probe: %s returned, cup running %d, reported %d\n",
-			progs[i].name, (int)cup_running(&exe_cup), (int)exe_reported);
+		if (kernel_debug) {
+			kernel_probe_lines++;
+			kprintf("[probe] gate probe: %s returned, cup running %d, reported %d\n",
+				progs[i].name, (int)cup_running(&exe_cup), (int)exe_reported);
+		}
 		if (!win32_exe_finished(&code, &faulted))
 			kprintf("[warn] gate probe: %s ended without a result\n", progs[i].name);
 		else if (progs[i].expect_fault && faulted)
