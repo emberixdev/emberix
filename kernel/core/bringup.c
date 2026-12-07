@@ -1273,6 +1273,48 @@ bool bringup_drivers(void)
 						}
 					}
 				}
+				/* Step 4: the installer's own image, mapped the way the 32-bit
+				 * loader will map it - every section at its own RVA, below 4 GiB,
+				 * with that section's permissions - and then read back through the
+				 * Cup's tables and compared with the file. The mapping is the
+				 * file, or this says which section is not. */
+				if (got_http) {
+					int inode = vfs_find("/Home/firefox.exe");
+					struct cup pc;
+					const char *perr2 = "";
+					struct pe_file_info pinfo;
+					uint32_t mpages = 0;
+					if (!cup_create(&pc, "pe32-image", NULL, NULL, 0)) {
+						kprintf("       exe: the image probe could not make a Cup\n");
+					} else if (!pe_file_map_image(&pc, inode, &pinfo, &mpages, &perr2)) {
+						console_set_color(COL_WARN, COL_BG);
+						kprintf("       exe: the installer's image was not mapped: %s\n",
+							perr2);
+						console_set_color(COL_FG, COL_BG);
+					} else {
+						uint32_t nchk = 0, ndiff = 0;
+						const char *verr = "";
+						if (!pe_file_verify_image(&pc, inode, &nchk, &ndiff, &verr)) {
+							kprintf("       exe: the mapped image could not be"
+								" checked: %s\n", verr);
+						} else if (ndiff == 0) {
+							OK("Exe: the installer's image mapped at its own base"
+							   " %#llx: %u sections, %u pages, entry %#x, image %u"
+							   " bytes; %u byte checks through the Cup's tables, all"
+							   " match the file\n",
+							   (unsigned long long)pinfo.image_base,
+							   (unsigned)pinfo.sections, (unsigned)mpages,
+							   (unsigned)pinfo.entry_rva,
+							   (unsigned)pinfo.image_size, (unsigned)nchk);
+						} else {
+							console_set_color(COL_BAD, COL_BG);
+							kprintf("       exe: the mapped image does not match the"
+								" file: %u of %u checks differ\n",
+								(unsigned)ndiff, (unsigned)nchk);
+							console_set_color(COL_FG, COL_BG);
+						}
+					}
+				}
 				/* A converted pointer site that nothing called is not a tested site: this line
 		 * says which of them ran on this boot. */
 		win32_gate_sites_print();

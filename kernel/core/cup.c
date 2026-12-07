@@ -157,6 +157,65 @@ bool cup_map_file_range_low(struct cup *c, int node, uint64_t va, size_t len, co
 	c->user32 = true;
 	return true;
 }
+bool cup_map_file_at(struct cup *c, int node, uint64_t va, size_t foff, size_t len,
+                     uint64_t flags, const char **err)
+{
+	const char *dummy = "";
+	if (!err)
+		err = &dummy;
+	if (!c || node < 0 || len == 0 || (va & (PAGE_SIZE - 1))) {
+		*err = "not a page-aligned range to map";
+		return false;
+	}
+	if (va == 0) {
+		*err = "the null page is not a program's to map";
+		return false;
+	}
+	size_t size = vfs_size(node);
+	if (foff >= size) {
+		*err = "the file offset is past the end of the file";
+		return false;
+	}
+	if (len > size - foff)
+		len = size - foff;
+	if (va + len > USER32_LIMIT || va + len < va) {
+		*err = "the image does not fit below 4 GiB";
+		return false;
+	}
+	uint64_t span = (uint64_t)((len + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1));
+	for (uint64_t a = va; a < va + span; a += PAGE_SIZE) {
+		uint64_t pa = pmm_alloc_zero(0);
+		if (!pa) {
+			*err = "out of memory while mapping the file";
+			return false;
+		}
+		size_t off = (size_t)(a - va);
+		size_t n = len - off;
+		if (n > PAGE_SIZE)
+			n = PAGE_SIZE;
+		if ((size_t)vfs_read(node, foff + off, (void *)pmm_p2v(pa), n) != n) {
+			*err = "the file could not be read into the page";
+			return false;
+		}
+		if (!vmm_map_private(&c->space, a, pa, flags)) {
+			*err = "cannot map a file page below 4 GiB";
+			return false;
+		}
+	}
+	c->user32 = true;
+	return true;
+}
+
+bool cup_add_range(struct cup *c, uint64_t start, uint64_t end, uint64_t flags)
+{
+	if (!c || end <= start || c->ranges == CUP_MAX_RANGES)
+		return false;
+	c->range[c->ranges].start = start;
+	c->range[c->ranges].end = end;
+	c->range[c->ranges].flags = flags;
+	c->ranges++;
+	return true;
+}
 
 /* ---- the typed program pointer (see up.h) ---- */
 

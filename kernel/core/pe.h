@@ -86,6 +86,7 @@ struct pe_image {
 	uint32_t characteristics;
 	uint32_t timestamp;
 	bool dll;
+	bool pe32;                     /* PE32 (a 32-bit program): the other optional-header layout */
 
 	uint64_t image_base;
 	uint32_t entry_rva;
@@ -106,6 +107,14 @@ struct pe_image {
  * struct's contents are unspecified and the caller must not map anything.
  */
 enum pe_err pe_parse(struct pe_image *img, const void *data, size_t size);
+
+/*
+ * Parse the headers of an image whose bytes were read into a buffer of `size` while the file
+ * itself is `file_size` long: section data is checked against the file, the headers against the
+ * buffer. A loader that holds one page of headers needs this, or a section past that page reads as
+ * a corrupt image.
+ */
+enum pe_err pe_parse_file(struct pe_image *img, const void *data, size_t size, size_t file_size);
 
 /*
  * Map an RVA range to a file offset. Returns UINT32_MAX when the range is not backed by file

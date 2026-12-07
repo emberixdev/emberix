@@ -125,6 +125,27 @@ static void build(void)
 	wstr(good, 0x490, "OTHER.Func");
 }
 
+/*
+ * The same image in the other optional-header layout: PE32, a 32-bit program. It puts ImageBase in
+ * four bytes at +28 and the data directories at +96, with the count at +92. The optional header
+ * keeps its size here, so the section table stays where it is and only the fields move.
+ */
+static uint8_t good32[FILE_SIZE];
+
+static void build32(void)
+{
+	memcpy(good32, good, FILE_SIZE);
+	w16(good32, OFF_COFF, PE_MACHINE_I386);
+	w16(good32, OFF_OPT, PE_OPT_MAGIC_32);
+	memset(good32 + OFF_OPT + 24, 0, 8);          /* BaseOfData and ImageBase */
+	w32(good32, OFF_OPT + 28, 0x400000);
+	memset(good32 + OFF_OPT + 96, 0, 16 * 8);     /* the directories start here, not at 112 */
+	w32(good32, OFF_OPT + 96 + PE_DIR_EXPORT * 8, 0x1000);
+	w32(good32, OFF_OPT + 96 + PE_DIR_EXPORT * 8 + 4, 0x100);
+	memset(good32 + OFF_OPT + 108, 0, 4);         /* where PE32+ keeps its directory count */
+	w32(good32, OFF_OPT + 92, 16);                /* where PE32 keeps it */
+}
+
 static uint8_t *fresh(void)
 {
 	uint8_t *b = malloc(FILE_SIZE);
@@ -165,6 +186,39 @@ int main(void)
 	CHECK(img.sec[0].vsize == 0x200);
 	CHECK(img.sec[0].raw_off == 0x400);
 	CHECK(img.sec[0].raw_size == 0x200);
+
+	/* ---------- the other layout: a PE32 image, a 32-bit program ---------- */
+	build32();
+	e = pe_parse(&img, good32, FILE_SIZE);
+	CHECK(e == PE_OK);
+	if (e != PE_OK)
+		fprintf(stderr, "  PE32: %s\n", pe_err_str(e));
+	CHECK(img.pe32);
+	CHECK(img.machine == PE_MACHINE_I386);
+	CHECK(img.opt_magic == PE_OPT_MAGIC_32);
+	CHECK(img.image_base == 0x400000);
+	CHECK(img.dir_count == 16);
+	CHECK(img.dir_rva[PE_DIR_EXPORT] == 0x1000);
+	CHECK(img.dir_size[PE_DIR_EXPORT] == 0x100);
+	CHECK_STR(img.sec[0].name, ".rdata");
+	CHECK(img.sec[0].rva == 0x1000);
+	CHECK(img.sec[0].raw_off == 0x400);
+
+	{
+		/* a 32-bit image with no base, and one whose base is not 64 KiB aligned */
+		uint8_t *p32 = malloc(FILE_SIZE);
+		memcpy(p32, good32, FILE_SIZE);
+		w32(p32, OFF_OPT + 28, 0);
+		CHECK(pe_parse(&img, p32, FILE_SIZE) == PE_E_IMAGE);
+		memcpy(p32, good32, FILE_SIZE);
+		w32(p32, OFF_OPT + 28, 0x400800);
+		CHECK(pe_parse(&img, p32, FILE_SIZE) == PE_E_IMAGE);
+		free(p32);
+	}
+
+	/* back to the 64-bit image: the checks below are about its export directory */
+	e = pe_parse(&img, good, FILE_SIZE);
+	CHECK(e == PE_OK);
 
 	/* ---------- RVA to file offset ---------- */
 	CHECK(pe_rva_to_off(&img, 0x1000, 0) == 0x400);
@@ -253,8 +307,13 @@ int main(void)
 	w16(b, OFF_COFF, 0xAA64);
 	CHECK_ERR(PE_E_MACHINE);
 
+	/* a 32-bit header under a 64-bit machine is a mismatch, not a magic this reader rejects */
 	RESET();
 	w16(b, OFF_OPT, PE_OPT_MAGIC_32);
+	CHECK_ERR(PE_E_MACHINE);
+
+	RESET();
+	w16(b, OFF_OPT, 0x0207);
 	CHECK_ERR(PE_E_OPT_MAGIC);
 
 	RESET();

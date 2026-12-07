@@ -90,6 +90,15 @@ bool cup_map_file_range(struct cup *c, int node, uint64_t va, size_t len, const 
 /* The same, for a 32-bit program: below 4 GiB, where the kernel's identity map also lives, so
  * every table on the way down is a private copy. Refuses, by name, a range that does not fit. */
 bool cup_map_file_range_low(struct cup *c, int node, uint64_t va, size_t len, const char **err);
+/*
+ * The pages a file range covers, mapped at va with the flags the caller names, starting at file
+ * offset foff. No range record is kept: an image's sections do not share one permission, so the
+ * caller records one range over the whole image with cup_add_range once every section is in.
+ */
+bool cup_map_file_at(struct cup *c, int node, uint64_t va, size_t foff, size_t len,
+                     uint64_t flags, const char **err);
+/* Record a range the Cup's pages cover. False when the Cup has no room left to record it. */
+bool cup_add_range(struct cup *c, uint64_t start, uint64_t end, uint64_t flags);
 /* Creates the thread, enters ring 3 on it, and returns: the caller keeps running while the
  * program does. The desktop uses this so a .exe does not freeze it. */
 void cup_start(struct cup *c);

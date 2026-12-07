@@ -32,7 +32,7 @@ const char *pe_err_str(enum pe_err e)
 	case PE_E_DOS: return "not an MZ executable";
 	case PE_E_LFANEW: return "the PE header offset points outside the file";
 	case PE_E_SIG: return "no PE signature";
-	case PE_E_MACHINE: return "not an x86-64 image";
+	case PE_E_MACHINE: return "not an x86 or x86-64 image";
 	case PE_E_OPT_SIZE: return "optional header too small";
 	case PE_E_OPT_MAGIC: return "32-bit image where a 64-bit one is required";
 	case PE_E_SECTIONS: return "bad section count or section table outside the file";
@@ -103,7 +103,8 @@ uint32_t pe_dir_off(const struct pe_image *img, enum pe_dir d, uint32_t *size)
 	return off;
 }
 
-enum pe_err pe_parse(struct pe_image *img, const void *data, size_t size)
+static enum pe_err parse_into(struct pe_image *img, const void *data, size_t size,
+                              size_t file_size)
 {
 	const uint8_t *b = (const uint8_t *)data;
 	if (!img)
@@ -130,35 +131,51 @@ enum pe_err pe_parse(struct pe_image *img, const void *data, size_t size)
 	img->characteristics = rd16(coff + 18);
 	img->dll = (img->characteristics & PE_FILE_DLL) != 0;
 
-	if (img->machine == PE_MACHINE_I386)
-		return PE_E_MACHINE;
-	if (img->machine != PE_MACHINE_AMD64)
+	if (img->machine != PE_MACHINE_AMD64 && img->machine != PE_MACHINE_I386)
 		return PE_E_MACHINE;
 	if (img->section_count == 0 || img->section_count > PE_MAX_SECTIONS)
 		return PE_E_SECTIONS;
 
-	/* PE32+ optional header: the fields below sit at these offsets, so it must be this big */
-	const uint32_t need = 112;
-	if (opt_size < need)
+	/* Two optional-header layouts, and the machine has to agree with the one that is there. The
+	 * smallest of the two is 96 bytes, so that is what has to be present before the magic can
+	 * even be read. */
+	if (opt_size < 96)
 		return PE_E_OPT_SIZE;
 	uint64_t opt_off = (uint64_t)lfanew + 24;
 	if (opt_off + opt_size > size)
 		return PE_E_OPT_SIZE;
 	const uint8_t *opt = b + opt_off;
 	img->opt_magic = rd16(opt);
+	bool pe32;
 	if (img->opt_magic == PE_OPT_MAGIC_32)
+		pe32 = true;
+	else if (img->opt_magic == PE_OPT_MAGIC_64)
+		pe32 = false;
+	else
 		return PE_E_OPT_MAGIC;
-	if (img->opt_magic != PE_OPT_MAGIC_64)
-		return PE_E_OPT_MAGIC;
+	if ((img->machine == PE_MACHINE_I386) != pe32)
+		return PE_E_MACHINE;          /* a 32-bit machine with a 64-bit header, or the reverse */
+	img->pe32 = pe32;
+	const uint32_t need = pe32 ? 96u : 112u;
+	if (opt_size < need)
+		return PE_E_OPT_SIZE;
 
 	img->entry_rva = rd32(opt + 16);
-	img->image_base = rd64(opt + 24);
+	/* PE32 keeps ImageBase where PE32+ puts its low half, but it is four bytes, and everything
+	 * after it shifts by four: the data directories start at 96 instead of 112. */
+	img->image_base = pe32 ? rd32(opt + 28) : rd64(opt + 24);
 	img->section_align = rd32(opt + 32);
 	img->file_align = rd32(opt + 36);
 	img->image_size = rd32(opt + 56);
 	img->headers_size = rd32(opt + 60);
 	img->subsystem = rd16(opt + 68);
-	uint32_t ndirs = rd32(opt + 108);
+	uint32_t ndirs = rd32(opt + (pe32 ? 92u : 108u));
+
+	/* A 32-bit program lives below 4 GiB, and an image base above that is not one this system
+	 * can run: say so here, where the image is still just a file. */
+	if (pe32 && (img->image_base == 0 || img->image_base >= 0x100000000ull ||
+		     (img->image_base & 0xFFFF) != 0))
+		return PE_E_IMAGE;
 
 	if (!pow2(img->section_align) || !pow2(img->file_align))
 		return PE_E_ALIGN;
@@ -203,7 +220,7 @@ enum pe_err pe_parse(struct pe_image *img, const void *data, size_t size)
 		s->chars = rd32(sh + 36);
 
 		if (s->raw_size > 0) {
-			if ((uint64_t)s->raw_off + s->raw_size > size)
+			if ((uint64_t)s->raw_off + s->raw_size > file_size)
 				return PE_E_SECTION;
 			if (s->raw_off < img->headers_size)
 				return PE_E_SECTION;
@@ -401,4 +418,19 @@ const char *pe_export_name(const struct pe_image *img, size_t *len)
 	if (len)
 		*len = n;
 	return s;
+}
+
+/*
+ * The two entry points. An image read whole passes its own length as the file size; an image whose
+ * headers were read into a page passes the real file's size, so a section that lives past the
+ * header buffer is not mistaken for one that lives past the file.
+ */
+enum pe_err pe_parse(struct pe_image *img, const void *data, size_t size)
+{
+	return parse_into(img, data, size, size);
+}
+
+enum pe_err pe_parse_file(struct pe_image *img, const void *data, size_t size, size_t file_size)
+{
+	return parse_into(img, data, size, file_size);
 }
