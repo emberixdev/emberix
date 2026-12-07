@@ -42,7 +42,8 @@
 
 /* Data directory indexes worth naming. */
 enum pe_dir {
-	PE_DIR_EXPORT = 0, PE_DIR_IMPORT = 1, PE_DIR_RESOURCE = 2, PE_DIR_BASERELOC = 5,
+	PE_DIR_EXPORT = 0, PE_DIR_IMPORT = 1, PE_DIR_RESOURCE = 2, PE_DIR_SECURITY = 4,
+	PE_DIR_BASERELOC = 5,
 	PE_DIR_TLS = 9, PE_DIR_IAT = 12, PE_DIR_DELAY_IMPORT = 13,
 };
 

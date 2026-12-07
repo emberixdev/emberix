@@ -245,6 +245,15 @@ static enum pe_err parse_into(struct pe_image *img, const void *data, size_t siz
 	for (uint32_t i = 0; i < img->dir_count; i++) {
 		if (img->dir_rva[i] == 0)
 			continue;
+		/* Directory 4 is the certificate table, and its "RVA" is a file offset into the
+		 * file's tail, not an address in the image. The one exception in the format, and
+		 * the installer uses it: its certificate sits at file offset 0x5c33c0, past the end
+		 * of a 0x20000-byte image, which is not a directory outside the image at all. */
+		if (i == PE_DIR_SECURITY) {
+			if ((uint64_t)img->dir_rva[i] + img->dir_size[i] > file_size)
+				return PE_E_DIR;
+			continue;
+		}
 		if (img->dir_rva[i] >= img->image_size)
 			return PE_E_DIR;
 		if ((uint64_t)img->dir_rva[i] + img->dir_size[i] > img->image_size)
