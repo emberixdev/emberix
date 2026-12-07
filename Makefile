@@ -614,7 +614,7 @@ SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/core/profile.c $(K)/
   $(K)/gui/mouse.c $(K)/gui/startmenu.c $(K)/gui/menuconf.c $(K)/gui/pointer.c $(K)/gui/vmmouse.c \
   $(K)/core/win32.c $(K)/core/msvcrt.c \
   $(K)/gui/games.c \
-  $(K)/gui/theme.c $(K)/core/profile.c $(K)/gui/kbd.c $(DRV_SRC) $(K)/block/part.c \
+  $(K)/gui/theme.c $(K)/gui/kbd.c $(DRV_SRC) $(K)/block/part.c \
   $(K)/console/font8x16.c $(K)/fs/vfs.c $(K)/core/ntver.c $(K)/core/pe.c $(K)/core/dll.c $(K)/core/personality.c \
   $(K)/route/apimap.c $(K)/core/spark.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
   $(K)/gui/text.c $(B)/gen/font_ui.c $(K)/gui/icons.c $(B)/gen/icons_builtin.c \
@@ -623,6 +623,24 @@ SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/core/profile.c $(K)/
   $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testspin_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testapi4_bin.c $(B)/gen/testapi5_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/heap.c \
   $(K)/time/etime.c $(K)/fs/fat.c
+# ---------- the objects the big test binaries share ----------
+# Six test binaries each compile the whole of SRC_test_apps in one gcc call, so nothing is cached
+# until the link succeeds and a run that is cut off starts all six from zero. The sources are
+# compiled once here and every one of them links the same objects. This is only sound because the
+# compile line is the same for all of them: one $(HFLAGS) and one -DHOST_TEST, and no test target
+# adds a define of its own (checked with make -pn). A target that ever needs a different define
+# needs its own object directory, not this one.
+apps_obj = $(if $(filter $(K)/%,$(1)),$(B)/obj/apps/k/$(patsubst $(K)/%.c,%.o,$(1)),$(B)/obj/apps/b/$(patsubst $(B)/%.c,%.o,$(1)))
+APPS_OBJ := $(sort $(foreach s,$(filter %.c,$(SRC_test_apps)),$(call apps_obj,$(s))))
+$(B)/obj/apps/k/%.o: $(K)/%.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HFLAGS) -DHOST_TEST -MMD -MP -c $< -o $@
+$(B)/obj/apps/b/%.o: $(B)/%.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HFLAGS) -DHOST_TEST -MMD -MP -c $< -o $@
+-include $(APPS_OBJ:.o=.d)
+SRC_test_apps := $(APPS_OBJ)
+
 SRC_test_icons  := $(K)/gui/icons.c $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c \
   $(K)/image/inflate.c $(B)/gen/icons_builtin.c
 SRC_test_image  := $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
