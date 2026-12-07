@@ -67,7 +67,7 @@ uint32_t pe_rva_to_off(const struct pe_image *img, uint32_t rva, uint32_t len)
 		if ((uint64_t)delta + len > s->raw_size)
 			return PE_OFF_NONE;
 		uint64_t off = (uint64_t)s->raw_off + delta;
-		if (off + len > img->size)
+		if (off + len > (img->file_size ? img->file_size : img->size))
 			return PE_OFF_NONE;
 		return (uint32_t)off;
 	}
@@ -106,6 +106,8 @@ uint32_t pe_dir_off(const struct pe_image *img, enum pe_dir d, uint32_t *size)
 static enum pe_err parse_into(struct pe_image *img, const void *data, size_t size,
                               size_t file_size)
 {
+	memset(img, 0, sizeof *img);
+	img->file_size = file_size;
 	const uint8_t *b = (const uint8_t *)data;
 	if (!img)
 		return PE_E_TOO_SMALL;

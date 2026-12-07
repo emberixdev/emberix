@@ -79,7 +79,8 @@ struct pe_section {
 
 struct pe_image {
 	const uint8_t *data;
-	size_t size;
+	size_t size;                   /* bytes in `data`, which may be only the headers */
+	size_t file_size;              /* the whole file's size: where an RVA is backed from */
 
 	uint16_t machine;
 	uint16_t section_count;
