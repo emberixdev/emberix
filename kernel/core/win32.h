@@ -95,6 +95,14 @@ uint64_t w32_gate_compat(struct compat_frame *f);
 void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes);
 /* Why the last 32-bit entry was refused: see the codes in win32.c. 0 means it was accepted. */
 unsigned w32_gate_compat_why(void);
+/* The same reason as words, so a boot log names the check instead of printing a number nobody
+ * can read without the source. */
+const char *w32_gate_compat_why_name(unsigned why);
+/* The frame the handler last saw: eip, cs, eflags, esp, ss. False when no 32-bit entry has been
+ * taken yet. A refusal that prints its count and not its frame leaves the reader guessing which
+ * field was wrong. */
+bool w32_gate_compat_last(unsigned *eip, unsigned *cs, unsigned *eflags, unsigned *esp,
+			  unsigned *ss);
 /* Write one 32-bit entry into the Cup's gate page; its address, or 0. */
 uint64_t w32_gate_thunk32(const char *module, size_t mod_len, const char *fn, size_t fn_len);
 bool win32_type(unsigned ch);

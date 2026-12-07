@@ -50,10 +50,13 @@ isr_stubs:
 isr_stubs_end:
 
 /*
- * The 32-bit gate's entry. A compat-mode interrupt pushes a 32-bit frame - EIP, CS, EFLAGS, ESP,
- * SS, twenty bytes - so the 64-bit isr_common shape cannot be reused. The callee-saved registers
- * are kept because a 32-bit program expects them back; RAX is left holding the handler's answer,
- * which is the only way to return a value to a program whose EAX the CPU did not save.
+ * The 32-bit gate's entry. A compat-mode interrupt arrives on a 64-bit interrupt gate, so the
+ * CPU pushes the long-mode frame whatever mode the program was in: RIP, CS, RFLAGS, RSP, SS, each
+ * eight bytes, with the program's EIP and ESP zero-extended into the first and fourth. That is
+ * what the handler reads and what the fault path already proves on this machine. The callee-saved
+ * registers are kept because a 32-bit program expects them back; RAX is left holding the
+ * handler's answer, which is the only way to return a value to a program whose EAX the CPU did
+ * not save.
  */
 	.balign 16
 	.globl isr_compat80
@@ -66,7 +69,11 @@ isr_compat80:
 	pushq %r13
 	pushq %r14
 	pushq %r15
-	movq 64(%rsp), %rdi          /* the compat frame, above the eight saved registers */
+	/* leaq, not movq: the frame is at rsp+64, and what the handler needs is its address.
+	 * movq loaded the first field of the frame - the return RIP - and passed that as a pointer,
+	 * so every check read the gate page's own bytes instead of a frame and refused with "not a
+	 * 32-bit frame" whatever the caller did. */
+	leaq 64(%rsp), %rdi          /* the compat frame, above the eight saved registers */
 	cld
 	call w32_gate_compat
 	popq %r15

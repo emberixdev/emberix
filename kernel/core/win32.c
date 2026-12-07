@@ -3782,8 +3782,17 @@ uint64_t w32_gate_thunk(const char *module, size_t mod_len, const char *fn, size
  * The binding is chosen by the slot, which is the slot the kernel wrote, not by anything the
  * program put in a register.
  */
+/*
+ * The frame is the long-mode one, five eight-byte fields, with the program's EIP and ESP
+ * zero-extended into it. That is measured, not assumed: the fault path already decodes a fault
+ * taken in compatibility mode through the 64-bit trapframe and prints rip 0x400005 with cs 0x1b,
+ * which it could not do if the CPU had pushed five four-byte fields. Reading this frame as five
+ * 32-bit fields reads EIP correctly and CS as the top half of RIP, which is zero - so the check
+ * refuses every call, for a reason that has nothing to do with the caller. The width of the frame
+ * is not what says a program is 32-bit; CS says it.
+ */
 struct compat_frame {
-	uint32_t eip, cs, eflags, esp, ss;
+	uint64_t eip, cs, eflags, esp, ss;
 };
 
 static unsigned gate32_accepted, gate32_refused_page, gate32_refused_bytes;
@@ -3792,10 +3801,48 @@ static unsigned gate32_accepted, gate32_refused_page, gate32_refused_bytes;
  * 5 the frame is not 32-bit, 6 the EIP is not after an int 0x80 in the page, 7 no window,
  * 8 the bytes are not the kernel's. */
 static unsigned gate32_why;
+/* The frame the handler last saw, kept so a boot can print what it refused rather than only how
+ * many. A count with no frame beside it sends the next person to the disassembler. */
+static struct compat_frame gate32_last;
+static bool gate32_last_seen;
 
 unsigned w32_gate_compat_why(void)
 {
 	return gate32_why;
+}
+
+const char *w32_gate_compat_why_name(unsigned why)
+{
+	switch (why) {
+	case 0: return "accepted";
+	case 1: return "no Cup";
+	case 2: return "not the gate's Cup";
+	case 3: return "not a user32 Cup";
+	case 4: return "no gate page";
+	case 5: return "not a 32-bit frame";
+	case 6: return "the EIP is not after an int 0x80 in the page";
+	case 7: return "the gate page has no kernel window";
+	case 8: return "the bytes are not the kernel's";
+	default: return "?";
+	}
+}
+
+bool w32_gate_compat_last(unsigned *eip, unsigned *cs, unsigned *eflags, unsigned *esp,
+			  unsigned *ss)
+{
+	if (!gate32_last_seen)
+		return false;
+	if (eip)
+		*eip = (unsigned)gate32_last.eip;
+	if (cs)
+		*cs = (unsigned)gate32_last.cs;
+	if (eflags)
+		*eflags = (unsigned)gate32_last.eflags;
+	if (esp)
+		*esp = (unsigned)gate32_last.esp;
+	if (ss)
+		*ss = (unsigned)gate32_last.ss;
+	return true;
 }
 
 /* The bytes of one 32-bit entry. `int 0x80` then `ret`: the return value is in eax, because a
@@ -3848,6 +3895,8 @@ uint64_t w32_gate_thunk32(const char *module, size_t mod_len, const char *fn, si
 uint64_t w32_gate_compat(struct compat_frame *f)
 {
 	struct cup *c = cup_current();
+	gate32_last = *f;
+	gate32_last_seen = true;
 	if (!c) {
 		gate32_why = 1;
 		gate32_refused_page++;
@@ -3885,6 +3934,7 @@ uint64_t w32_gate_compat(struct compat_frame *f)
 		gate32_refused_page++;
 		return 0;
 	}
+	unsigned slot = (unsigned)((at - c->gate_va) / GATE_STRIDE);
 	uint8_t want[GATE_STRIDE], have[GATE_STRIDE];
 	if (!gate_entry32_bytes(want, sizeof want)) {
 		gate32_refused_bytes++;
@@ -3904,7 +3954,19 @@ uint64_t w32_gate_compat(struct compat_frame *f)
 	}
 	gate32_why = 0;
 	gate32_accepted++;
-	return 0;
+	/* The binding is the slot the kernel wrote, and the arguments are where a 32-bit stdcall
+	 * leaves them: the return address at esp, then four-byte arguments. The first four go where
+	 * the 64-bit entry puts rcx..r9. Arguments past four are a named gap: no 32-bit caller of
+	 * the gate uses one yet, and inventing a stack convention before there is a caller is how
+	 * two conventions end up disagreeing about the same frame. */
+	uint64_t a[4] = { 0, 0, 0, 0 };
+	for (unsigned k = 0; k < 4; k++) {
+		uint32_t v = 0;
+		if (!cup_copy_in(c, &v, (uint64_t)(uint32_t)f->esp + 4u + 4u * k, sizeof v))
+			break;
+		a[k] = v;
+	}
+	return w32_gate_call(gate_slot_sel[slot], a[0], a[1], a[2], a[3], 0);
 }
 
 void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes)

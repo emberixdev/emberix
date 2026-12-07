@@ -625,6 +625,35 @@ static void gate_exit(int code)
 	cup_exit((int64_t)code);
 }
 
+/* The 32-bit gate probes run their own Cups rather than the .exe one, and the gate's dispatch
+ * needs the same window rule the .exe path gives it: a program's address is a number to be
+ * translated through that Cup's tables, never followed. Without this the gate refuses every
+ * argument read and the probe reports a fault that is really a missing rule. */
+static struct cup *gate32_probe_cup;
+
+static bool gate32_probe_ok(uint64_t va, uint64_t len)
+{
+	return gate32_probe_cup && cup_user_ok(gate32_probe_cup, va, len);
+}
+
+/* Why a 32-bit gate probe did not do what its line claims: the counts, the reason code with its
+ * name, and the frame the handler last saw. A refusal that prints only its count leaves the
+ * reader to guess which of the checks fired. */
+static void exe_gate32_report(struct cup *c, unsigned accepted, unsigned page, unsigned bytes,
+			      unsigned why, unsigned back, unsigned long long entry)
+{
+	unsigned eip = 0, cs = 0, eflags = 0, esp = 0, ss = 0;
+	bool seen = w32_gate_compat_last(&eip, &cs, &eflags, &esp, &ss);
+	kprintf("       exe: the 32-bit gate's accepted path is wrong: running %s, %u accepted,"
+		" %u refused outside the gate page, %u refused for bytes, eax %u, entry %#llx\n",
+		cup_running(c) ? "still" : "no", accepted, page, bytes, back, entry);
+	kprintf("       exe: the last 32-bit entry: refusal %u (%s), frame eip %#x cs %#x eflags"
+		" %#x esp %#x ss %#x%s; gate page %#llx, %u slots\n", why,
+		w32_gate_compat_why_name(why), eip, cs, eflags, esp, ss,
+		seen ? "" : ", and no frame was ever recorded",
+		(unsigned long long)c->gate_va, c->gate_slots);
+}
+
 bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap)
 {
 	if (exe_used && cup_running(&exe_cup)) {
@@ -1378,14 +1407,14 @@ bool bringup_drivers(void)
 						}
 					}
 				}
-				/* Step 6: the 32-bit gate is reachable, and a hand-made call into it is
-				 * refused and counted. The program's own page holds `int 0x80` at its
-				 * first two bytes - a call from outside the gate page, made by hand -
-				 * and the counter must move. A gate that refuses nothing proves
-				 * nothing: the number is the proof. */
+				/* Step 6a: the 32-bit gate takes a call from the Cup it belongs to, and gives
+				 * the program a value back. Two lines that only mean something together: the
+				 * entry was taken and counted, and what came back in eax is the binding's
+				 * answer. An acceptance with no value proves the entry, not the return. */
 				{
 					struct cup g32;
-					unsigned ga = 0, gp = 0, gb = 0;
+					unsigned ga = 0, gp = 0, gb = 0, gwhy = 0;
+					uint32_t back = 0;
 					if (!cup_create(&g32, "compat-gate", NULL, NULL, 0)) {
 						kprintf("       exe: the gate probe could not make a Cup\n");
 					} else {
@@ -1400,51 +1429,146 @@ bool bringup_drivers(void)
 								" pages\n");
 						} else {
 							uint8_t *gp2 = (uint8_t *)pmm_p2v(gpa);
-							/* the entry the kernel writes for this Cup, then a
-							 * call to it, then cli so the Cup ends and the
-							 * counters can be read */
-							{
-								const char *gerr = "";
-								if (!cup_place_gate32(&g32, &gerr))
-									kprintf("       exe: the 32-bit gate"
-										" page: %s\n", gerr);
-							}
+							const char *gerr = "";
+							if (!cup_place_gate32(&g32, &gerr))
+								kprintf("       exe: the 32-bit gate page: %s\n",
+									gerr);
 							win32_gate_cup(&g32);
 							uint64_t s0 = w32_gate_thunk32("kernel32.dll", 12,
 										       "GetACP", 6);
-							gp2[0] = 0xE8;                /* call rel32 */
-							int32_t rel = (int32_t)(s0 - (0x00500000u + 5u));
-							memcpy(gp2 + 1, &rel, 4);
-							gp2[5] = 0xFA;                /* cli */
-							if (!s0)
+							if (!s0) {
 								kprintf("       exe: no 32-bit entry was"
 									" written\n");
-							g32.entry = 0x00500000;
-							g32.stack_top = 0x00501000 + PAGE_SIZE - 16;
-							g32.user32 = true;
-							g32.range[0].start = 0x00500000;
-							g32.range[0].end = 0x00501000 + PAGE_SIZE;
-							g32.range[0].flags = VM_P | VM_U | VM_W;
-							g32.ranges = 1;
-							cup_start(&g32);
-							uint64_t guntil = net_ms() + 2000u;
-							while (cup_running(&g32) && net_ms() < guntil)
-								;
-							w32_gate_compat_counts(&ga, &gp, &gb);
-							if (!cup_running(&g32) && ga > 0)
-								OK("Exe: a 32-bit Cup called an entry the kernel"
-								   " wrote and the gate came back: %u accepted,"
-								   " %u refused outside the gate page, %u refused"
-								   " for bytes the kernel did not write; entry at"
-								   " %#llx\n", ga, gp, gb,
-								   (unsigned long long)s0);
-							else
-								kprintf("       exe: the 32-bit gate's refusal"
-									" count is wrong: running %s, %u accepted,"
-									" %u page, %u bytes\n",
-									cup_running(&g32) ? "still" : "no", ga, gp, gb);
+							} else {
+								/* call the entry, put eax where the kernel
+								 * can read it, then cli so the Cup ends and
+								 * the counters can be read */
+								gp2[0] = 0xE8;        /* call rel32 */
+								int32_t rel = (int32_t)(s0 - (0x00500000u + 5u));
+								memcpy(gp2 + 1, &rel, 4);
+								gp2[5] = 0xA3;        /* mov [0x501000], eax */
+								gp2[6] = 0x00;
+								gp2[7] = 0x10;
+								gp2[8] = 0x50;
+								gp2[9] = 0x00;
+								gp2[10] = 0xFA;       /* cli: ring 3 is refused */
+								gp2[11] = 0xEB;       /* jmp $ */
+								gp2[12] = 0xFE;
+								g32.entry = 0x00500000;
+								g32.stack_top = 0x00501000 + PAGE_SIZE - 16;
+								g32.user32 = true;
+								g32.range[0].start = 0x00500000;
+								g32.range[0].end = 0x00501000 + PAGE_SIZE;
+								g32.range[0].flags = VM_P | VM_U | VM_W;
+								g32.ranges = 1;
+								unsigned b0a = 0, b0p = 0, b0b = 0;
+								w32_gate_compat_counts(&b0a, &b0p, &b0b);
+								/* the gate's own dispatch needs the window
+								 * rule the .exe path gives it, or it refuses
+								 * every argument read */
+								gate32_probe_cup = &g32;
+								win32_gate_begin(gate32_probe_ok, NULL);
+								cup_start(&g32);
+								uint64_t guntil = net_ms() + 2000u;
+								while (cup_running(&g32) && net_ms() < guntil)
+									;
+								win32_gate_end();
+								gate32_probe_cup = NULL;
+								memcpy(&back, (uint8_t *)pmm_p2v(gsp),
+								       sizeof back);
+								unsigned a1 = 0, p1 = 0, x1 = 0;
+								w32_gate_compat_counts(&a1, &p1, &x1);
+								ga = a1 - b0a;
+								gp = p1 - b0p;
+								gb = x1 - b0b;
+								gwhy = w32_gate_compat_why();
+								if (!cup_running(&g32) && ga == 1 && gp == 0 &&
+								    gb == 0 && back == 1252)
+									OK("Exe: the 32-bit gate took the call from"
+									   " the Cup it belongs to and returned its"
+									   " value: %u accepted, %u refused, and eax"
+									   " %u (GetACP's answer) came back to the"
+									   " program; entry at %#llx\n",
+									   ga, gp + gb, back,
+									   (unsigned long long)s0);
+								else
+									exe_gate32_report(&g32, ga, gp, gb, gwhy,
+											  back,
+											  (unsigned long long)s0);
+							}
 						}
 					}
+					win32_gate_cup(NULL);
+				}
+				/* Step 6b: the same check the other way. A Cup that is not the gate's Cup
+				 * makes the same hand-made call, and the refusal must name that check. A
+				 * check only ever seen passing is a check nobody knows the wiring of. */
+				{
+					struct cup owner, other;
+					unsigned na = 0, np = 0, nb = 0, nwhy = 0;
+					if (!cup_create(&owner, "gate-owner", NULL, NULL, 0) ||
+					    !cup_create(&other, "gate-other", NULL, NULL, 0)) {
+						kprintf("       exe: the wrong-Cup probe could not make"
+							" its Cups\n");
+					} else {
+						const char *nerr = "";
+						uint64_t opa = pmm_alloc_zero(0), osp = pmm_alloc_zero(0);
+						bool nm = opa && osp &&
+							vmm_map_private(&other.space, 0x00600000, opa,
+									VM_P | VM_U) &&
+							vmm_map_private(&other.space, 0x00601000, osp,
+									VM_P | VM_U | VM_W);
+						if (!cup_place_gate32(&owner, &nerr))
+							kprintf("       exe: the wrong-Cup probe's gate"
+								" page: %s\n", nerr);
+						if (!nm) {
+							kprintf("       exe: the wrong-Cup probe could not"
+								" map its pages\n");
+						} else {
+							uint8_t *op = (uint8_t *)pmm_p2v(opa);
+							op[0] = 0xCD;         /* int 0x80, made by hand */
+							op[1] = 0x80;
+							op[2] = 0xFA;         /* cli: the Cup ends */
+							op[3] = 0xEB;         /* jmp $ */
+							op[4] = 0xFE;
+							other.entry = 0x00600000;
+							other.stack_top = 0x00601000 + PAGE_SIZE - 16;
+							other.user32 = true;
+							other.range[0].start = 0x00600000;
+							other.range[0].end = 0x00601000 + PAGE_SIZE;
+							other.range[0].flags = VM_P | VM_U | VM_W;
+							other.ranges = 1;
+							win32_gate_cup(&owner);
+							unsigned c0a = 0, c0p = 0, c0b = 0;
+							w32_gate_compat_counts(&c0a, &c0p, &c0b);
+							cup_start(&other);
+							uint64_t nuntil = net_ms() + 2000u;
+							while (cup_running(&other) && net_ms() < nuntil)
+								;
+							unsigned c1a = 0, c1p = 0, c1b = 0;
+							w32_gate_compat_counts(&c1a, &c1p, &c1b);
+							na = c1a - c0a;
+							np = c1p - c0p;
+							nb = c1b - c0b;
+							nwhy = w32_gate_compat_why();
+							if (!cup_running(&other) && na == 0 && np == 1 &&
+							    nb == 0 && nwhy == 2)
+								OK("Exe: the gate refuses a call from a Cup"
+								   " it does not belong to, and names that"
+								   " check: %u accepted, %u refused (%s)\n",
+								   na, np,
+								   w32_gate_compat_why_name(nwhy));
+							else
+								kprintf("       exe: the wrong-Cup check did"
+									" not fire as it should: running %s, %u"
+									" accepted, %u page, %u bytes, last"
+									" refusal %u (%s)\n",
+									cup_running(&other) ? "still" : "no",
+									na, np, nb, nwhy,
+									w32_gate_compat_why_name(nwhy));
+						}
+					}
+					win32_gate_cup(NULL);
 				}
 				/* A converted pointer site that nothing called is not a tested site: this line
 		 * says which of them ran on this boot. */
