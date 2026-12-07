@@ -2498,6 +2498,81 @@ static uint64_t __attribute__((ms_abi)) host_get_system_default_lcid(void)
 	return 0x0409;
 }
 
+/* The pseudo-handles are the two numbers Windows documents, not handles this machine has to
+ * invent: (HANDLE)-1 for the process and (HANDLE)-2 for the thread, and every call that takes one
+ * treats it as "me". A program that compares what it got with what it was told is the same
+ * program on Windows. */
+static uint64_t __attribute__((ms_abi)) host_get_current_process(void)
+{
+	return 0xFFFFFFFFFFFFFFFFULL;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_current_thread(void)
+{
+	return 0xFFFFFFFFFFFFFFFEULL;
+}
+
+/* 437 is the OEM code page of an en-US XP machine and 1252 its ANSI one, which host_get_acp
+ * already states; the console is the OEM one, so its input and output code pages are 437. */
+static uint64_t __attribute__((ms_abi)) host_get_oem_cp(void)
+{
+	return 437;
+}
+
+/* Nothing here debugs a program, so the answer is the true one rather than a cheerful yes. */
+static uint64_t __attribute__((ms_abi)) host_is_debugger_present(void)
+{
+	return 0;
+}
+
+/* The UI language and the thread locale follow the one locale this machine states (0x0409), so
+ * they are the same answer as host_get_system_default_lcid and host_get_user_default_lcid. */
+static uint64_t __attribute__((ms_abi)) host_get_user_ui_language(void)
+{
+	return 0x0409;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_user_default_lang_id(void)
+{
+	return 0x0409;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_system_default_lang_id(void)
+{
+	return 0x0409;
+}
+
+static uint64_t __attribute__((ms_abi)) host_get_thread_locale(void)
+{
+	return 0x0409;
+}
+
+/* MulDiv, with the rounding Windows documents: the product is formed in 64 bits, the division
+ * rounds half away from zero, and an overflow or a zero divisor answers -1 rather than a wrong
+ * number. The 32-bit arguments arrive as the low halves of the registers, sign-extended here
+ * because the product must be the signed one the program meant. */
+static uint64_t __attribute__((ms_abi)) host_mul_div(uint64_t a, uint64_t b, uint64_t c)
+{
+	int64_t n = (int64_t)(int32_t)(uint32_t)a;
+	int64_t m = (int64_t)(int32_t)(uint32_t)b;
+	int64_t d = (int64_t)(int32_t)(uint32_t)c;
+	/* the answer is a 32-bit int in eax, so it leaves zero-extended: -1 is 0xFFFFFFFF */
+	if (d == 0)
+		return 0xFFFFFFFFULL;
+	int64_t product;
+	if (__builtin_mul_overflow(n, m, &product))
+		return 0xFFFFFFFFULL;
+	int64_t q = product / d;
+	int64_t r = product % d;
+	uint64_t ar = (uint64_t)(r < 0 ? -r : r);
+	uint64_t ad = (uint64_t)(d < 0 ? -d : d);
+	if (r != 0 && ar * 2 >= ad)
+		q += (q >= 0) ? 1 : -1;
+	if (q > 0x7FFFFFFFLL || q < -0x80000000LL)
+		return 0xFFFFFFFFULL;
+	return (uint64_t)(uint32_t)q;
+}
+
 static uint64_t __attribute__((ms_abi)) host_get_user_default_lcid(void)
 {
 	return 0x0409;
@@ -3166,6 +3241,15 @@ static const struct win32_binding bindings[] = {
 	{ "kernel32.dll", "GetVersionExA", MSABI_CAST(host_get_version_ex),
 	  "the version ntver.c reports", 0 },
 	{ "kernel32.dll", "GetACP", MSABI_CAST(host_get_acp), "1252", 0 },
+	{ "kernel32.dll", "GetOEMCP", MSABI_CAST(host_get_oem_cp), "437", 0 },
+	{ "kernel32.dll", "GetCurrentProcess", MSABI_CAST(host_get_current_process), "the pseudo-handle -1", 0 },
+	{ "kernel32.dll", "GetCurrentThread", MSABI_CAST(host_get_current_thread), "the pseudo-handle -2", 0 },
+	{ "kernel32.dll", "IsDebuggerPresent", MSABI_CAST(host_is_debugger_present), "no debugger, so 0", 0 },
+	{ "kernel32.dll", "MulDiv", MSABI_CAST(host_mul_div), "rounds half away from zero; -1 on overflow", 0 },
+	{ "kernel32.dll", "GetUserDefaultUILanguage", MSABI_CAST(host_get_user_ui_language), "0x0409", 0 },
+	{ "kernel32.dll", "GetUserDefaultLangID", MSABI_CAST(host_get_user_default_lang_id), "0x0409", 0 },
+	{ "kernel32.dll", "GetSystemDefaultLangID", MSABI_CAST(host_get_system_default_lang_id), "0x0409", 0 },
+	{ "kernel32.dll", "GetThreadLocale", MSABI_CAST(host_get_thread_locale), "0x0409", 0 },
 	{ "kernel32.dll", "GetSystemDefaultLCID", MSABI_CAST(host_get_system_default_lcid), "0x0409", 0 },
 	{ "kernel32.dll", "GetUserDefaultLCID", MSABI_CAST(host_get_user_default_lcid), "0x0409", 0 },
 	{ "kernel32.dll", "GetCurrentThreadId", MSABI_CAST(host_get_current_thread_id), "1", 0 },

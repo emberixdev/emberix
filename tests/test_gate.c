@@ -147,6 +147,24 @@ int main(void)
 			CHECK(0);
 			break;
 		}
+	/* the batch of calls whose whole answer is a number Windows documents, and MulDiv's
+	 * rounding, which is the only arithmetic here a program can check */
+	CHECK(call("kernel32.dll", "GetOEMCP", 0, 0, 0, 0, 0) == 437);
+	CHECK(call("kernel32.dll", "GetCurrentProcess", 0, 0, 0, 0, 0) == 0xFFFFFFFFFFFFFFFFULL);
+	CHECK(call("kernel32.dll", "GetCurrentThread", 0, 0, 0, 0, 0) == 0xFFFFFFFFFFFFFFFEULL);
+	CHECK(call("kernel32.dll", "IsDebuggerPresent", 0, 0, 0, 0, 0) == 0);
+	CHECK(call("kernel32.dll", "GetUserDefaultUILanguage", 0, 0, 0, 0, 0) == 0x0409);
+	CHECK(call("kernel32.dll", "GetUserDefaultLangID", 0, 0, 0, 0, 0) == 0x0409);
+	CHECK(call("kernel32.dll", "GetSystemDefaultLangID", 0, 0, 0, 0, 0) == 0x0409);
+	CHECK(call("kernel32.dll", "GetThreadLocale", 0, 0, 0, 0, 0) == 0x0409);
+	/* 7*3/2 is 10.5 and rounds to 11; -7*3/2 is -10.5 and rounds to -11; 10/4 is 2.5 and
+	 * rounds to 3; a zero divisor and an overflow both answer -1 */
+	CHECK(call("kernel32.dll", "MulDiv", 7, 3, 2, 0, 0) == 11);
+	CHECK(call("kernel32.dll", "MulDiv", (uint64_t)(int64_t)-7, 3, 2, 0, 0) ==
+	      0xFFFFFFF5ull);                              /* -11, as the 32-bit int eax holds */
+	CHECK(call("kernel32.dll", "MulDiv", 10, 1, 4, 0, 0) == 3);
+	CHECK(call("kernel32.dll", "MulDiv", 1, 1, 0, 0, 0) == 0xFFFFFFFFULL);
+	CHECK(call("kernel32.dll", "MulDiv", 0x7FFFFFFF, 0x7FFFFFFF, 1, 0, 0) == 0xFFFFFFFFULL);
 	CHECK(w32_gate_call(9999, 0, 0, 0, 0, base) == 0);           /* a selector past the table */
 	/* ExitProcess does not unwind the kernel: it asks the Cup to end */
 	CHECK(call("kernel32.dll", "ExitProcess", 7, 0, 0, 0, base + 0x800) == 0);
