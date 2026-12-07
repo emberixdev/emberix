@@ -38,6 +38,22 @@ static void set_gate(int v, uint64_t handler, uint8_t ist)
 	idt[v].zero = 0;
 }
 
+/* A gate ring 3 may take: same IDT, DPL3, so `int 0x80` from a 32-bit program reaches it. It is
+ * not 0x2E, which is where XP's own system call gate sits: a program that probes for XP must not
+ * find our binding table there. */
+extern void isr_compat80(void);
+
+static void set_user_gate(int v, uint64_t handler)
+{
+	idt[v].off_lo = handler & 0xFFFF;
+	idt[v].sel = SEL_KERNEL_CS;
+	idt[v].ist = 0;
+	idt[v].type_attr = 0xEE;           /* present, DPL3, 64-bit interrupt gate */
+	idt[v].off_mid = (handler >> 16) & 0xFFFF;
+	idt[v].off_hi = handler >> 32;
+	idt[v].zero = 0;
+}
+
 void idt_init(void)
 {
 	/* Stubs are exactly 32 bytes each; verify the assembler agreed. */
@@ -47,6 +63,7 @@ void idt_init(void)
 		uint8_t ist = v == 8 ? 1 : v == 2 ? 2 : v == 18 ? 3 : 0;
 		set_gate(v, (uint64_t)(uintptr_t)isr_stubs + (uint64_t)v * 32, ist);
 	}
+	set_user_gate(0x80, (uint64_t)(uintptr_t)isr_compat80);
 	struct idt_ptr ip = { sizeof(idt) - 1, (uint64_t)(uintptr_t)idt };
 	__asm__ volatile("lidt %0" : : "m"(ip));
 }

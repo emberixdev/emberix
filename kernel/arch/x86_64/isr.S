@@ -49,6 +49,36 @@ isr_stubs:
 	.globl isr_stubs_end
 isr_stubs_end:
 
+/*
+ * The 32-bit gate's entry. A compat-mode interrupt pushes a 32-bit frame - EIP, CS, EFLAGS, ESP,
+ * SS, twenty bytes - so the 64-bit isr_common shape cannot be reused. The callee-saved registers
+ * are kept because a 32-bit program expects them back; RAX is left holding the handler's answer,
+ * which is the only way to return a value to a program whose EAX the CPU did not save.
+ */
+	.balign 16
+	.globl isr_compat80
+isr_compat80:
+	pushq %rbx
+	pushq %rbp
+	pushq %rsi
+	pushq %rdi
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movq 64(%rsp), %rdi          /* the compat frame, above the eight saved registers */
+	cld
+	call w32_gate_compat
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	popq %rdi
+	popq %rsi
+	popq %rbp
+	popq %rbx
+	iretq
+
 isr_common:
 	pushq %rax
 	pushq %rcx

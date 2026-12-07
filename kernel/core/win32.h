@@ -87,6 +87,12 @@ void win32_stop(void);
 void win32_pump(void);
 /* The per-site counters for the gate's converted pointer sites, printed at the end of a boot. */
 void win32_gate_sites_print(void);
+
+/* The 32-bit entry: the handler the compat stub calls, and its counters, so a boot prints the
+ * counted refusals beside the 64-bit ones instead of reporting an absence. */
+struct compat_frame;
+uint64_t w32_gate_compat(struct compat_frame *f);
+void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes);
 bool win32_type(unsigned ch);
 
 /* What each import of the personality becomes: the note for a name, and the whole table for the

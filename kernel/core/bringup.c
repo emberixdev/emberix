@@ -1378,6 +1378,57 @@ bool bringup_drivers(void)
 						}
 					}
 				}
+				/* Step 6: the 32-bit gate is reachable, and a hand-made call into it is
+				 * refused and counted. The program's own page holds `int 0x80` at its
+				 * first two bytes - a call from outside the gate page, made by hand -
+				 * and the counter must move. A gate that refuses nothing proves
+				 * nothing: the number is the proof. */
+				{
+					struct cup g32;
+					unsigned ga = 0, gp = 0, gb = 0;
+					if (!cup_create(&g32, "compat-gate", NULL, NULL, 0)) {
+						kprintf("       exe: the gate probe could not make a Cup\n");
+					} else {
+						uint64_t gpa = pmm_alloc_zero(0), gsp = pmm_alloc_zero(0);
+						bool gm = gpa && gsp &&
+							vmm_map_private(&g32.space, 0x00500000, gpa,
+									VM_P | VM_U) &&
+							vmm_map_private(&g32.space, 0x00501000, gsp,
+									VM_P | VM_U | VM_W);
+						if (!gm) {
+							kprintf("       exe: the gate probe could not map its"
+								" pages\n");
+						} else {
+							uint8_t *gp2 = (uint8_t *)pmm_p2v(gpa);
+							gp2[0] = 0xCD;                /* int 0x80, by hand */
+							gp2[1] = 0x80;
+							gp2[2] = 0xFA;                /* cli */
+							g32.entry = 0x00500000;
+							g32.stack_top = 0x00501000 + PAGE_SIZE - 16;
+							g32.user32 = true;
+							g32.range[0].start = 0x00500000;
+							g32.range[0].end = 0x00501000 + PAGE_SIZE;
+							g32.range[0].flags = VM_P | VM_U | VM_W;
+							g32.ranges = 1;
+							cup_start(&g32);
+							uint64_t guntil = net_ms() + 2000u;
+							while (cup_running(&g32) && net_ms() < guntil)
+								;
+							w32_gate_compat_counts(&ga, &gp, &gb);
+							if (!cup_running(&g32) && gp > 0)
+								OK("Exe: the 32-bit gate was reached from a"
+								   " 32-bit Cup and refused the hand-made call:"
+								   " %u accepted, %u refused outside the gate page,"
+								   " %u refused for bytes the kernel did not write\n",
+								   ga, gp, gb);
+							else
+								kprintf("       exe: the 32-bit gate's refusal"
+									" count is wrong: running %s, %u accepted,"
+									" %u page, %u bytes\n",
+									cup_running(&g32) ? "still" : "no", ga, gp, gb);
+						}
+					}
+				}
 				/* A converted pointer site that nothing called is not a tested site: this line
 		 * says which of them ran on this boot. */
 		win32_gate_sites_print();

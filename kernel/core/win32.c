@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <kernel.h>
+#include <emberix/layout.h>
 #include "win32.h"
 #include "pe.h"
 #include "../gui/apps.h"
@@ -3765,6 +3766,90 @@ uint64_t w32_gate_thunk(const char *module, size_t mod_len, const char *fn, size
 	gate_slot_disp[slot] = disp;
 	gate_slot_count++;
 	return va;
+}
+
+/* ---------------------------------------------------------------- the 32-bit entry */
+/*
+ * A 32-bit program cannot use the 64-bit entry: SYSCALL is invalid in compatibility mode, so it
+ * takes #UD rather than reaching the kernel. It comes in through `int 0x80` instead, on a gate
+ * ring 3 may take (IDT 0x80, DPL3), and the CPU pushes a 32-bit frame: EIP, CS, EFLAGS, ESP, SS.
+ *
+ * The checks are the same three as the 64-bit entry, and they are here rather than in a copy of
+ * the 64-bit code so there is one place to read them:
+ *   1. the return EIP must be the byte after an `int 0x80`, inside the gate page;
+ *   2. the bytes around it must be the bytes the kernel wrote, compared in full;
+ *   3. every refusal is counted, in its own counters, so a boot prints a number and not an absence.
+ * The binding is chosen by the slot, which is the slot the kernel wrote, not by anything the
+ * program put in a register.
+ */
+struct compat_frame {
+	uint32_t eip, cs, eflags, esp, ss;
+};
+
+static unsigned gate32_accepted, gate32_refused_page, gate32_refused_bytes;
+
+/* The bytes of one 32-bit entry. `int 0x80` then `ret`: the return value is in eax, because a
+ * compat-mode interrupt does not save the general registers, so what the handler leaves in rax is
+ * what the program finds in eax. */
+static size_t gate_entry32_bytes(uint8_t *code, size_t cap)
+{
+	if (cap < GATE_STRIDE)
+		return 0;
+	memset(code, 0x90, GATE_STRIDE);
+	code[0] = 0xCD;
+	code[1] = 0x80;
+	code[2] = 0xC3;
+	return 3;
+}
+
+uint64_t w32_gate_compat(struct compat_frame *f)
+{
+	struct cup *c = cup_current();
+	if (!c || c != gate_cup || !c->user32 || !c->gate_va) {
+		gate32_refused_page++;
+		return 0;
+	}
+	if (f->cs != SEL_USER_CS32_3) {           /* the frame must be a 32-bit program's */
+		gate32_refused_page++;
+		return 0;
+	}
+	if (f->eip < 2) {
+		gate32_refused_page++;
+		return 0;
+	}
+	uint64_t at = (uint64_t)f->eip - 2;
+	uint64_t end = c->gate_va + (uint64_t)gate_slot_count * GATE_STRIDE;
+	if (at < c->gate_va || at >= end) {
+		gate32_refused_page++;
+		return 0;
+	}
+	uint8_t want[GATE_STRIDE], have[GATE_STRIDE];
+	if (!gate_entry32_bytes(want, sizeof want)) {
+		gate32_refused_bytes++;
+		return 0;
+	}
+	uint8_t *p = vmm_window(&c->space, at, NULL);
+	if (!p) {
+		gate32_refused_page++;
+		return 0;
+	}
+	memcpy(have, p, sizeof have);
+	if (memcmp(want, have, sizeof have) != 0) {
+		gate32_refused_bytes++;
+		return 0;
+	}
+	gate32_accepted++;
+	return 0;
+}
+
+void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes)
+{
+	if (accepted)
+		*accepted = gate32_accepted;
+	if (page)
+		*page = gate32_refused_page;
+	if (bytes)
+		*bytes = gate32_refused_bytes;
 }
 
 /* A check of the check, run on the machine rather than argued about: the entry's own RIP is
