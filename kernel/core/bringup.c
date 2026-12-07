@@ -1050,6 +1050,48 @@ bool bringup_drivers(void)
 						   (unsigned)pi.section_align, (unsigned)pi.file_align);
 					}
 				}
+				/* Step 2: the file-backed mapping mechanism, proved on the real file.
+				 * Sixteen pages of it, translated through the Cup's own page tables and
+				 * compared with the same bytes read from the file, so the proof is the
+				 * mapping and the contents together. */
+				if (got_http) {
+					int fnode = vfs_find("/Home/firefox.exe");
+					struct cup fc;
+					const char *cerr = "";
+					uint64_t fbase = USER_BASE + 0x00200000ULL;
+					size_t flen = 16 * PAGE_SIZE;
+					if (!cup_create(&fc, "filemap-probe", NULL, NULL, 0)) {
+						kprintf("       exe: the file-mapping probe could not make a Cup\n");
+					} else if (!cup_map_file_range(&fc, fnode, fbase, flen, &cerr)) {
+						console_set_color(COL_WARN, COL_BG);
+						kprintf("       exe: the file mapping failed: %s\n", cerr);
+						console_set_color(COL_FG, COL_BG);
+					} else {
+						uint64_t pa0 = 0, fl0 = 0, pal = 0, fll = 0;
+						bool tr0 = vmm_translate(&fc.space, fbase, &pa0, &fl0);
+						bool trl = vmm_translate(&fc.space, fbase + flen - PAGE_SIZE,
+									&pal, &fll);
+						uint8_t want0[16], wantl[16];
+						vfs_read(fnode, 0, want0, sizeof want0);
+						vfs_read(fnode, flen - PAGE_SIZE, wantl, sizeof wantl);
+						bool same0 = tr0 && memcmp((const void *)pmm_p2v(pa0), want0,
+									  sizeof want0) == 0;
+						bool samel = trl && memcmp((const void *)pmm_p2v(pal), wantl,
+									  sizeof wantl) == 0;
+						if (same0 && samel)
+							OK("Exe: %u pages of the installer mapped into a Cup, read from the"
+							   " file through pmm_p2v, first and last page match the file"
+							   " byte for byte\n", (unsigned)(flen / PAGE_SIZE));
+						else {
+							console_set_color(COL_WARN, COL_BG);
+							kprintf("       exe: the file mapping did not match: first page"
+								" %s (translate %s), last page %s (translate %s)\n",
+								same0 ? "ok" : "DIFFERS", tr0 ? "ok" : "no",
+								samel ? "ok" : "DIFFERS", trl ? "ok" : "no");
+							console_set_color(COL_FG, COL_BG);
+						}
+					}
+				}
 				kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
 					" bad %u, snd_una %#x snd_nxt %#x rcv_nxt %#x wnd %u rx %u\n",
 					(unsigned)ni.tcp.state, ni.tcp.sent, ni.tcp.recd,

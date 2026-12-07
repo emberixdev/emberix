@@ -7,6 +7,7 @@
 #include "../time/eclock.h"
 #include "../route/route.h"
 #include "cup.h"
+#include "../fs/vfs.h"
 #include "../arch/x86_64/syscall.h"
 #include "pe.h"
 #include "pe_load.h"
@@ -161,6 +162,55 @@ static bool map_stack(struct cup *c, const char **err)
 	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
 	c->ranges++;
 	c->scratch = sh_page;
+	return true;
+}
+
+/* Map `len` bytes of a file into a Cup at `va`, page by page, reading each page's bytes from the
+ * file straight into the frame through the kernel's window on it (pmm_p2v). The kernel holds a
+ * mapping and a file handle, never the program's bytes. Eager: every page is mapped and filled
+ * before this returns, so nothing depends on a fault handler later - a write into a page that was
+ * not there is a fault path nobody designed, and it would be the last bug found. */
+bool cup_map_file_range(struct cup *c, int node, uint64_t va, size_t len, const char **err)
+{
+	const char *dummy = "";
+	if (!err)
+		err = &dummy;
+	if (!c || node < 0 || len == 0 || (va & (PAGE_SIZE - 1))) {
+		*err = "not a page-aligned range to map";
+		return false;
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	size_t size = vfs_size(node);
+	if (len > size)
+		len = size;
+	uint64_t span = (uint64_t)((len + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1));
+	uint64_t end = va + span;
+	for (uint64_t a = va; a < end; a += PAGE_SIZE) {
+		uint64_t pa = pmm_alloc_zero(0);
+		if (!pa) {
+			*err = "out of memory while mapping the file";
+			return false;
+		}
+		size_t off = (size_t)(a - va);
+		size_t n = len - off;
+		if (n > PAGE_SIZE)
+			n = PAGE_SIZE;
+		if ((size_t)vfs_read(node, off, (void *)pmm_p2v(pa), n) != n) {
+			*err = "the file could not be read into the page";
+			return false;
+		}
+		if (!vmm_map(&c->space, a, pa, VM_P | VM_U | VM_W | VM_NX)) {
+			*err = "cannot map a file page (address already in use?)";
+			return false;
+		}
+	}
+	c->range[c->ranges].start = va;
+	c->range[c->ranges].end = end;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
+	c->ranges++;
 	return true;
 }
 

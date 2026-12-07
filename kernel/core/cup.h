@@ -71,6 +71,9 @@ bool cup_load(struct cup *c, const void *blob, size_t size, const char **err);
  * program it is running. False + reason on any problem; nothing is left mapped on failure.
  */
 bool cup_load_pe(struct cup *c, const void *blob, size_t size, const char **err);
+
+/* Map part of a file into a Cup's space, filling each page from the file through pmm_p2v. */
+bool cup_map_file_range(struct cup *c, int node, uint64_t va, size_t len, const char **err);
 /* Creates the thread, enters ring 3 on it, and returns: the caller keeps running while the
  * program does. The desktop uses this so a .exe does not freeze it. */
 void cup_start(struct cup *c);
