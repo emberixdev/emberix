@@ -93,6 +93,8 @@ struct net_card_state {
 	uint32_t tdbal, tdbah, tdlen, rdbal, rdlen;   /* the ring bases and lengths, read back */
 	uint32_t tx_ring_va, rx_ring_va;              /* where the driver's own rings live */
 	uint8_t txd0[16];         /* the first transmit descriptor's bytes, as the card would read it */
+	uint8_t rxd0[16];         /* the first receive descriptor's bytes, and the buffer it points at */
+	uint8_t rxb0[16];
 };
 bool net_card_state(struct net_card_state *s);
 

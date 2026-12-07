@@ -189,8 +189,11 @@ bool net_card_state(struct net_card_state *s)
 		s->tx_ring_va = (uint32_t)(uintptr_t)net_ring.tx;
 		s->rx_ring_va = (uint32_t)(uintptr_t)net_ring.rx;
 		s->rctl = net_e1000_io.in32(net_e1000_io.ctx, E1000_RCTL);
-		for (unsigned i = 0; i < 16; i++)
+		for (unsigned i = 0; i < 16; i++) {
 			((uint8_t *)s->txd0)[i] = ((const uint8_t *)(const void *)net_ring.tx)[i];
+			((uint8_t *)s->rxd0)[i] = ((const uint8_t *)(const void *)net_ring.rx)[i];
+			((uint8_t *)s->rxb0)[i] = net_ring.rx_buf[i];
+		}
 		return true;
 	}
 #endif
@@ -259,6 +262,12 @@ bool net_start(struct net_device *n)
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDBAH, 0);
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDLEN, E1000_RING_SLOTS * 16u);
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDH, 0);
+	/* The receive ring is armed last, and only now that the card can reach memory: a ring armed
+	 * before the bus-master bit is set is a ring the card has never seen. RDLEN, RDBA, RDT. */
+	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDLEN, E1000_RING_SLOTS * 16u);
+	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDBAL, (uint32_t)(uintptr_t)net_ring.rx);
+	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDBAH, 0);
+	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDT, E1000_RING_SLOTS - 1);
 	e1000_link(&net_ring, &net_link_hw);
 	net_link_ready = true;
 	for (unsigned i = 0; i < 6; i++)

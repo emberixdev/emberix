@@ -24,6 +24,7 @@
 #include "../drivers/drvmgr.h"
 #include "../drivers/net.h"
 #include "../drivers/netstack.h"
+#include "../time/eclock.h"
 #include "../drivers/ata.h"
 #include "../console/fbcon.h"
 
@@ -906,6 +907,24 @@ bool bringup_drivers(void)
 			else
 				kprintf("       net: no echo reply sent straight at 52:55:0a:00:02:02 "
 					"(%s, %u polls)\n", sent ? "frame sent" : "send refused", polls);
+		}
+		/* Does the card see what arrived, given time? A tight poll loop can finish before the
+		 * reply exists; this says whether the ring moves at all. */
+		if (l) {
+			uint64_t t0 = eclock_monotonic_ns();
+			while (eclock_monotonic_ns() - t0 < 50000000ULL)
+				;
+			struct net_card_state w;
+			if (net_card_state(&w))
+				kprintf("       net: 50 ms later, rx head %u, %u frames received\n",
+					w.rdh, w.rx_frames);
+			if (net_card_state(&w))
+				kprintf("       net: rxd0 %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+					" %02x%02x%02x%02x, buffer starts %02x%02x%02x%02x%02x%02x\n",
+					w.rxd0[0], w.rxd0[1], w.rxd0[2], w.rxd0[3], w.rxd0[4], w.rxd0[5],
+					w.rxd0[6], w.rxd0[7], w.rxd0[8], w.rxd0[9], w.rxd0[10], w.rxd0[11],
+					w.rxd0[12], w.rxd0[13], w.rxd0[14], w.rxd0[15], w.rxb0[0], w.rxb0[1],
+					w.rxb0[2], w.rxb0[3], w.rxb0[4], w.rxb0[5]);
 		}
 		/* The card line: what actually happened, so a silent failure cannot hide here. */
 		struct net_card_state cs;
