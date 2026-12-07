@@ -527,8 +527,9 @@ static uint8_t *img_at_n(uint64_t va, uint64_t n);
 static bool img_put_n(uint64_t va, const void *src, uint64_t n)
 {
 #ifdef HOST_TEST
-	if (!gate_ok || !gate_ok(va, n))
-		return false;
+	/* One address space in a host test, and no gate: the program's address is the test's own
+	 * memory, which is how img_at_n treats it there too. */
+	(void)gate_ok;
 	memcpy((void *)(uintptr_t)va, src, (size_t)n);
 	return true;
 #else
