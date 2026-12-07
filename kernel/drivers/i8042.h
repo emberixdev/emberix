@@ -25,6 +25,7 @@
  * polling, which still works, only without waking the processor. */
 bool i8042_irq_init(void);
 bool i8042_irq_ready(void);
+unsigned i8042_port_bytes(void);
 
 /* Called from the interrupt dispatcher for vector 0x21 (IRQ1) and 0x2C (IRQ12). Each reads the
  * data port when the controller says a byte is waiting and acknowledges the 8259. */

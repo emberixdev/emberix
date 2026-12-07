@@ -212,7 +212,7 @@ int logon_run(void)
 	done = false;
 	draw();
 	const struct kbd_port port = { lport_status, lport_read, NULL };
-	uint32_t spins = 0;
+	uint32_t seen_bytes = 0, seen_packets = 0;
 	while (!done) {
 		/* Both paths: the controller may be delivering into the interrupt rings or answering
 		 * the port directly, depending on how it was opened. */
@@ -251,12 +251,20 @@ int logon_run(void)
 			dirty = false;
 			draw();
 		}
-		if ((++spins & 0xFFFF) == 0)
-			kprintf("[ .. ] Logon: pointer %d,%d left %d, %u bytes, %u packets, row %u\n",
-				ms.x, ms.y, ms.left, mbytes, mpackets, first_row);
+		/* The pointer line is printed when the numbers change, not on a spin count: on a spin
+		 * count it printed thousands of lines a second and painted over the screen it was
+		 * describing, so a screendump of this screen showed the log instead of the chooser. */
+		if (mbytes != seen_bytes || mpackets != seen_packets) {
+			seen_bytes = mbytes;
+			seen_packets = mpackets;
+			kprintf("[ .. ] Logon: pointer %d,%d left %d, %u bytes, %u packets, port %u, irqs %u, dropped %u, row %u\n",
+				ms.x, ms.y, ms.left, mbytes, mpackets, i8042_port_bytes(),
+				i8042_mouse_irqs(), i8042_mouse_dropped(), first_row);
+		}
 	}
-	kprintf("[ ok ] Logon: mouse %u bytes, %u packets, pointer %d,%d, row %u\n",
-		mbytes, mpackets, ms.x, ms.y, first_row);
+	kprintf("[ ok ] Logon: mouse %u bytes, %u packets, port %u, irqs %u, dropped %u, pointer %d,%d, row %u\n",
+		mbytes, mpackets, i8042_port_bytes(), i8042_mouse_irqs(), i8042_mouse_dropped(),
+		ms.x, ms.y, first_row);
 	(void)eb_profile_choose((unsigned)sel);
 	return sel;
 }

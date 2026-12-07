@@ -187,12 +187,14 @@ int main(int argc, char **argv)
 	CHECK(tap.events == 100 * KBD_PUMP_BUDGET);
 	CHECK(tap.last == 'a');
 
-	/* mouse bytes and timeout bytes share the port and are dropped, not decoded */
+	/* a port that offers only mouse bytes: the keyboard's pump takes none of them and decodes
+	 * none. Reading them here and dropping them is what used to eat the mouse's packets before
+	 * the mouse's own pump ran; the byte stays in the port for that pump. */
 	struct stuck mouse = { 0x1E, (uint8_t)(KBD_STATUS_DATA | KBD_STATUS_AUX), 0 };
 	tap = (struct tap){ 0, 0, false };
 	port = (struct kbd_port){ stuck_status, stuck_read, &mouse };
-	CHECK(kbd_pump(&pst, &port, 16, tap_event, &tap) == 16);
-	CHECK(mouse.reads == 16);
+	CHECK(kbd_pump(&pst, &port, 16, tap_event, &tap) == 0);
+	CHECK(mouse.reads == 0);
 	CHECK(tap.events == 0);
 	struct stuck bad = { 0x1E, (uint8_t)(KBD_STATUS_DATA | KBD_STATUS_TIMEOUT), 0 };
 	port = (struct kbd_port){ stuck_status, stuck_read, &bad };

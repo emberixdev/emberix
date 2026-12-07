@@ -177,18 +177,36 @@ int main(void)
 	/* the keyboard bytes were read and thrown away by this pump, so nothing reached the decoder */
 	CHECK(p.resyncs == 0);
 
-	/* the keyboard's pump drops the mouse's bytes and does not turn them into keys */
+	/* the keyboard's pump stops at the mouse's byte and leaves it where it is. Reading it and
+	 * throwing it away is what lost injected motion: this pump runs first, and it took every
+	 * byte in the port before the mouse's pump could see one. */
 	struct fake g = { 0 };
 	packet(&g, 0x08, 9, 9);
 	put(&g, 0x1E, false);
 	g.limit = sizeof(g.bytes);
 	struct kbd_state st;
 	kbd_state_init(&st);
-	unsigned keys = 0;
 	struct kbd_port kp = { f_status, f_read, &g };
 	unsigned seen = kbd_pump(&st, &kp, KBD_PUMP_BUDGET, NULL, NULL);
-	CHECK(seen == g.n);
-	(void)keys;
+	CHECK(seen == 0);                       /* not one byte taken: the first one is the mouse's */
+	CHECK(g.n == 4);                        /* and nothing left the stream */
+	CHECK(g.at == 0);
+	/* the mouse's pump then finds the whole packet where the keyboard's pump left it */
+	struct mouse_state gp;
+	mouse_init(&gp, 640, 480);
+	CHECK(mouse_pump(&gp, &kp, MOUSE_PUMP_BUDGET) == 4);
+	CHECK(gp.packets == 1);
+
+	/* a keyboard byte ahead of the mouse's is still decoded, and the pump stops after it */
+	struct fake k = { 0 };
+	put(&k, 0x1E, false);
+	packet(&k, 0x08, 9, 9);
+	k.limit = sizeof(k.bytes);
+	struct kbd_state st2;
+	kbd_state_init(&st2);
+	struct kbd_port kp2 = { f_status, f_read, &k };
+	CHECK(kbd_pump(&st2, &kp2, KBD_PUMP_BUDGET, NULL, NULL) == 1);
+	CHECK(k.n - k.at == 3);                 /* the mouse's three bytes are untouched */
 
 	/* a controller that never empties is read exactly `budget` times, not forever */
 	struct fake h = { 0 };

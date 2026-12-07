@@ -252,10 +252,15 @@ unsigned kbd_pump(struct kbd_state *st, const struct kbd_port *port, unsigned bu
 		uint8_t status = port->status(port->ctx);
 		if (!(status & KBD_STATUS_DATA))
 			break;
+		/* The port is shared with the mouse: an aux byte is the mouse's, and it is left in
+		 * the port for the mouse's own pump. Reading it here and dropping it is how injected
+		 * motion was being eaten - this pump runs first in the logon loop, took every byte,
+		 * and threw the mouse's away. A timeout byte is a controller error and is consumed. */
+		if (status & KBD_STATUS_AUX)
+			break;
 		uint8_t byte = port->read(port->ctx);
 		n++;
-		/* The port is shared with the mouse, and a timeout byte is a controller error. */
-		if (status & (KBD_STATUS_AUX | KBD_STATUS_TIMEOUT))
+		if (status & KBD_STATUS_TIMEOUT)
 			continue;
 		struct kbd_event ev;
 		if (!kbd_decode(st, byte, &ev))

@@ -21,6 +21,7 @@ static struct ring mring = { mbuf, I8042_MOUSE_RING, 0, 0, 0, 0, 0 };
 
 static bool ready;
 static unsigned k_irqs, m_irqs;
+static unsigned port_bytes;   /* every byte taken from 0x60 by any path: what the device delivered */
 
 static bool ring_push(struct ring *r, uint8_t b)
 {
@@ -55,6 +56,7 @@ unsigned i8042_mouse_irqs(void) { return m_irqs; }
 unsigned i8042_key_dropped(void) { return kring.dropped; }
 unsigned i8042_mouse_dropped(void) { return mring.dropped; }
 bool i8042_irq_ready(void) { return ready; }
+unsigned i8042_port_bytes(void) { return port_bytes; }
 
 unsigned i8042_mouse_drain(unsigned budget)
 {
@@ -76,12 +78,42 @@ static void ctl_wait(void)
 	}
 }
 
+/* One byte from the aux port, waiting for it: the mouse answers every command with an ACK, and a
+ * device that has not been configured does something reasonable-looking and wrong. */
+static bool aux_read(uint8_t *out, unsigned spins_max)
+{
+	for (unsigned i = 0; i < spins_max; i++) {
+		uint8_t st = inb(0x64);
+		if (st & 0x01) {
+			uint8_t b = inb(0x60);
+			port_bytes++;
+			if (st & 0x20) {
+				*out = b;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* A command to the mouse: 0xD4 says the next byte is the aux port's, then the ACK comes back. */
+static bool aux_cmd(uint8_t cmd)
+{
+	ctl_wait();
+	outb(0x64, 0xD4);
+	ctl_wait();
+	outb(0x60, cmd);
+	uint8_t ack = 0;
+	return aux_read(&ack, 200000) && ack == 0xFA;
+}
+
 static void drain_controller(void)
 {
 	for (unsigned i = 0; i < 64; i++) {
 		if (!(inb(0x64) & 0x01))
 			return;
 		(void)inb(0x60);
+		port_bytes++;
 	}
 }
 
@@ -162,6 +194,21 @@ bool i8042_irq_init(void)
 	outb(0x60, cfg);
 	ctl_wait();
 
+	/* The mouse's own configuration. Nothing here was ever sent before: the device was left at
+	 * whatever the firmware had set, which is why injected moves arrived as a trickle. The
+	 * sample rate is the guest's to choose (0xF3), and 200/s is the fastest the device takes;
+	 * 8 counts/mm resolution, then data reporting on. */
+	outb(0x64, 0xA8);                 /* the aux port itself */
+	ctl_wait();
+	bool rate_ok = aux_cmd(0xF3) && aux_cmd(0xC8);
+	bool res_ok = aux_cmd(0xE8) && aux_cmd(0x03);
+	bool on_ok = aux_cmd(0xF4);
+	uint8_t id = 0;
+	bool id_ok = aux_cmd(0xF2) && aux_read(&id, 200000);
+	kprintf("Input: mouse 200 samples/s %s, 8 counts/mm %s, reporting %s, device id %s %u\n",
+		rate_ok ? "set" : "REFUSED", res_ok ? "set" : "REFUSED", on_ok ? "on" : "REFUSED",
+		id_ok ? "ok" : "no answer", (unsigned)id);
+
 	/* The 8259's INTR line has to reach the processor, and with the local APIC in charge that
 	 * only happens when LINT0 is set to ExtINT delivery. */
 	if (!apic_extint_enable()) {
@@ -170,7 +217,9 @@ bool i8042_irq_init(void)
 			(unsigned)I8042_KEY_RING, (unsigned)I8042_MOUSE_RING, checks, failed);
 		return false;
 	}
-	outb(0x21, (uint8_t)(inb(0x21) & ~0x02u));   /* IRQ1: the keyboard */
+	/* IRQ1 is the keyboard; IRQ2 is the cascade, and with it masked nothing on the slave -
+	 * the mouse on IRQ12 - reaches the processor at all. */
+	outb(0x21, (uint8_t)(inb(0x21) & ~0x06u));
 	outb(0xA1, (uint8_t)(inb(0xA1) & ~0x10u));   /* IRQ12: the mouse */
 	ready = true;
 	kprintf("Input: keyboard on IRQ1, mouse on IRQ12 through the 8259's line (LINT0 ExtINT); "
@@ -189,6 +238,7 @@ void i8042_irq_keyboard(void)
 		if (!(st & 0x01))
 			break;
 		uint8_t b = inb(0x60);
+		port_bytes++;
 		if (st & 0x20)
 			(void)ring_push(&mring, b);   /* the mouse's byte, delivered on the keyboard's line */
 		else
@@ -205,6 +255,7 @@ void i8042_irq_mouse(void)
 		if (!(inb(0x64) & 0x01))
 			break;
 		(void)ring_push(&mring, inb(0x60));
+		port_bytes++;
 	}
 	m_irqs++;
 	outb(0xA0, 0x20);                             /* the slave, then the master */
