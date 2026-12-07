@@ -1025,6 +1025,31 @@ bool bringup_drivers(void)
 						(unsigned)elapsed, werr);
 					console_set_color(COL_FG, COL_BG);
 				}
+				/* The installer itself: load it the way the shell's exe command does,
+				 * and say exactly what the loader made of it. */
+				if (got_http) {
+					int node = vfs_find("/Home/firefox.exe");
+					size_t isz = node >= 0 ? vfs_size(node) : 0;
+					uint8_t *img = isz ? kmalloc(isz) : NULL;
+					if (!img) {
+						kprintf("       exe: the installer is %u bytes and the heap"
+							" has no room\n", (unsigned)isz);
+					} else if (vfs_read(node, 0, img, isz) != isz) {
+						kprintf("       exe: the installer could not be read back\n");
+						kfree(img);
+					} else {
+						struct win32_result wr;
+						if (!win32_load(img, isz, &wr))
+							kprintf("       exe: firefox setup did not load: %s\n",
+								wr.failed);
+						else
+							OK("Net: firefox setup loaded: base %#llx, entry %#llx,"
+							   " %u imports, %u denied, %u relocations\n",
+							   (unsigned long long)wr.base,
+							   (unsigned long long)wr.entry, wr.imports,
+							   wr.denied, wr.relocations);
+					}
+				}
 				kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
 					" bad %u, snd_una %#x snd_nxt %#x rcv_nxt %#x wnd %u rx %u\n",
 					(unsigned)ni.tcp.state, ni.tcp.sent, ni.tcp.recd,
