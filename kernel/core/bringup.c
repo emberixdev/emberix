@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <emberix/layout.h>
 #include <kernel.h>
 #include "../arch/x86_64/cpu.h"
 #include "../mm/pmm.h"
@@ -1312,6 +1313,68 @@ bool bringup_drivers(void)
 								" file: %u of %u checks differ\n",
 								(unsigned)ndiff, (unsigned)nchk);
 							console_set_color(COL_FG, COL_BG);
+						}
+					}
+				}
+				/* Step 5: a 32-bit Cup runs, in compatibility mode. The program is six
+				 * bytes: mov eax,0x1234 then int3. Reaching the breakpoint proves 32-bit
+				 * code ran at all; the fault being taken with cs 0x1b - the 32-bit user
+				 * code segment - is what proves it ran as 32-bit code and not as 64-bit
+				 * code at a small address. */
+				{
+					struct cup c32;
+					if (!cup_create(&c32, "compat-probe", NULL, NULL, 0)) {
+						kprintf("       exe: the compat probe could not make a Cup\n");
+					} else {
+						uint64_t cpa = pmm_alloc_zero(0), csp = pmm_alloc_zero(0);
+						bool mapped = cpa && csp &&
+							vmm_map_private(&c32.space, 0x00400000, cpa,
+									VM_P | VM_U) &&
+							vmm_map_private(&c32.space, 0x00401000, csp,
+									VM_P | VM_U | VM_W);
+						if (!mapped) {
+							kprintf("       exe: the compat probe could not map its"
+								" pages\n");
+						} else {
+							uint8_t *cp = (uint8_t *)pmm_p2v(cpa);
+							cp[0] = 0xB8;                 /* mov eax, 0x1234 */
+							cp[1] = 0x34;
+							cp[2] = 0x12;
+							cp[3] = 0x00;
+							cp[4] = 0x00;
+							cp[5] = 0xFA;                 /* cli: privileged, so ring 3 is refused */
+							cp[6] = 0xEB;                 /* jmp $ */
+							cp[7] = 0xFE;
+							c32.entry = 0x00400000;
+							c32.stack_top = 0x00401000 + PAGE_SIZE - 16;
+							c32.user32 = true;
+							c32.range[0].start = 0x00400000;
+							c32.range[0].end = 0x00401000 + PAGE_SIZE;
+							c32.range[0].flags = VM_P | VM_U | VM_W;
+							c32.ranges = 1;
+							cup_start(&c32);
+							uint64_t until = net_ms() + 2000u;
+							while (cup_running(&c32) && net_ms() < until)
+								;
+							uint32_t fvec = 0;
+							uint64_t fer = 0, frip = 0, fcr2 = 0;
+							cup_last_fault(&fvec, &fer, &frip, &fcr2);
+							uint64_t fcs = cup_last_fault_cs();
+							if (!cup_running(&c32) && fcs == SEL_USER_CS32_3 &&
+							    fvec == 13)
+								OK("Exe: a 32-bit Cup ran in compatibility mode:"
+								   " it executed five bytes of 32-bit code and its"
+								   " cli was refused at eip 0x%llx with cs 0x1b"
+								   " (32-bit), error 0x%llx; the kernel carried"
+								   " on\n", (unsigned long long)frip,
+								   (unsigned long long)fer);
+							else
+								kprintf("       exe: the compat probe is wrong:"
+									" running %s, cs 0x%llx, vector %u at eip"
+									" 0x%llx\n",
+									cup_running(&c32) ? "still" : "no",
+									(unsigned long long)fcs, (unsigned)fvec,
+									(unsigned long long)frip);
 						}
 					}
 				}

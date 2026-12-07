@@ -37,5 +37,6 @@
  * then OR 3), so the two paths agree only with these. */
 #define SEL_USER_DS3    0x23
 #define SEL_USER_CS64_3 0x2B
+#define SEL_USER_CS32_3 0x1B
 
 #endif

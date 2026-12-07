@@ -557,6 +557,31 @@ static void enter_user(uint64_t rip, uint64_t rsp)
 	__builtin_unreachable();
 }
 
+/* The same iretq, to the 32-bit user code segment: a Cup whose image is PE32 runs here, and the
+ * CPU enters compatibility mode with CS.L=0. iretq in long mode pops a 64-bit frame whatever the
+ * target, and the CPU then truncates the RIP and RSP it loads to 32 bits, which is what a 32-bit
+ * program's addresses are. */
+static void enter_user32(uint64_t rip, uint64_t rsp) __attribute__((noreturn));
+static void enter_user32(uint64_t rip, uint64_t rsp)
+{
+	__asm__ volatile(
+		"movw %[uds], %%ax\n\t"
+		"movw %%ax, %%ds\n\t"
+		"movw %%ax, %%es\n\t"
+		"pushq %[uss]\n\t"
+		"pushq %[usp]\n\t"
+		"pushq %[rfl]\n\t"
+		"pushq %[ucs]\n\t"
+		"pushq %[rip]\n\t"
+		"iretq"
+		:
+		: [uds] "r"((uint16_t)SEL_USER_DS3), [uss] "r"((uint64_t)SEL_USER_DS3),
+		  [usp] "r"(rsp), [rfl] "r"(0x202ULL), [ucs] "r"((uint64_t)SEL_USER_CS32_3),
+		  [rip] "r"(rip)
+		: "rax", "memory");
+	__builtin_unreachable();
+}
+
 static void cup_thread_main(void *arg)
 {
 	struct cup *c = arg;
@@ -622,6 +647,8 @@ static void cup_thread_main(void *arg)
 				(unsigned long long)c->entry);
 		}
 	}
+	if (c->user32)
+		enter_user32(c->entry, c->stack_top);
 	enter_user(c->entry, c->stack_top);
 }
 
@@ -846,7 +873,12 @@ static void cup_teardown(void)
 }
 
 static uint32_t last_fault_vector;
-static uint64_t last_fault_error, last_fault_rip, last_fault_cr2;
+static uint64_t last_fault_error, last_fault_rip, last_fault_cr2, last_fault_cs;
+
+uint64_t cup_last_fault_cs(void)
+{
+	return last_fault_cs;
+}
 
 void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *cr2)
 {
@@ -856,13 +888,15 @@ void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *
 	if (cr2) *cr2 = last_fault_cr2;
 }
 
-void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2, uint64_t rsp)
+void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2, uint64_t rsp,
+	      uint64_t cs)
 {
 	struct cup *c = cup_current();
 	last_fault_vector = vector;
 	last_fault_error = error;
 	last_fault_rip = rip;
 	last_fault_cr2 = cr2;
+	last_fault_cs = cs;
 	console_set_color(COL_WARN, COL_BG);
 	if (vector == 14)
 		kprintf("[fail] Cup '%s' faulted: %s at rip 0x%llx, address 0x%llx, error 0x%llx. "
@@ -870,10 +904,11 @@ void cup_kill(unsigned vector, uint64_t error, uint64_t rip, uint64_t cr2, uint6
 			c ? c->name : "?", exception_name(vector), (unsigned long long)rip,
 			(unsigned long long)cr2, (unsigned long long)error);
 	else
-		kprintf("[fail] Cup '%s' faulted: %s at rip 0x%llx, error 0x%llx. "
+		kprintf("[fail] Cup '%s' faulted: %s at rip 0x%llx, error 0x%llx, cs 0x%llx (%s). "
 			"The Cup is gone; the kernel carries on.\n",
 			c ? c->name : "?", exception_name(vector), (unsigned long long)rip,
-			(unsigned long long)error);
+			(unsigned long long)error, (unsigned long long)cs,
+			(cs == SEL_USER_CS32_3) ? "32-bit" : (cs == SEL_USER_CS64_3) ? "64-bit" : "?");
 	/* What a fault at ring 3 needs to be readable: where the program was told its stack was,
 	 * what the page it touched actually is, and what memory the Cup was given at all. A fault
 	 * address alone names the symptom; these three name the cause. */
