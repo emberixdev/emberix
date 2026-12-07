@@ -212,7 +212,7 @@ int main(void)
 		CHECK(win32_run(builtin_testapi3, builtin_testapi3_size, &rc));
 		CHECK(rc.ran);
 		CHECK(rc.denied == 0);
-		CHECK(rc.imports == 14);
+		CHECK(rc.imports == 17);
 		/* the program's exit code is the number of the check that failed inside it, so a
 		 * red run says which call is wrong without a debugger */
 		if (rc.exit_code)

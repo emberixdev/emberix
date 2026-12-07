@@ -64,6 +64,8 @@ struct cup {
 	uint64_t scratch;
 	uint32_t scratch_used;                /* bytes of the scratch page already handed out */
 	uint64_t cmdline_a, cmdline_w;        /* the process's own command lines, once built */
+	uint64_t heap_meta, heap_base;        /* the heap's bookkeeping page and its blocks */
+	uint32_t heap_size;
 };
 
 /* Makes an empty Cup with its own page tables (the kernel mapping is shared, read-only to apps). */
@@ -91,6 +93,10 @@ void cup_start(struct cup *c);
 /* True while the Cup's thread is alive (it has neither exited nor faulted). */
 bool cup_running(const struct cup *c);
 uint64_t cup_scratch_put(struct cup *c, const void *src, size_t len, size_t align);
+uint64_t cup_heap_alloc(struct cup *c, size_t n, bool zero);
+bool cup_heap_free(struct cup *c, uint64_t va);
+size_t cup_heap_size_of(struct cup *c, uint64_t va);
+uint32_t cup_heap_refused(struct cup *c);
 /* Creates the thread and enters ring 3 on it. Does not return until the Cup exits. */
 void cup_run(struct cup *c);
 void cup_wait(struct cup *c);

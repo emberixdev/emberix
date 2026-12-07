@@ -15,6 +15,36 @@
 #include <emberix/types.h>
 #include "../mm/vmm.h"
 
+/*
+ * A Cup's heap, living in the Cup's own address space.
+ *
+ * The blocks are the program's pages; the bookkeeping is a page the program can read but not
+ * write, so a program that runs off the end of a block cannot rewrite the table that describes
+ * its neighbours. The kernel reaches both through the kernel's window on the frame, which is why
+ * a read-only leaf is no obstacle to the allocator itself.
+ */
+#define CUP_HEAP_PAGES      32                       /* 128 KiB of blocks */
+#define CUP_HEAP_MAX_BLOCKS 96
+#define CUP_HEAP_MAGIC      0x48454150u              /* "HEAP" */
+#define CUP_HEAP_BLOCK_MAGIC 0x424C4B21u             /* "BLK!" */
+
+struct cup_heap_block {
+	uint32_t off;              /* offset from the heap's base */
+	uint32_t size;             /* usable bytes */
+	uint32_t used;             /* 1 while allocated */
+	uint32_t magic;
+};
+
+struct cup_heap {
+	uint32_t magic;
+	uint32_t size;             /* bytes in the data region */
+	uint32_t bump;             /* first offset never handed out */
+	uint32_t live;             /* blocks currently allocated */
+	uint32_t entries;          /* table entries in use */
+	uint32_t refused;          /* frees that named something this heap never gave out */
+	struct cup_heap_block blocks[CUP_HEAP_MAX_BLOCKS];
+};
+
 struct cup_range {
 	uint64_t start, end;      /* user virtual range, end exclusive */
 	uint64_t flags;           /* the page flags it was mapped with */

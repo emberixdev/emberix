@@ -1150,13 +1150,132 @@ static uint64_t __attribute__((ms_abi)) host_get_process_heap(void)
 	return WIN32_PROCESS_HEAP;
 }
 
+#ifdef HOST_TEST
+/* The host build has one address space and the kernel heap, and kfree() cannot say whether a
+ * pointer is one of its blocks. A program's HeapFree still has to answer honestly there, so the
+ * host build keeps the same bookkeeping the Cup's heap keeps: what it handed out, and how big. */
+#define WIN32_HOST_BLOCKS 512
+static struct { void *p; size_t n; } host_blocks[WIN32_HOST_BLOCKS];
+static unsigned host_block_count;
+
+static int host_block_find(uint64_t p)
+{
+	for (unsigned i = 0; i < host_block_count; i++)
+		if (host_blocks[i].p == (void *)(uintptr_t)p)
+			return (int)i;
+	return -1;
+}
+
+static bool host_block_add(void *p, size_t n)
+{
+	if (!p || host_block_count == WIN32_HOST_BLOCKS)
+		return false;
+	host_blocks[host_block_count].p = p;
+	host_blocks[host_block_count].n = n;
+	host_block_count++;
+	return true;
+}
+
+/* A freed block of one size is handed back to the next request of that same size, so the
+ * address-reuse check in the test program means the same thing on this build as on the Cup's
+ * heap. Only an exact size match is reused: a block malloc'd for n bytes cannot serve n+16. */
+static struct { void *p; size_t n; } host_freed[WIN32_HOST_BLOCKS];
+static unsigned host_freed_count;
+
+static void *host_freed_take(size_t n)
+{
+	for (unsigned i = 0; i < host_freed_count; i++)
+		if (host_freed[i].n == n) {
+			void *p = host_freed[i].p;
+			host_freed[i] = host_freed[--host_freed_count];
+			return p;
+		}
+	return NULL;
+}
+
+static void host_freed_add(void *p, size_t n)
+{
+	if (host_freed_count == WIN32_HOST_BLOCKS) {
+		win32_kfree(p);
+		return;
+	}
+	host_freed[host_freed_count].p = p;
+	host_freed[host_freed_count].n = n;
+	host_freed_count++;
+}
+
+static bool host_block_take(uint64_t p, size_t *n)
+{
+	int i = host_block_find(p);
+	if (i < 0)
+		return false;
+	if (n)
+		*n = host_blocks[i].n;
+	host_blocks[i] = host_blocks[--host_block_count];
+	return true;
+}
+#endif
+
 /* HeapAlloc and GlobalAlloc are the same heap with different flags: HEAP_ZERO_MEMORY and
  * GMEM_ZEROINIT both mean "zeroed", and nothing else in the flags matters here. A zero-byte
  * request still gets a real block, because Win32 says the pointer is valid until it is freed. */
 static void *win32_alloc(uint64_t flags, uint64_t size, uint32_t zero_flag)
 {
 	size_t n = size ? (size_t)size : 1;
+#ifndef HOST_TEST
+	/* A program's memory is the program's: the block comes out of the Cup's own heap, in the
+	 * Cup's own address space, so a pointer it is given is one it can actually write to. The
+	 * kernel heap is only for the host test, which has no Cup and one address space. */
+	struct cup *c = cup_current();
+	if (c && c->heap_base)
+		return (void *)(uintptr_t)cup_heap_alloc(c, n, (flags & zero_flag) != 0);
+#endif
+#ifdef HOST_TEST
+	void *p = host_freed_take(n);
+	if (p) {
+		if (flags & zero_flag)
+			memset(p, 0, n);
+	} else {
+		p = (flags & zero_flag) ? win32_kzalloc(n) : win32_kmalloc(n);
+	}
+	if (p && !host_block_add(p, n)) {
+		win32_kfree(p);
+		return NULL;
+	}
+	return p;
+#else
 	return (flags & zero_flag) ? win32_kzalloc(n) : win32_kmalloc(n);
+#endif
+}
+
+/* Free a program's block, and answer honestly when it is not one this heap gave out: a wrong
+ * pointer must not become a wrong free. Returns false and sets ERROR_INVALID_PARAMETER. */
+static bool win32_free_ptr(uint64_t p)
+{
+#ifndef HOST_TEST
+	struct cup *c = cup_current();
+	if (c && c->heap_base)
+		return cup_heap_free(c, p);
+#endif
+#ifdef HOST_TEST
+	size_t n = 0;
+	if (!host_block_take(p, &n))
+		return false;                  /* not this heap's block: say so, do not free it */
+	host_freed_add((void *)(uintptr_t)p, n);
+	return true;
+#endif
+	win32_kfree((void *)(uintptr_t)p);
+	return true;
+}
+
+static size_t win32_ptr_size(uint64_t p)
+{
+#ifndef HOST_TEST
+	struct cup *c = cup_current();
+	if (c && c->heap_base)
+		return cup_heap_size_of(c, p);
+#endif
+	return p ? win32_ksize((const void *)(uintptr_t)p) : 0;
 }
 
 static uint64_t __attribute__((ms_abi)) host_heap_alloc(uint64_t heap, uint64_t flags, uint64_t size)
@@ -1169,7 +1288,12 @@ static uint64_t __attribute__((ms_abi)) host_heap_free(uint64_t heap, uint64_t f
 {
 	(void)heap;
 	(void)flags;
-	win32_kfree((void *)(uintptr_t)p);
+	if (!p)
+		return 1;
+	if (!win32_free_ptr(p)) {
+		last_error = 87;                /* ERROR_INVALID_PARAMETER */
+		return 0;
+	}
 	return 1;
 }
 
@@ -1179,7 +1303,18 @@ static uint64_t __attribute__((ms_abi)) host_heap_size(uint64_t heap, uint64_t f
 {
 	(void)heap;
 	(void)flags;
-	return p ? (uint64_t)win32_ksize((const void *)(uintptr_t)p) : 0xFFFFFFFFu;
+	if (!p)
+		return 0xFFFFFFFFu;
+#ifdef HOST_TEST
+	{
+		int i = host_block_find(p);
+		if (i >= 0)
+			return (uint64_t)host_blocks[i].n;
+		return 0;
+	}
+#else
+	return (uint64_t)win32_ptr_size(p);
+#endif
 }
 
 static uint64_t __attribute__((ms_abi)) host_global_alloc(uint64_t flags, uint64_t size)
@@ -1189,7 +1324,8 @@ static uint64_t __attribute__((ms_abi)) host_global_alloc(uint64_t flags, uint64
 
 static uint64_t __attribute__((ms_abi)) host_global_free(uint64_t p)
 {
-	win32_kfree((void *)(uintptr_t)p);
+	if (p && !win32_free_ptr(p))
+		last_error = 87;                /* ERROR_INVALID_PARAMETER */
 	return 0;
 }
 
@@ -1208,7 +1344,7 @@ static uint64_t __attribute__((ms_abi)) host_global_unlock(uint64_t p)
 
 static uint64_t __attribute__((ms_abi)) host_global_size(uint64_t p)
 {
-	return p ? (uint64_t)win32_ksize((const void *)(uintptr_t)p) : 0;
+	return (uint64_t)win32_ptr_size(p);
 }
 
 /* LocalAlloc and LocalFree are the same heap again, which is what they are on Win32. */
@@ -1219,7 +1355,8 @@ static uint64_t __attribute__((ms_abi)) host_local_alloc(uint64_t flags, uint64_
 
 static uint64_t __attribute__((ms_abi)) host_local_free(uint64_t p)
 {
-	win32_kfree((void *)(uintptr_t)p);
+	if (p && !win32_free_ptr(p))
+		last_error = 87;                /* ERROR_INVALID_PARAMETER */
 	return 0;
 }
 

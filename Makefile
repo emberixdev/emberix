@@ -252,7 +252,8 @@ $(B)/testapi3.pe: $(B)/wintest/api3.bin tools/mkpexe2.py
 	  kernel32.dll!GetEnvironmentVariableA kernel32.dll!ExpandEnvironmentStringsA \
 	  kernel32.dll!GetTempPathA kernel32.dll!GetWindowsDirectoryA \
 	  kernel32.dll!GetCommandLineA kernel32.dll!GetVersionExA \
-	  kernel32.dll!GetVersion kernel32.dll!ExitProcess
+	  kernel32.dll!GetVersion kernel32.dll!ExitProcess \
+	  kernel32.dll!HeapAlloc kernel32.dll!HeapFree kernel32.dll!HeapSize
 
 $(B)/gen/testapi3_bin.c: $(B)/testapi3.pe tools/bin2c.py
 	$(PYTHON) tools/bin2c.py $@ testapi3=$<

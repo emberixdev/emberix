@@ -274,6 +274,60 @@ static bool map_stack(struct cup *c, const char **err)
 	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
 	c->ranges++;
 	c->scratch = sh_page;
+
+	/* The heap: a bookkeeping page the program may read but not write, then the blocks. */
+	uint64_t meta_page = sh_page - PAGE_SIZE;
+	uint64_t meta_pa = pmm_alloc_zero(0);
+	if (!meta_pa) {
+		*err = "out of memory for the heap's bookkeeping";
+		return false;
+	}
+	if (!vmm_map(&c->space, meta_page, meta_pa, VM_P | VM_U | VM_NX)) {
+		*err = "cannot map the heap's bookkeeping page";
+		return false;
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	c->range[c->ranges].start = meta_page;
+	c->range[c->ranges].end = meta_page + PAGE_SIZE;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_NX;      /* read-only: no VM_W */
+	c->ranges++;
+	c->heap_meta = meta_page;
+
+	uint64_t heap_top = meta_page;
+	uint64_t heap_bottom = heap_top - (uint64_t)CUP_HEAP_PAGES * PAGE_SIZE;
+	for (uint64_t va = heap_bottom; va < heap_top; va += PAGE_SIZE) {
+		uint64_t hp = pmm_alloc_zero(0);
+		if (!hp) {
+			*err = "out of memory for the heap";
+			return false;
+		}
+		if (!vmm_map(&c->space, va, hp, VM_P | VM_U | VM_W | VM_NX)) {
+			*err = "cannot map a heap page";
+			return false;
+		}
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	c->range[c->ranges].start = heap_bottom;
+	c->range[c->ranges].end = heap_top;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
+	c->ranges++;
+	c->heap_base = heap_bottom;
+	c->heap_size = CUP_HEAP_PAGES * PAGE_SIZE;
+
+	struct cup_heap *h = vmm_window(&c->space, meta_page, NULL);
+	if (!h) {
+		*err = "cannot reach the heap's bookkeeping page";
+		return false;
+	}
+	memset(h, 0, sizeof *h);
+	h->magic = CUP_HEAP_MAGIC;
+	h->size = c->heap_size;
 	return true;
 }
 
@@ -519,6 +573,101 @@ void cup_start(struct cup *c)
 bool cup_running(const struct cup *c)
 {
 	return c && c->thread != NULL;
+}
+
+/*
+ * The Cup's heap. First fit over the block table, then the bump pointer; a free names the block's
+ * own start and nothing else, so a pointer into the middle of a block, a pointer to something
+ * another heap gave out, and a pointer the program invented are all refused the same way rather
+ * than trusted. No coalescing yet: a program that allocates and frees in a loop of many sizes
+ * will eventually need the table, and running out is reported as 0 rather than as a wrong address.
+ */
+uint64_t cup_heap_alloc(struct cup *c, size_t n, bool zero)
+{
+	if (!c || !c->heap_meta || n == 0)
+		n = n ? n : 1;
+	if (!c || !c->heap_meta)
+		return 0;
+	size_t want = (n + 15u) & ~(size_t)15u;
+	struct cup_heap *h = vmm_window(&c->space, c->heap_meta, NULL);
+	if (!h || h->magic != CUP_HEAP_MAGIC || want > h->size)
+		return 0;
+	uint64_t off = 0;
+	bool found = false;
+	for (uint32_t i = 0; i < h->entries; i++) {
+		struct cup_heap_block *b = &h->blocks[i];
+		if (!b->used && b->magic == CUP_HEAP_BLOCK_MAGIC && b->size >= want) {
+			off = b->off;
+			b->used = 1;
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		if (h->entries == CUP_HEAP_MAX_BLOCKS || h->bump + want > h->size)
+			return 0;
+		struct cup_heap_block *b = &h->blocks[h->entries++];
+		b->off = h->bump;
+		b->size = (uint32_t)want;
+		b->used = 1;
+		b->magic = CUP_HEAP_BLOCK_MAGIC;
+		off = h->bump;
+		h->bump += (uint32_t)want;
+	}
+	h->live++;
+	uint64_t va = c->heap_base + off;
+	if (zero) {
+		void *p = vmm_window(&c->space, va, NULL);
+		if (p)
+			memset(p, 0, want);
+	}
+	return va;
+}
+
+bool cup_heap_free(struct cup *c, uint64_t va)
+{
+	if (!c || !c->heap_meta || va < c->heap_base)
+		return false;
+	struct cup_heap *h = vmm_window(&c->space, c->heap_meta, NULL);
+	if (!h || h->magic != CUP_HEAP_MAGIC)
+		return false;
+	uint64_t off = va - c->heap_base;
+	for (uint32_t i = 0; i < h->entries; i++) {
+		struct cup_heap_block *b = &h->blocks[i];
+		if (b->off == off && b->magic == CUP_HEAP_BLOCK_MAGIC) {
+			if (!b->used) {
+				h->refused++;
+				return false;      /* a double free is not a free */
+			}
+			b->used = 0;
+			if (h->live)
+				h->live--;
+			return true;
+		}
+	}
+	h->refused++;                      /* not this heap's block: say so, do not free it */
+	return false;
+}
+
+size_t cup_heap_size_of(struct cup *c, uint64_t va)
+{
+	if (!c || !c->heap_meta || va < c->heap_base)
+		return 0;
+	struct cup_heap *h = vmm_window(&c->space, c->heap_meta, NULL);
+	if (!h || h->magic != CUP_HEAP_MAGIC)
+		return 0;
+	uint64_t off = va - c->heap_base;
+	for (uint32_t i = 0; i < h->entries; i++)
+		if (h->blocks[i].off == off && h->blocks[i].used &&
+		    h->blocks[i].magic == CUP_HEAP_BLOCK_MAGIC)
+			return h->blocks[i].size;
+	return 0;
+}
+
+uint32_t cup_heap_refused(struct cup *c)
+{
+	struct cup_heap *h = c ? vmm_window(&c->space, c->heap_meta, NULL) : NULL;
+	return h && h->magic == CUP_HEAP_MAGIC ? h->refused : 0;
 }
 
 /*

@@ -10,6 +10,7 @@
  *   6 GetEnvironmentVariableA  7 ExpandEnvironmentStringsA  8 GetTempPathA
  *   9 GetWindowsDirectoryA  10 GetCommandLineA        11 GetVersionExA
  *   12 GetVersion           13 ExitProcess
+ *   14 HeapAlloc            15 HeapFree             16 HeapSize
  *
  * The tree's paths are the tree's: the root is "/" and the separator is "/", so the checks
  * below expect "/" where a Windows program would expect "C:\". That is the personality's
@@ -244,10 +245,78 @@ _start:
 	jne	fail
 
 	xor	%ecx, %ecx
+	/* ---- the heap: a block in the program's own space, and a free that refuses ----
+	 * A pointer the gate hands back has to be one the program can write to, so the block must
+	 * live in this Cup's address space. And a free that names a block twice, or names nothing
+	 * this heap gave out, must fail rather than corrupt the table that describes the others. */
+	mov	$0, %rcx
+	xor	%edx, %edx
+	mov	$64, %r8d
+	call	*iat+112(%rip)			/* HeapAlloc(0, 0, 64) */
+	test	%rax, %rax
+	mov	$34, %ecx
+	je	fail
+	mov	%rax, p1(%rip)
+	movb	$0x41, (%rax)
+	movb	$0x41, 63(%rax)
+	movzbl	63(%rax), %eax
+	cmp	$0x41, %eax
+	mov	$35, %ecx
+	jne	fail
+	mov	$0, %rcx
+	xor	%edx, %edx
+	mov	p1(%rip), %r8
+	call	*iat+128(%rip)			/* HeapSize(0, 0, p) */
+	cmp	$64, %rax
+	mov	$36, %ecx
+	jne	fail
+	mov	$0, %rcx
+	mov	$8, %edx			/* HEAP_ZERO_MEMORY */
+	mov	$32, %r8d
+	call	*iat+112(%rip)
+	test	%rax, %rax
+	mov	$37, %ecx
+	je	fail
+	mov	%rax, p2(%rip)
+	cmpq	$0, (%rax)
+	mov	$37, %ecx
+	jne	fail
+	cmpq	$0, 24(%rax)
+	mov	$37, %ecx
+	jne	fail
+	mov	$0, %rcx
+	xor	%edx, %edx
+	mov	p1(%rip), %r8
+	call	*iat+120(%rip)			/* HeapFree(0, 0, p1) */
+	test	%rax, %rax
+	mov	$38, %ecx
+	je	fail
+	mov	$0, %rcx
+	xor	%edx, %edx
+	mov	p1(%rip), %r8
+	call	*iat+120(%rip)			/* the same block twice: refused */
+	test	%rax, %rax
+	mov	$39, %ecx
+	jne	fail
+	mov	$0, %rcx
+	xor	%edx, %edx
+	mov	$64, %r8d
+	call	*iat+112(%rip)			/* and the block comes back */
+	cmp	p1(%rip), %rax
+	mov	$40, %ecx
+	jne	fail
+
+	xor	%ecx, %ecx
 	call	*iat+104(%rip)		/* ExitProcess(0) */
 fail:
 	call	*iat+104(%rip)		/* ExitProcess(the number of the check) */
 
+	.section .data, "aw", @progbits
+	.globl p1, p2
+p1:	.quad 0
+p2:	.quad 0
+
+	.section .text
 str_abc:	.ascii "abc\0"
 str_abd:	.ascii "abd\0"
 str_ABC:	.ascii "ABC\0"
