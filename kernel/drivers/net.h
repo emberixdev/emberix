@@ -88,7 +88,7 @@ const char *net_note(void);
 struct net_card_state {
 	bool link_up;
 	uint32_t tx_done, rx_frames, tx_stall, tx_free, rx_head;
-	uint32_t tdh, tdt, rdh;   /* the card's own head/tail, read back from the registers */
+	uint32_t tdh, tdt, rdh, rdt;   /* the card's own head/tail, read back from the registers */
 	uint32_t tctl, rctl;      /* the control registers as they read back */
 	uint32_t tdbal, tdbah, tdlen, rdbal, rdlen;   /* the ring bases and lengths, read back */
 	uint32_t tx_ring_va, rx_ring_va;              /* where the driver's own rings live */

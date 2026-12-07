@@ -180,6 +180,7 @@ bool net_card_state(struct net_card_state *s)
 		s->tdh = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDH);
 		s->tdt = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDT);
 		s->rdh = net_e1000_io.in32(net_e1000_io.ctx, E1000_RDH);
+		s->rdt = net_e1000_io.in32(net_e1000_io.ctx, E1000_RDT);
 		s->tctl = net_e1000_io.in32(net_e1000_io.ctx, E1000_TCTL);
 		s->tdbal = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDBAL);
 		s->tdbah = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDBAH);

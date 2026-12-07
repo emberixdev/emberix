@@ -916,8 +916,34 @@ bool bringup_drivers(void)
 				;
 			struct net_card_state w;
 			if (net_card_state(&w))
-				kprintf("       net: 50 ms later, rx head %u, %u frames received\n",
-					w.rdh, w.rx_frames);
+				kprintf("       net: 50 ms later, rx head %u tail %u, %u frames received\n",
+					w.rdh, w.rdt, w.rx_frames);
+			/* Did the card post somewhere we are not looking? Scan a 2 MiB window
+			 * around the ring for a completed receive descriptor (DD|EOP). */
+			{
+				uintptr_t lo = (uintptr_t)(w.rx_ring_va & ~0xFFFFFu);
+				unsigned hits = 0;
+				for (uintptr_t a = lo; a < lo + 0x200000u && hits < 3; a += 16) {
+					const uint8_t *d = (const uint8_t *)a;
+					if ((d[12] & 0x03u) != 0x03u)
+						continue;
+					uint64_t ba = (uint64_t)d[0] | ((uint64_t)d[1] << 8) |
+						      ((uint64_t)d[2] << 16) | ((uint64_t)d[3] << 24);
+					uint64_t buf0 = (uint64_t)w.rxd0[0] | ((uint64_t)w.rxd0[1] << 8) |
+							((uint64_t)w.rxd0[2] << 16) |
+							((uint64_t)w.rxd0[3] << 24);
+					/* only a descriptor pointing into our own receive buffers counts */
+					if (ba < buf0 || ba >= buf0 + 65536ull)
+						continue;
+					kprintf("       net: completed rx descriptor at %#llx,"
+						" buffer %#llx, status %02x\n",
+						(unsigned long long)a, (unsigned long long)ba, d[12]);
+					hits++;
+				}
+				if (!hits)
+					kprintf("       net: no completed rx descriptor in the 2 MiB"
+						" around the ring\n");
+			}
 			if (net_card_state(&w))
 				kprintf("       net: rxd0 %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
 					" %02x%02x%02x%02x, buffer starts %02x%02x%02x%02x%02x%02x\n",
