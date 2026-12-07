@@ -12,12 +12,20 @@
  * 3 the copy did not compare equal. 0 means all of them held.
  *
  * Imports, in order:
- *   0 malloc   1 free   2 memcpy   3 memmove   4 memcmp   (msvcrt)
- *   5 ExitProcess                                          (kernel32)
+ *   0 malloc   1 free   2 memcpy   3 memmove   4 memcmp   (msvcrt, table 1 at 0x30A0)
+ *   0 ExitProcess                                          (kernel32, table 2 at 0x3160)
  */
+	/* One table per library, at the addresses loop.ld and the PE writer agree on: msvcrt's
+	 * five entries at 0x30A0, kernel32's one at 0x3160. The first version of this program called
+	 * ExitProcess through slot 5 of the first table, which the loader never writes - the call went
+	 * to address zero and the fault said so. Two libraries with different counts is the case that
+	 * catches that, which is why it is written this way and not with one library. */
 	.section .iat, "aw", @progbits
 	.globl iat
 iat:	.space 48
+	.section .iat2, "aw", @progbits
+	.globl iat2
+iat2:	.space 8
 
 	.text
 	.globl _start
@@ -63,14 +71,14 @@ _start:
 	mov	%r13, %rcx
 	call	*iat+8(%rip)			/* free(p2) */
 	xor	%ecx, %ecx
-	call	*iat+40(%rip)			/* ExitProcess(0) */
+	call	*iat2+0(%rip)			/* ExitProcess(0) */
 
 bad1:	mov	$1, %ecx
 	jmp	die
 bad2:	mov	$2, %ecx
 	jmp	die
 bad3:	mov	$3, %ecx
-die:	call	*iat+40(%rip)			/* ExitProcess(check) */
+die:	call	*iat2+0(%rip)			/* ExitProcess(check) */
 
 	/* The bytes to copy. In .text, because only .text goes into the image: the .iat section is a
 	 * link-time address for `call *iat+8(%rip)` and the PE writer fills the table itself. */
