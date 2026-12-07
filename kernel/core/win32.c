@@ -3901,6 +3901,203 @@ uint64_t w32_gate_thunk32(const char *module, size_t mod_len, const char *fn, si
 	return va;
 }
 
+/* ---------------------------------------------------------------- the callback */
+/*
+ * The gate in the other direction: the kernel calling a program's own function, for the CRT's
+ * initialisers and for the handlers a program registers to run at exit.
+ *
+ * A function pointer is an address the program supplied, so it gets the treatment every other
+ * program-supplied address gets, and one more:
+ *   1. the address must be in the Cup's own tables, present, user, and executable - not merely
+ *      non-zero, and not inside the gate page, which is the kernel's code in the program's space;
+ *   2. the return is a slot the kernel wrote, pushed onto the program's stack before the callback
+ *      runs, so the program's `ret` comes back through the same 0x80 entry and the same checks
+ *      every other call uses. The kernel does not wait on a promise to return;
+ *   3. the callback runs on a stack of the kernel's own, because an interrupt taken while it runs
+ *      would otherwise push over the frames of the interrupt that called it;
+ *   4. a callback that faults kills the Cup, and the kernel carries on - there is no loop here
+ *      waiting for an answer that cannot arrive;
+ *   5. every refusal is counted and named, in its own counters, printed beside the entry counters.
+ */
+extern uint64_t w32_cb_enter(uint64_t eip, uint64_t esp, uint64_t flags);
+extern void w32_cb_return(uint64_t value) __attribute__((noreturn));
+extern void tss_set_rsp0(uint64_t top);
+extern uint64_t tss_get_rsp0(void);
+
+/* The stub's own state: where the kernel was when it left, the stack the callback runs on, and
+ * what the program left in eax. */
+uint64_t w32_cb_saved_rsp;
+uint64_t w32_cb_stack_top;
+uint64_t w32_compat_rax;
+
+static uint8_t cb_stack[8192] __attribute__((aligned(16)));
+
+static struct {
+	struct cup *cup;
+	uint64_t ret_va;
+	bool in_callback;
+	uint64_t value;
+	unsigned taken;
+	unsigned refused;                 /* all refusals, for the total */
+	unsigned why;                     /* the last one, by code below */
+} cb;
+
+/* Why a callback was refused. A refusal that is not named is a callback that silently did not
+ * happen, which is how a program that needed its initialiser runs with half its state set up. */
+static const char *cb_why_name(unsigned why)
+{
+	switch (why) {
+	case 0: return "none";
+	case 1: return "the address is zero";
+	case 2: return "the address is not the Cup's present, user, executable memory";
+	case 3: return "the address is inside the gate page, which is the kernel's code";
+	case 4: return "this Cup is not a 32-bit program, and the callback return is a 32-bit entry";
+	case 5: return "a callback was already outstanding: callbacks do not nest";
+	case 6: return "the return slot's bytes are not the kernel's";
+	case 7: return "the return came from a Cup the callback does not belong to";
+	default: return "?";
+	}
+}
+
+static void cb_refuse(unsigned why)
+{
+	cb.refused++;
+	cb.why = why;
+}
+
+/* The return slot: one entry of the gate page that holds `int 0x80` and nothing else, written the
+ * same way every other entry is, so the program's return is checked against bytes the kernel put
+ * there. It is placed once, when the first callback is asked for. */
+static bool cb_place_slot(struct cup *c)
+{
+	if (cb.ret_va && cb.cup == c)
+		return true;
+	if (!c || !c->user32 || !c->gate_va || !c->gate_slots)
+		return false;
+	if (gate_slot_count >= c->gate_slots)
+		return false;
+	unsigned slot = gate_slot_count;
+	uint8_t code[GATE_STRIDE];
+	if (!gate_entry32_bytes(code, sizeof code))
+		return false;
+	uint64_t va = c->gate_va + (uint64_t)slot * GATE_STRIDE;
+	uint8_t *p = vmm_window(&c->space, va, NULL);
+	if (!p)
+		return false;
+	memcpy(p, code, sizeof code);
+	gate_slot_sel[slot] = 0;              /* not a binding: this slot only returns */
+	gate_slot_disp[slot] = false;
+	gate_slot_count++;
+	cb.cup = c;
+	cb.ret_va = va;
+	w32_cb_stack_top = (uint64_t)(uintptr_t)(cb_stack + sizeof cb_stack);
+	return true;
+}
+
+/* Rule 1: the address the program handed over. */
+static bool cb_target_ok(struct cup *c, uint64_t va)
+{
+	if (va == 0) {
+		cb_refuse(1);
+		return false;
+	}
+	if (c->gate_va && va >= c->gate_va &&
+	    va < c->gate_va + (uint64_t)c->gate_slots * GATE_STRIDE) {
+		cb_refuse(3);
+		return false;
+	}
+	uint64_t pa = 0, flags = 0;
+	if (!vmm_translate(&c->space, va & ~(uint64_t)0xFFF, &pa, &flags) ||
+	    !(flags & VM_P) || !(flags & VM_U) || (flags & VM_NX)) {
+		cb_refuse(2);
+		return false;
+	}
+	return true;
+}
+
+/* Call one function in the program. Returns what it left in eax, or 0 when the call was refused -
+ * `w32_callback_last_refused()` says which, and the counters say how many. */
+uint64_t w32_callback_call(struct cup *c, uint64_t target)
+{
+#ifdef HOST_TEST
+	/* A host test has no ring 3 and no gate: a callback there would be a call into the test's
+	 * own memory dressed up as one, which is the sort of thing that passes and means nothing. */
+	(void)c;
+	(void)target;
+	return 0;
+#else
+	if (!c) {
+		cb_refuse(1);
+		return 0;
+	}
+	if (!c->user32) {
+		cb_refuse(4);
+		return 0;
+	}
+	if (cb.in_callback) {
+		cb_refuse(5);
+		return 0;
+	}
+	if (!cb_place_slot(c)) {
+		cb_refuse(4);
+		return 0;
+	}
+	if (!cb_target_ok(c, target))
+		return 0;
+	/* Rule 2: the return address is the slot the kernel wrote, pushed on the program's own stack,
+	 * so the callback's `ret` lands in the gate and comes back through it. */
+	uint64_t esp = (uint32_t)gate32_last.esp;
+	if (esp < 4) {
+		cb_refuse(2);
+		return 0;
+	}
+	esp -= 4;
+	uint32_t ret32 = (uint32_t)cb.ret_va;
+	if (!w32_user_copy_out(esp, &ret32, sizeof ret32)) {
+		cb_refuse(2);
+		return 0;
+	}
+	cb.in_callback = true;
+	cb.taken++;
+	/* Rule 3: the callback gets a stack of the kernel's own, so an interrupt taken while it runs
+	 * cannot push over the frames of the interrupt that is calling it. */
+	uint64_t outer = tss_get_rsp0();
+	tss_set_rsp0(w32_cb_stack_top);
+	uint64_t v = w32_cb_enter(target, esp, 0x202);
+	tss_set_rsp0(outer);
+	cb.in_callback = false;
+	cb.value = v;
+	return v;
+#endif
+}
+
+unsigned w32_callback_last_refused(void)
+{
+	return cb.why;
+}
+
+void w32_callback_counts(unsigned *taken, unsigned *refused, const char **why)
+{
+	if (taken)
+		*taken = cb.taken;
+	if (refused)
+		*refused = cb.refused;
+	if (why)
+		*why = cb_why_name(cb.why);
+}
+
+void w32_callback_print(void)
+{
+#ifdef HOST_TEST
+	return;
+#else
+	kprintf("       gate: callbacks %u taken, %u refused (last: %s)\n", cb.taken, cb.refused,
+		cb_why_name(cb.why));
+#endif
+}
+
+extern uint64_t w32_compat_rax;
+
 uint64_t w32_gate_compat(struct compat_frame *f)
 {
 	struct cup *c = cup_current();
@@ -3942,6 +4139,34 @@ uint64_t w32_gate_compat(struct compat_frame *f)
 		gate32_why = 6;
 		gate32_refused_page++;
 		return 0;
+	}
+	/* The callback's return, before anything else looks at the slot: it is a slot the kernel
+	 * wrote for this purpose, and what comes back is the program's eax. */
+	if (cb.in_callback && cb.cup == c && at == cb.ret_va) {
+		uint8_t want[GATE_STRIDE], have[GATE_STRIDE];
+		if (!gate_entry32_bytes(want, sizeof want)) {
+			cb_refuse(6);
+			gate32_refused_bytes++;
+			return 0;
+		}
+		uint8_t *rp = vmm_window(&c->space, at, NULL);
+		if (!rp) {
+			cb_refuse(6);
+			gate32_refused_page++;
+			return 0;
+		}
+		memcpy(have, rp, sizeof have);
+		if (memcmp(want, have, sizeof have)) {
+			cb_refuse(6);
+			gate32_refused_bytes++;
+			gate32_why = 8;
+			return 0;
+		}
+		gate32_why = 0;
+		/* Back to the kernel code that made the call, with what the program left in eax. This
+		 * does not return: the frames below belong to the interrupt that called the callback,
+		 * and they are done with. */
+		w32_cb_return(w32_compat_rax);
 	}
 	unsigned slot = (unsigned)((at - c->gate_va) / GATE_STRIDE);
 	uint8_t want[GATE_STRIDE], have[GATE_STRIDE];

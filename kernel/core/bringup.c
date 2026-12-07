@@ -587,6 +587,9 @@ void bringup_cup(void)
 	 * Printed on every boot, not only when a program imports it, because a refusal is a
 	 * statement about this system and not about one program. */
 	msvcrt_print_decisions();
+	/* And the callback counters, printed on every boot beside them: a callback that did not
+	 * happen is not visible anywhere else. */
+	w32_callback_print();
 #endif
 }
 
@@ -1586,6 +1589,113 @@ bool bringup_drivers(void)
 									cup_running(&other) ? "still" : "no",
 									na, np, nb, nwhy,
 									w32_gate_compat_why_name(nwhy));
+						}
+					}
+					win32_gate_cup(NULL);
+				}
+				/* Step 6c: the callback. The gate in the other direction: the kernel
+				 * calls two functions the program wrote and refuses a third address the
+				 * program made up, and the program keeps running through all of it. The
+				 * program's array holds three pointers - two inside its own code page and
+				 * one outside everything it owns - so one call proves the taken path and
+				 * the refused path together. */
+				{
+					struct cup gcb;
+					unsigned ta = 0, tr = 0;
+					const char *twhy = "";
+					if (!cup_create(&gcb, "compat-cb", NULL, NULL, 0)) {
+						kprintf("       exe: the callback probe could not make a Cup\n");
+					} else {
+						uint64_t cpa = pmm_alloc_zero(0), csp = pmm_alloc_zero(0);
+						bool cm = cpa && csp &&
+							vmm_map_private(&gcb.space, 0x00500000, cpa,
+									VM_P | VM_U | VM_W) &&
+							vmm_map_private(&gcb.space, 0x00501000, csp,
+									VM_P | VM_U | VM_W);
+						if (!cm) {
+							kprintf("       exe: the callback probe could not map its"
+								" pages\n");
+						} else {
+							uint8_t *cp = (uint8_t *)pmm_p2v(cpa);
+							const char *cerr = "";
+							if (!cup_place_gate32(&gcb, &cerr))
+								kprintf("       exe: the callback probe's gate page:"
+									" %s\n", cerr);
+							win32_gate_cup(&gcb);
+							uint64_t it = w32_gate_thunk32("msvcrt.dll", 10,
+										       "_initterm", 9);
+							if (!it) {
+								kprintf("       exe: no entry for _initterm\n");
+							} else {
+								/* two callbacks: each writes its own mark and
+								 * returns through the slot the kernel pushed */
+								uint8_t *cb1 = cp + 0x200;
+								uint8_t *cb2 = cp + 0x210;
+								cb1[0] = 0xC7;         /* mov dword [0x501004], 1 */
+								cb1[1] = 0x05;
+								memcpy(cb1 + 2, "\x04\x10\x50\x00", 4);
+								memcpy(cb1 + 6, "\x01\x00\x00\x00", 4);
+								cb1[10] = 0xC3;        /* ret */
+								cb2[0] = 0xC7;         /* mov dword [0x501008], 2 */
+								cb2[1] = 0x05;
+								memcpy(cb2 + 2, "\x08\x10\x50\x00", 4);
+								memcpy(cb2 + 6, "\x02\x00\x00\x00", 4);
+								cb2[10] = 0xC3;
+								/* the array: a callback, an address the program does
+								 * not own, and a callback */
+								uint32_t arr[3] = { 0x00500200u, 0x00001000u,
+										    0x00500210u };
+								memcpy(cp + 0x100, arr, sizeof arr);
+								uint8_t *pc = cp;
+								pc[0] = 0x68;          /* push 0x50010C */
+								memcpy(pc + 1, "\x0C\x01\x50\x00", 4);
+								pc[5] = 0x68;          /* push 0x500100 */
+								memcpy(pc + 6, "\x00\x01\x50\x00", 4);
+								pc[10] = 0xE8;         /* call _initterm */
+								int32_t rel32 = (int32_t)(it - (0x00500000u + 15u));
+								memcpy(pc + 11, &rel32, 4);
+								pc[15] = 0x83;         /* add esp, 8 */
+								pc[16] = 0xC4;
+								pc[17] = 0x08;
+								pc[18] = 0xFA;         /* cli: the Cup ends */
+								pc[19] = 0xEB;
+								pc[20] = 0xFE;
+								gcb.entry = 0x00500000;
+								gcb.stack_top = 0x00501000 + PAGE_SIZE - 16;
+								gcb.user32 = true;
+								gcb.range[0].start = 0x00500000;
+								gcb.range[0].end = 0x00501000 + PAGE_SIZE;
+								gcb.range[0].flags = VM_P | VM_U | VM_W;
+								gcb.ranges = 1;
+								gate32_probe_cup = &gcb;
+								win32_gate_begin(gate32_probe_ok, NULL);
+								cup_start(&gcb);
+								uint64_t until = net_ms() + 2000u;
+								while (cup_running(&gcb) && net_ms() < until)
+									;
+								win32_gate_end();
+								gate32_probe_cup = NULL;
+								uint32_t m1 = 0, m2 = 0, ran = 0;
+								const uint8_t *sp = (const uint8_t *)pmm_p2v(csp);
+								memcpy(&ran, sp, sizeof ran);
+								memcpy(&m1, sp + 4, sizeof m1);
+								memcpy(&m2, sp + 8, sizeof m2);
+								w32_callback_counts(&ta, &tr, &twhy);
+								if (!cup_running(&gcb) && ta == 2 && tr == 1 &&
+								    m1 == 1 && m2 == 2)
+									OK("Exe: the gate called two of the program's own"
+									   " functions and refused a third address it does"
+									   " not own: %u taken, %u refused (%s), the marks"
+									   " %u and %u are in the program's memory, and the"
+									   " program ran on to its own end\n",
+									   ta, tr, twhy, m1, m2);
+								else
+									kprintf("       exe: the callback path is wrong:"
+										" running %s, %u taken, %u refused (%s),"
+										" marks %u and %u, _initterm said %u\n",
+										cup_running(&gcb) ? "still" : "no", ta, tr,
+										twhy, m1, m2, ran);
+							}
 						}
 					}
 					win32_gate_cup(NULL);

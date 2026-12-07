@@ -103,6 +103,17 @@ const char *w32_gate_compat_why_name(unsigned why);
  * field was wrong. */
 bool w32_gate_compat_last(unsigned *eip, unsigned *cs, unsigned *eflags, unsigned *esp,
 			  unsigned *ss);
+struct cup;
+
+/* The callback: the kernel calling one of the program's own functions, for the CRT's initialisers
+ * and for the handlers a program registers to run at exit. The address is checked against the
+ * Cup's tables first, the return comes back through a slot the kernel wrote, and every refusal is
+ * counted and named. */
+uint64_t w32_callback_call(struct cup *c, uint64_t target);
+unsigned w32_callback_last_refused(void);
+void w32_callback_counts(unsigned *taken, unsigned *refused, const char **why);
+void w32_callback_print(void);
+
 /* Write one 32-bit entry into the Cup's gate page; its address, or 0. */
 uint64_t w32_gate_thunk32(const char *module, size_t mod_len, const char *fn, size_t fn_len);
 bool win32_type(unsigned ch);

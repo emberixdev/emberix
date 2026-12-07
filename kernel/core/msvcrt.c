@@ -66,8 +66,76 @@ static uint64_t __attribute__((ms_abi)) crt_controlfp(uint64_t newcw, uint64_t m
 	return old;
 }
 
+/* _initterm(start, end): walk an array of function pointers and call each one that is not null.
+ * This is the CRT's startup, so it is the first place the kernel calls into a program on purpose.
+ * The pointer size is the Cup's, not the module's: a 32-bit program's array holds four-byte
+ * pointers, a 64-bit one's holds eight. The callback's own rules - which address, which return,
+ * which stack, what is counted - live in the gate, not here. */
+static uint64_t __attribute__((ms_abi)) crt_initterm(uint64_t start, uint64_t end)
+{
+	struct cup *c = cup_current();
+	if (!c || end <= start)
+		return 0;
+	unsigned step = c->user32 ? 4u : 8u;
+	unsigned called = 0;
+	for (uint64_t p = start; p + step <= end; p += step) {
+		uint64_t fn = 0;
+		if (step == 4) {
+			uint32_t f32 = 0;
+			if (!w32_user_copy_in(&f32, p, sizeof f32))
+				break;
+			fn = f32;
+		} else if (!w32_user_copy_in(&fn, p, sizeof fn)) {
+			break;
+		}
+		if (!fn)
+			continue;
+		w32_callback_call(c, fn);
+		called++;
+	}
+	return called;
+}
+
+/* The exit handlers: registered here, run by exit() through the same callback path. A pointer
+ * that will not fit is refused rather than dropped - a handler a program registered and the
+ * kernel forgot is a program that exits without saving what it meant to save. */
+#define MSVCRT_ONEXIT_MAX 8
+static uint64_t onexit_list[MSVCRT_ONEXIT_MAX];
+static unsigned onexit_count;
+static bool onexit_overflow_said;
+
+static uint64_t __attribute__((ms_abi)) crt_onexit(uint64_t fn)
+{
+	if (!fn)
+		return 0;
+	if (onexit_count == MSVCRT_ONEXIT_MAX) {
+		if (!onexit_overflow_said) {
+			onexit_overflow_said = true;
+#ifndef HOST_TEST
+			kprintf("[warn] msvcrt: more than %u exit handlers registered; the rest are"
+				" refused\n", (unsigned)MSVCRT_ONEXIT_MAX);
+#endif
+		}
+		return 0;
+	}
+	onexit_list[onexit_count++] = fn;
+	return fn;
+}
+
+static void onexit_run(void)
+{
+	struct cup *c = cup_current();
+	while (onexit_count > 0 && c) {
+		uint64_t fn = onexit_list[--onexit_count];
+		w32_callback_call(c, fn);
+	}
+}
+
 static uint64_t __attribute__((ms_abi)) crt_exit(uint64_t code)
 {
+	/* exit runs the handlers a program registered, newest first, which is what exit means; _exit
+	 * below does not, which is what _exit means. */
+	onexit_run();
 	w32_end_program(code);
 	return 0;
 }
@@ -207,9 +275,9 @@ static const struct msvcrt_entry entries[] = {
 	  "no x87 control word to adjust: the kernel is built without x87 and the program runs on SSE" },
 	{ "__setusermatherr", MSABI_CAST(crt_set_user_matherr),
 	  "recorded; the runtime never reports a math error to it" },
-	{ "_initterm", NULL,
-	  "an initialiser is a call into ring 3 from inside the kernel, and the gate has no 32-bit "
-	  "callback path: refusing it names the missing piece instead of skipping the CRT's startup" },
+	{ "_initterm", MSABI_CAST(crt_initterm),
+	  "real: each non-null pointer in the array is called through the gate's callback path, with "
+	  "the address checked against the Cup's tables and the return through a slot the kernel wrote" },
 	{ "__getmainargs", NULL,
 	  "fills argc/argv/env through pointers the program passes, and building them needs a "
 	  "command line and a heap inside the Cup" },
@@ -222,10 +290,12 @@ static const struct msvcrt_entry entries[] = {
 	  "there is no exception delivery to a 32-bit program, so there is nothing to filter" },
 	{ "_exit", MSABI_CAST(crt_exit_quick),
 	  "ends the program without running atexit handlers, which is what _exit means" },
-	{ "_onexit", NULL,
-	  "registers a function to run at exit, and running it is a call into ring 3 from the kernel" },
-	{ "__dllonexit", NULL,
-	  "the same registration, for a DLL's exit list" },
+	{ "_onexit", MSABI_CAST(crt_onexit),
+	  "recorded, and exit runs it through the same callback path; more than eight is refused, "
+	  "said once, and returns 0 so the program knows" },
+	{ "__dllonexit", MSABI_CAST(crt_onexit),
+	  "the same registration: a DLL's exit list is the same list here, because one Cup is one "
+	  "program" },
 	{ "_except_handler3", NULL,
 	  "no structured exception handling: a handler that is registered and never entered is worse "
 	  "than a name that is refused" },

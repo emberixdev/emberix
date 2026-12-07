@@ -69,6 +69,7 @@ isr_compat80:
 	pushq %r13
 	pushq %r14
 	pushq %r15
+	movq %rax, w32_compat_rax(%rip)  /* what the program left in eax: the CPU does not save it */
 	/* leaq, not movq: the frame is at rsp+64, and what the handler needs is its address.
 	 * movq loaded the first field of the frame - the return RIP - and passed that as a pointer,
 	 * so every check read the gate page's own bytes instead of a frame and refused with "not a
@@ -85,6 +86,49 @@ isr_compat80:
 	popq %rbp
 	popq %rbx
 	iretq
+
+/*
+ * The callback: the gate in the other direction. The kernel calls a program's own function - the
+ * CRT's initialisers, an atexit handler - and the program's `ret` comes back through a slot the
+ * kernel wrote, so the return is a gate entry like any other and not a promise the kernel waits on.
+ *
+ * The callback runs on a stack of the kernel's own, not on the thread's kernel stack: an interrupt
+ * taken while the callback runs would otherwise push over the frames of the interrupt that called
+ * it, and the kernel would come back to somebody else's frame.
+ */
+	.balign 16
+	.globl w32_cb_enter
+/* rdi = the callback's address, rsi = the program's stack pointer for it (below the return address
+ * the caller pushed), rdx = the flags to give it. Returns the callback's eax. */
+w32_cb_enter:
+	pushq %rbx
+	pushq %rbp
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movq %rsp, w32_cb_saved_rsp(%rip)
+	movq w32_cb_stack_top(%rip), %rsp
+	pushq $0x23                /* ss: the 32-bit user data segment */
+	pushq %rsi                 /* esp */
+	pushq %rdx                 /* eflags */
+	pushq $0x1b                /* cs: 32-bit user code, so the CPU enters compatibility mode */
+	pushq %rdi                 /* eip: the callback */
+	iretq
+
+	.balign 16
+	.globl w32_cb_return
+/* Back from a callback: rax holds what it left behind, and the kernel carries on where it stopped.
+ * This does not return to its caller - it returns to the kernel code that entered the callback. */
+w32_cb_return:
+	movq w32_cb_saved_rsp(%rip), %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	popq %rbp
+	popq %rbx
+	ret
 
 isr_common:
 	pushq %rax
