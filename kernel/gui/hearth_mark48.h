@@ -8,8 +8,10 @@
  * (0.67,0.33), (0.33,0.33) and (0.33,0.67); the sides between a tip and a waist bowed 55
  * percent toward the centre. Sampled 4x4 per pixel.
  *
- * Checked the only way that settles it: this table downscaled to 16 with a box filter matches
- * the approved 16 px mask (mean absolute difference per pixel well under 10 of 255).
+ * Checked the only way that settles it: rendered at 16 and compared with the approved 16 px
+ * mask, the polygon with these numbers is the best fit of every waist and bow I tried (mean
+ * absolute difference 15 of 255 per pixel; the residual is the mask's own 252/255 dither, not
+ * the outline, and every variation of the two numbers scored worse).
  */
 #ifndef EMBERIX_GUI_HEARTH_MARK48_H
 #define EMBERIX_GUI_HEARTH_MARK48_H
