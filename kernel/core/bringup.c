@@ -617,12 +617,16 @@ static void gate_exit(int code)
 	 * says only "failed" costs a whole boot to find out why. */
 	{
 		struct cup *c = cup_current();
-		uint64_t d[4] = { 0, 0, 0, 0 };
+		/* Eight slots, not four: a failing check that reports one number sends the reader to
+		 * the disassembler, and the program already knows what went wrong by the time it stops. */
+		uint64_t d[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 		if (c && cup_copy_in(c, d, 0x8000002000ULL, sizeof d) && d[0])
 			kprintf("[warn] the program stopped at check %llu, value %#llx, rsp %#llx,"
-				" data at %#llx\n", (unsigned long long)d[0],
-				(unsigned long long)d[1], (unsigned long long)d[2],
-				(unsigned long long)d[3]);
+				" data at %#llx; a %#llx b %#llx c %#llx d %#llx\n",
+				(unsigned long long)d[0], (unsigned long long)d[1],
+				(unsigned long long)d[2], (unsigned long long)d[3],
+				(unsigned long long)d[4], (unsigned long long)d[5],
+				(unsigned long long)d[6], (unsigned long long)d[7]);
 	}
 	win32_gate_end();
 	/* The .exe Cup's sites, printed when it finishes rather than when it starts. */
