@@ -1144,6 +1144,19 @@ bool bringup_drivers(void)
 						}
 					}
 					{
+						char probe[8];
+						bool lo = cup_copy_in(&lc, probe, 0x00400000, 4);
+						bool hi = cup_copy_in(&lc, probe, 0x100000000ULL, 4);
+						if (lo && !hi)
+							OK("Exe: a 32-bit Cup reads a pointer at 0x400000,"
+							   " and a pointer at 4 GiB is refused, not truncated\n");
+						else
+							kprintf("       exe: the 32-bit pointer rule is"
+								" wrong: low %s, high %s\n",
+								lo ? "read" : "refused",
+								hi ? "ACCEPTED" : "refused");
+					}
+					{
 						const char *oerr = "";
 						if (cup_map_file_range_low(&lc, lnode, 0,
 									   PAGE_SIZE, &oerr)) {

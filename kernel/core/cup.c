@@ -50,9 +50,22 @@ bool cup_user_ok(const struct cup *c, uint64_t ptr, uint64_t len)
  * translated through that Cup's own tables, and the bytes are read out of the frame through the
  * kernel's window on it (pmm_p2v). That is what makes a syscall safe to run on the kernel's own
  * address space - the program's virtual addresses mean nothing there, and nothing needs them to. */
+/* One rule for a 32-bit Cup, in one place: a pointer from it is zero-extended, and anything
+ * that would reach at or above 4 GiB is refused rather than truncated. The range check below
+ * would refuse such an address too, since a 32-bit Cup cannot own a range up there - this is the
+ * earlier, cheaper guard, and the one that says why. */
+static bool cup_ptr_ok(const struct cup *c, uint64_t va, size_t len)
+{
+	if (!c)
+		return false;
+	if (!c->user32)
+		return true;
+	return va < USER32_LIMIT && len <= USER32_LIMIT - va;
+}
+
 bool cup_copy_in(const struct cup *c, void *dst, uint64_t src, size_t len)
 {
-	if (!c || !cup_range_allows(c->range, c->ranges, src, len, false))
+	if (!cup_ptr_ok(c, src, len) || !cup_range_allows(c->range, c->ranges, src, len, false))
 		return false;
 	uint8_t *d = dst;
 	while (len) {
@@ -73,7 +86,7 @@ bool cup_copy_in(const struct cup *c, void *dst, uint64_t src, size_t len)
 
 bool cup_copy_out(const struct cup *c, uint64_t dst, const void *src, size_t len)
 {
-	if (!c || !cup_range_allows(c->range, c->ranges, dst, len, true))
+	if (!cup_ptr_ok(c, dst, len) || !cup_range_allows(c->range, c->ranges, dst, len, true))
 		return false;
 	const uint8_t *s = src;
 	while (len) {
@@ -153,7 +166,7 @@ bool cup_map_file_range_low(struct cup *c, int node, uint64_t va, size_t len, co
 
 bool up_range_ok(const struct cup *c, struct up p, size_t len, bool write)
 {
-	return c && cup_range_allows(c->range, c->ranges, p.va, len, write);
+	return cup_ptr_ok(c, p.va, len) && cup_range_allows(c->range, c->ranges, p.va, len, write);
 }
 
 bool up_copy_in(const struct cup *c, void *dst, struct up src, size_t len)
