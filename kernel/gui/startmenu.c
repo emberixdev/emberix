@@ -66,6 +66,8 @@ static int sel;
 #define SM_LEFT_TEXT     0x0A1A2Eu
 #define SM_SUB_TEXT      0x5A6A7Eu
 #define SM_SEL_FILL      0x2F71CDu
+#define SM_HOVER_FILL    0x5A9BE8u
+#define SM_HOVER_EDGE    0x1C60C8u
 #define SM_ARROW_GREEN   0x41C241u
 
 static bool ends_with_cin(const char *name)
@@ -343,6 +345,10 @@ static void menu_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 	fnt_draw(s, &font_ui, x + pad, fy + (footer_h - font_ui.line_height) / 2,
 		 "Emberix " EMBERIX_VERSION, strlen("Emberix " EMBERIX_VERSION), 0xFFFFFFu);
 
+	int hx = 0, hy = 0;
+	const bool have_pointer = wm_cursor_at(&hx, &hy);
+	hx -= x;
+	hy -= y;
 	for (unsigned i = 0; i < nrows; i++) {
 		if (!row_shown[i])
 			continue;
@@ -351,9 +357,17 @@ static void menu_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 		const int bw = row_box[i].w, bh = row_box[i].h;
 		const bool footer = (r->flags & MENU_E_FOOTER) != 0;
 		const bool on = (int)i == sel;
+		/* the selected row is the Luna blue; the row under the pointer is a lighter blue
+		 * with an edge, so "where I am" and "what I would run" never look the same */
+		const bool hover = have_pointer && !on && hx >= row_box[i].x &&
+				   hx < row_box[i].x + row_box[i].w && hy >= row_box[i].y &&
+				   hy < row_box[i].y + row_box[i].h;
 		if (on)
 			gui_round_rect(s, bx + 2, by + 1, bw - 4, bh - 2, 3, SM_SEL_FILL,
 				       SM_SEL_FILL, 255, GUI_CORNER_ALL);
+		else if (hover)
+			gui_round_rect(s, bx + 2, by + 1, bw - 4, bh - 2, 3, SM_HOVER_FILL,
+				       SM_HOVER_EDGE, 255, GUI_CORNER_ALL);
 		int tx = bx + pad;
 		const struct image *ic = icon_image(r->icon);
 		if (!footer && ic && ic->px) {
