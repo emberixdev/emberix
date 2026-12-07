@@ -118,6 +118,9 @@ enum pe_err pe_parse(struct pe_image *img, const void *data, size_t size);
  */
 enum pe_err pe_parse_file(struct pe_image *img, const void *data, size_t size, size_t file_size);
 
+/* Which data directory the last parse refused, or -1. The index, so a caller can name it. */
+int pe_last_bad_dir(void);
+
 /*
  * Map an RVA range to a file offset. Returns UINT32_MAX when the range is not backed by file
  * bytes: outside the headers and outside every section's raw data. len may be 0 to ask only

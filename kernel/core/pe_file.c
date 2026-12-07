@@ -12,6 +12,40 @@
  * program. */
 static uint8_t hdr[PE_FILE_HDR_MAX];
 
+/* Behind the debug switch, not printed once and deleted: the next person to hit a directory
+ * problem turns this on instead of adding it. It names the file's size, every directory's
+ * rva and size, and the one the parse refused. */
+static void pe_dbg_dirs(const struct pe_image *img, size_t file_size, enum pe_err e, bool force)
+{
+	if (!kernel_debug && !force)
+		return;
+	int bad = pe_last_bad_dir();
+	kprintf("pe: file %u bytes, headers %u, image %#x at %#llx, %u directories, parse %s",
+		(unsigned)file_size, (unsigned)img->headers_size, (unsigned)img->image_size,
+		(unsigned long long)img->image_base, (unsigned)img->dir_count, pe_err_str(e));
+	if (bad >= 0)
+		kprintf(", refused directory %d", bad);
+	kprintf("\n");
+	for (uint32_t i = 0; i < img->dir_count; i++)
+		if (img->dir_rva[i] || img->dir_size[i])
+			kprintf("pe:   dir %2u rva %#010x size %#010x%s\n", (unsigned)i,
+				(unsigned)img->dir_rva[i], (unsigned)img->dir_size[i],
+				(int)i == bad ? "  <- refused" : "");
+	if (bad >= 0) {
+		/* the quantities the refusal turned on, so the next reading is a measurement */
+		const struct pe_section *s = pe_section_of(img, img->dir_rva[bad]);
+		uint32_t off = pe_rva_to_off(img, img->dir_rva[bad], 0);
+		kprintf("pe:   refused dir %d: rva %#x size %#x, section %s rva %#x vsize %#x raw"
+			" %#x rawsize %#x, off %#x, file_size %u, image %#x, headers %u\n",
+			bad, (unsigned)img->dir_rva[bad], (unsigned)img->dir_size[bad],
+			s ? s->name : "(none)", s ? (unsigned)s->rva : 0u,
+			s ? (unsigned)s->vsize : 0u, s ? (unsigned)s->raw_off : 0u,
+			s ? (unsigned)s->raw_size : 0u, (unsigned)off,
+			(unsigned)file_size, (unsigned)img->image_size,
+			(unsigned)img->headers_size);
+	}
+}
+
 bool pe_file_probe(int node, struct pe_file_info *out, const char **err)
 {
 	if (!out || node < 0) {
@@ -34,6 +68,8 @@ bool pe_file_probe(int node, struct pe_file_info *out, const char **err)
 	}
 	struct pe_image img;
 	enum pe_err e = pe_parse_file(&img, hdr, got, size);
+	/* a refusal always names what it refused; a successful parse prints only on request */
+	pe_dbg_dirs(&img, size, e, e != PE_OK);
 	if (e != PE_OK) {
 		if (err)
 			*err = pe_err_str(e);
@@ -138,7 +174,7 @@ bool pe_file_verify_image(struct cup *c, int node, uint32_t *checked, uint32_t *
 		return false;
 	}
 	struct pe_image img;
-	enum pe_err e = pe_parse(&img, hdr, want);
+	enum pe_err e = pe_parse_file(&img, hdr, want, size);
 	if (e != PE_OK) {
 		*err = pe_err_str(e);
 		return false;

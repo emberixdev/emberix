@@ -103,11 +103,19 @@ uint32_t pe_dir_off(const struct pe_image *img, enum pe_dir d, uint32_t *size)
 	return off;
 }
 
+/* Which directory the last parse refused, -1 when none. A refusal has to name the thing it
+ * refused: "a data directory lies outside the image" sent me hunting through three other
+ * causes, and every one of them was a different quantity in the wrong units. */
+static int last_bad_dir = -1;
+
+int pe_last_bad_dir(void)
+{
+	return last_bad_dir;
+}
+
 static enum pe_err parse_into(struct pe_image *img, const void *data, size_t size,
                               size_t file_size)
 {
-	memset(img, 0, sizeof *img);
-	img->file_size = file_size;
 	const uint8_t *b = (const uint8_t *)data;
 	if (!img)
 		return PE_E_TOO_SMALL;
@@ -116,6 +124,9 @@ static enum pe_err parse_into(struct pe_image *img, const void *data, size_t siz
 		return PE_E_TOO_SMALL;
 	img->data = b;
 	img->size = size;
+	/* after the memset above, which would otherwise wipe it: the file's size, not the buffer's */
+	img->file_size = file_size;
+	last_bad_dir = -1;
 
 	if (rd16(b) != PE_DOS_MAGIC)
 		return PE_E_DOS;
@@ -252,16 +263,24 @@ static enum pe_err parse_into(struct pe_image *img, const void *data, size_t siz
 		 * the installer uses it: its certificate sits at file offset 0x5c33c0, past the end
 		 * of a 0x20000-byte image, which is not a directory outside the image at all. */
 		if (i == PE_DIR_SECURITY) {
-			if ((uint64_t)img->dir_rva[i] + img->dir_size[i] > file_size)
+			if ((uint64_t)img->dir_rva[i] + img->dir_size[i] > file_size) {
+				last_bad_dir = (int)i;
 				return PE_E_DIR;
+			}
 			continue;
 		}
-		if (img->dir_rva[i] >= img->image_size)
+		if (img->dir_rva[i] >= img->image_size) {
+			last_bad_dir = (int)i;
 			return PE_E_DIR;
-		if ((uint64_t)img->dir_rva[i] + img->dir_size[i] > img->image_size)
+		}
+		if ((uint64_t)img->dir_rva[i] + img->dir_size[i] > img->image_size) {
+			last_bad_dir = (int)i;
 			return PE_E_DIR;
-		if (pe_rva_to_off(img, img->dir_rva[i], 0) == PE_OFF_NONE)
+		}
+		if (pe_rva_to_off(img, img->dir_rva[i], 0) == PE_OFF_NONE) {
+			last_bad_dir = (int)i;
 			return PE_E_DIR;
+		}
 	}
 	return PE_OK;
 }
