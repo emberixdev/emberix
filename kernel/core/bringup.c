@@ -1028,6 +1028,12 @@ bool bringup_drivers(void)
 	if (m->net.kind == NET_NONE) {
 		console_set_color(COL_WARN, COL_BG);
 		kprintf("       net: no card bound, so no packet path: %s\n", net_note());
+		/* And what that costs the rest of this boot, named rather than left as an absence:
+		 * the installer's headers, the mapping and the 32-bit probes all live behind the
+		 * lease, so with no card they do not run, and a log that does not say so reads like
+		 * a boot where all of it passed by not being mentioned. */
+		kprintf("       exe: the installer and the 32-bit probes did not run: no network"
+			" card, so no lease and no file to load\n");
 		console_set_color(COL_FG, COL_BG);
 	}
 	if (m->net.kind != NET_NONE) {
@@ -1599,8 +1605,20 @@ bool bringup_drivers(void)
 				console_set_color(COL_WARN, COL_BG);
 				kprintf("       net: no DHCP answer within 3000 ms (%s); falling back to"
 					" the fixed 10.0.2.15\n", ni.last_error);
+				/* A section that does not run must say so. Everything below this point in
+				 * this branch - the installer's headers, the mapping, the 32-bit probes and
+				 * the gate probes - is inside the lease, so a boot with no lease skips it
+				 * silently and then reads like a boot where all of it passed by not being
+				 * mentioned. That is the shape of a green line that means nothing. */
+				kprintf("       exe: the installer and the 32-bit probes did not run:"
+					" there is no lease, so there is no file to load\n");
 				console_set_color(COL_FG, COL_BG);
 			}
+		} else {
+			console_set_color(COL_WARN, COL_BG);
+			kprintf("       exe: the installer and the 32-bit probes did not run: no"
+				" network card was found\n");
+			console_set_color(COL_FG, COL_BG);
 		}
 		/* The card line: what actually happened, so a silent failure cannot hide here. */
 		struct net_card_state cs;
