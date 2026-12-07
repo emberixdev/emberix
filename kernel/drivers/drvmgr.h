@@ -71,10 +71,11 @@ bool drvmgr_apply_mode(struct display_mode *out, const char **why);
  * kernel has. */
 bool drvmgr_install(const char *file_name, const char *text, size_t len, const char **why);
 bool drvmgr_remove(const char *driver_name, const char **why);
-/* Writes "mode=WxH" into the display driver's own file, so the next boot asks for it. The
- * desktop's surface is built once at boot, so a running desktop cannot change size under
- * itself; this is the honest way to change it. */
-bool drvmgr_set_display_mode(const char *mode_text, const char **why);
+/* There is no drvmgr_set_display_mode(): the resolution is the image's. The display driver's
+ * file carries the mode= line the boot reads, the tree it lives in is in RAM, and sysgen writes
+ * the driver files again on every boot - so a mode written from the shell would be gone before
+ * it could ever be applied. A command that reported success and changed nothing is exactly what
+ * this system does not do. */
 /* The modules the kernel carries, for the listing: "name" is the INF's module= value. */
 unsigned drvmgr_module_count(void);
 const char *drvmgr_module_name(unsigned i);

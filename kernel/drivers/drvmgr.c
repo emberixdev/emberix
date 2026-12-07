@@ -274,56 +274,6 @@ bool drvmgr_apply_mode(struct display_mode *out, const char **why)
 	return true;
 }
 
-bool drvmgr_set_display_mode(const char *mode_text, const char **why)
-{
-	if (why)
-		*why = "";
-	int w = 0, h = 0;
-	if (!display_parse_mode(mode_text, &w, &h)) {
-		if (why)
-			*why = "a mode looks like 1024x768, 320..1920 wide by 200..1200 high";
-		return false;
-	}
-	const struct inf_driver *found = NULL;
-	for (unsigned i = 0; i < mgr.infs.count; i++) {
-		enum drv_module_id id = module_id(mgr.infs.drv[i].module);
-		if (id == MOD_DISPLAY_BOCHS || id == MOD_DISPLAY_GENERIC) {
-			found = &mgr.infs.drv[i];
-			break;
-		}
-	}
-	if (!found) {
-		if (why)
-			*why = "there is no display driver file to change";
-		return false;
-	}
-	struct inf_driver copy = *found;
-	ksnprintf(copy.mode, sizeof(copy.mode), "%dx%d", w, h);
-	char text[DRVMGR_TEXT_MAX];
-	size_t n = inf_format(&copy, text, sizeof(text));
-	if (n == 0) {
-		if (why)
-			*why = "the driver file did not fit its buffer";
-		return false;
-	}
-	int dir = vfs_find(DRVMGR_DIR);
-	int f = dir >= 0 ? vfs_child(dir, copy.source) : -1;
-	if (f < 0) {
-		if (why)
-			*why = "the driver's file is not in the tree";
-		return false;
-	}
-	if (!vfs_set_contents(f, text, n)) {
-		if (why)
-			*why = "the file did not take the new contents";
-		return false;
-	}
-	rebind();
-	if (why)
-		*why = "written; it takes effect at the next boot";
-	return true;
-}
-
 bool drvmgr_install(const char *file_name, const char *text, size_t len, const char **why)
 {
 	if (why)

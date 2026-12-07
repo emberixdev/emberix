@@ -43,25 +43,31 @@ static uint32_t pack(uint32_t rgb)
 	return px;
 }
 
-/* The cell store, sized to the geometry the framebuffer and the font give. Reallocated only when
- * the geometry grows past what is already held, so a resize does not churn the heap. */
+/* The cell store, sized to the geometry the framebuffer and the font give. It is reallocated
+ * whenever the geometry changes, in either direction, because the store must never be bigger than
+ * the grid it stores: a store that kept the capacity of an earlier, larger mode makes a
+ * save/restore round trip put cells back that are not on this screen any more, and the screen
+ * comes back different. Shrinking is cheap and a mode change is rare, so this sizes it exactly. */
 static bool cells_reserve(uint32_t cols, uint32_t rows)
 {
 	uint32_t want = cols * rows;
-	if (cells && want <= cells_cap)
+	if (!want)
+		return false;
+	if (cells && want == cells_cap)
 		return true;
 	/* The heap is not ready when the console comes up, so this is tried again on the first
 	 * write and on the first paint: a console with no cell store would draw the band and leave
 	 * the grid empty, which is exactly what a screendump would show and no check would catch. */
-	if (want < cells_cap)
-		want = cells_cap;
 	uint16_t *fresh = kmalloc((size_t)want * sizeof(uint16_t));
 	if (!fresh)
 		return false;
+	uint32_t keep = cells_cap < want ? cells_cap : want;
 	if (cells) {
-		memcpy(fresh, cells, (size_t)cells_cap * sizeof(uint16_t));
+		memcpy(fresh, cells, (size_t)keep * sizeof(uint16_t));
 		kfree(cells);
 	}
+	if (want > keep)
+		memset(fresh + keep, 0, (size_t)(want - keep) * sizeof(uint16_t));
 	cells = fresh;
 	cells_cap = want;
 	return true;

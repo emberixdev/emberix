@@ -1444,19 +1444,17 @@ static void cmd_display(const char *sub, const char *value)
 		outf("  the firmware's mode was %dx%d", m->fw.width, m->fw.height);
 		if (m->disp.dispi_id)
 			outf("  Bochs VBE extensions, id %#x", (unsigned)m->disp.dispi_id);
-		out("display mode <WxH> writes it into the display driver's file; the desktop's");
-		out("surface is built once at boot, so the new mode takes effect at the next boot.");
+		out("The resolution is fixed at image build time: the display driver's file asks");
+		out("for it at boot, and this tree lives in RAM, so a mode written here would be");
+		out("gone by the next boot. It is not offered as a command that changes nothing.");
 		return;
 	}
 	if (strcmp(sub, "mode")) {
-		problem("display: try 'display', or 'display mode 1024x768'.");
+		problem("display: try 'display'.");
 		return;
 	}
-	const char *why = "";
-	if (drvmgr_set_display_mode(value, &why))
-		outf("Display mode %s: %s", value, why);
-	else
-		problem(why[0] ? why : "display mode: refused");
+	(void)value;
+	problem("display: the resolution is fixed at image build time; it cannot be changed here.");
 }
 
 static void cmd_icons(void)

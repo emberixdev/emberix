@@ -98,7 +98,7 @@ int main(void)
 	{
 		int inf = vfs_find("/System/Drivers/display-bochs.inf");
 		CHECK(inf > 0);
-		static char text[512];
+		static char text[1024];
 		size_t n = vfs_read(inf, 0, text, sizeof(text) - 1);
 		CHECK(n > 40);
 		text[n] = '\0';

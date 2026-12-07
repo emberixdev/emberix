@@ -224,17 +224,24 @@ int main(void)
 	 * does not exist: the refusal is per device, not a silent skip */
 	CHECK(m->unbound == 0);
 
-	/* ---- a mode change, the whole way ---- */
+	/* ---- a mode line in the display driver's file, the whole way ---- */
 	const char *why = "";
 	CHECK(!drvmgr_apply_mode(NULL, &why));            /* no mode= line yet */
 	CHECK(strcmp(why, "no mode= in the display driver's INF") == 0);
-	CHECK(drvmgr_set_display_mode("1024x768", &why));
-	CHECK(strstr(why, "next boot") != NULL);
-	/* the file now carries the line, and a fresh bind picks it up */
+	/* the line comes from the image: the driver's file is written with one, and a bind reads
+	 * it. There is no shell command behind this, because the tree is in RAM and a mode written
+	 * at run time would be gone before the next boot could apply it. */
 	int dir = vfs_find("/System/Drivers");
 	int f = vfs_child(dir, "display-bochs.inf");
 	char text[512];
 	size_t got = vfs_read(f, 0, text, vfs_size(f));
+	CHECK(got == vfs_size(f));
+	text[got] = '\0';
+	char with_mode[600];
+	int n = snprintf(with_mode, sizeof(with_mode), "%smode=1024x768\n", text);
+	CHECK(n > 0 && (size_t)n < sizeof(with_mode));
+	CHECK(drvmgr_install("display-bochs.inf", with_mode, (size_t)n, &why));
+	got = vfs_read(f, 0, text, vfs_size(f));
 	CHECK(got == vfs_size(f));
 	text[got] = '\0';
 	CHECK(strstr(text, "mode=1024x768") != NULL);
@@ -245,9 +252,14 @@ int main(void)
 	/* asking again is a no-op that says so */
 	CHECK(!drvmgr_apply_mode(&now, &why));
 	CHECK(strcmp(why, "already in that mode") == 0);
-	/* a mode that is not a mode is refused before the file is touched */
-	CHECK(!drvmgr_set_display_mode("1024", &why));
-	CHECK(!drvmgr_set_display_mode("9999x9999", &why));
+	/* a mode line that is not a mode is refused, and the desktop keeps the mode it has */
+	static const char bad_inf[] = "[driver]\nname=display-bochs\nmodule=display_bochs\n"
+				      "vendor=0x1234\ndevice=0x1111\norder=10\nmode=9999x9999\n";
+	CHECK(drvmgr_install("display-bochs.inf", bad_inf, sizeof(bad_inf) - 1, &why));
+	CHECK(!drvmgr_apply_mode(&now, &why));
+	CHECK(strstr(why, "does not parse") != NULL);
+	/* and the good file goes back, so the rest of this test starts where it expects to */
+	CHECK(drvmgr_install("display-bochs.inf", with_mode, (size_t)n, &why));
 
 	/* ---- install and remove ---- */
 	CHECK(!drvmgr_install("bad.inf", "[driver]\nname=bad\n", 19, &why));

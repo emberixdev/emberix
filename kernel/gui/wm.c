@@ -1877,7 +1877,6 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 					t->taskbar_top, t->taskbar_bottom), 255);
 
 	int ty = y + uu(4), th = uu(21);   /* the target's: 21 units high, 4 up */
-	int x = WM_PAD;
 
 	/* the start orb: a glossy blue ball, brighter at the top, with the label beside it */
 	if (start_label[0]) {
@@ -1907,15 +1906,7 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		int ly = y + (tb_h - font_bold_italic.line_height) / 2;
 		fnt_draw(s, &font_bold_italic, lx + 1, ly + 1, start_label, (size_t)n, 0x02101Fu);
 		fnt_draw(s, &font_bold_italic, lx, ly, start_label, (size_t)n, t->start_text);
-		x += sw + WM_PAD;
 	}
-
-	/* the tray first, so the buttons know how much room is left; the status gets at most a
-	 * third of the bar, so a long hint can never eat the task buttons */
-	int tray_w = wm_tray_width();
-	if (clock_text[0])
-		tray_w += fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) +
-			  3 * WM_PAD;
 
 	/* one button per window: the icon, then the title, lit when the window has the keyboard */
 	unsigned slot = 0;
@@ -1966,7 +1957,6 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		/* Luna writes the title in white on that blue, pressed or not */
 		fnt_draw(s, &font_ui, tx0 + 1, tty + 1, windows[i].title, fit, 0x123A78u);
 		fnt_draw(s, &font_ui, tx0, tty, windows[i].title, fit, 0xFFFFFFu);
-		x = bx + bw + WM_PAD;
 	}
 
 	/* The clock and the notification area share the field at the right end of the bar. The field
@@ -2014,17 +2004,10 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 			fnt_draw(s, &font_ui, cx, cy2, clock_text, (size_t)n, 0xFFFFFFu);
 		}
 	}
-	/* the status hint sits in the middle of the bar, between the buttons and the clock */
-	if (status_text[0]) {
-		int room = s->w - x - tray_w - 3 * WM_PAD;
-		if (room > 40) {
-			int n = text_len(status_text);
-			size_t fit = fnt_len_fit(&font_ui, status_text, (size_t)n, room);
-			int cy3 = ty + (th - font_ui.line_height) / 2;
-			fnt_draw(s, &font_ui, x + 1, cy3 + 1, status_text, fit, 0x0A1118u);
-			fnt_draw(s, &font_ui, x, cy3, status_text, fit, 0xDCE7F2u);
-		}
-	}
+	/* The bar holds the start button, the task buttons, the tray and the clock, and nothing
+	 * else: a status line across the middle of it is not something this desktop has. What the
+	 * shell reports still reaches the screen - in the shell's own window and in the side panel's
+	 * Status card - but the bar is not a message area. */
 }
 
 /* ---------- the pointer ---------- */
