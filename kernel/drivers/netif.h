@@ -33,6 +33,7 @@ struct netif {
 	bool dns_pending, dns_ok;
 	uint32_t dns_answer;
 	const char *dns_why;
+	struct http_resp http;        /* the last response, kept for the log when it fails */
 };
 
 void netif_init(struct netif *n, const struct net_link *l, const uint8_t mac[6]);

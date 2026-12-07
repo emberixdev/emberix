@@ -283,6 +283,7 @@ bool netif_get(struct netif *n, uint32_t ip, const char *host, const char *path,
 		return false;
 	struct http_resp hr;
 	http_reset(&hr);
+	n->http = hr;
 	uint8_t dmac[6];
 	if (!resolve_mac(n, next_hop(n, ip), dmac, 500))
 		return false;
@@ -304,6 +305,7 @@ bool netif_get(struct netif *n, uint32_t ip, const char *host, const char *path,
 	uint32_t last_retx = n->now;
 	while (n->now <= deadline_ms) {
 		netif_poll(n);
+		n->http = hr;
 		if (n->tcp.state == TCP_ESTABLISHED && !sent_req) {
 			if (!tcp_send(&n->tcp, req, rn)) {
 				set_err(n, "the request does not fit the send buffer");
@@ -334,6 +336,23 @@ bool netif_get(struct netif *n, uint32_t ip, const char *host, const char *path,
 						     (uint16_t)n->id++);
 				if (an)
 					tx(n, out, an);
+			}
+			/* No content-length: the body ends when the peer closes, which is what
+			 * CLOSE_WAIT with an empty receive buffer means. Close our side too, and the
+			 * download is finished - waiting for the whole connection to reach CLOSED
+			 * waits for a FIN nobody has been asked to send. */
+			if (n->tcp.state == TCP_CLOSE_WAIT && n->tcp.rx_len == 0 &&
+			    http_closed(&hr) && http_complete(&hr)) {
+				uint8_t cf = tcp_close(&n->tcp);
+				if (cf) {
+					size_t cn = tcp_emit(&n->tcp, out, dmac, n->mac, n->ip, ip,
+							     cf, (uint16_t)n->id++);
+					if (cn)
+						tx(n, out, cn);
+				}
+				if (body_bytes)
+					*body_bytes = hr.body_bytes;
+				return true;
 			}
 			if (http_complete(&hr)) {
 				if (body_bytes)

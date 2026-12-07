@@ -1010,15 +1010,32 @@ bool bringup_drivers(void)
 				 * the disk, to be compared with the same page hashed on the host. */
 				char md5[33], werr[96];
 				size_t wbytes = 0;
-				if (wget_to_file(&ni, "http://example.com/", "/Home/boot-http.html",
-						 md5, &wbytes, werr, sizeof werr, net_ms() + 8000u))
-					OK("Net: HTTP GET http://example.com/ -> %u bytes on disk, md5 %s\n",
-					   (unsigned)wbytes, md5);
+				uint32_t t0 = net_ms();
+				bool got_http = wget_to_file(&ni, "http://example.com/",
+							     "/Home/boot-http.html", md5, &wbytes,
+							     werr, sizeof werr, t0 + 10000u);
+				uint32_t elapsed = net_ms() - t0;
+				if (got_http)
+					OK("Net: HTTP GET http://example.com/ -> %u bytes on disk in"
+					   " %u ms, md5 %s\n", (unsigned)wbytes, (unsigned)elapsed,
+					   md5);
 				else {
 					console_set_color(COL_WARN, COL_BG);
-					kprintf("       net: HTTP GET failed: %s\n", werr);
+					kprintf("       net: HTTP GET failed after %u ms: %s\n",
+						(unsigned)elapsed, werr);
 					console_set_color(COL_FG, COL_BG);
 				}
+				kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
+					" bad %u, snd_una %#x snd_nxt %#x rcv_nxt %#x wnd %u rx %u\n",
+					(unsigned)ni.tcp.state, ni.tcp.sent, ni.tcp.recd,
+					ni.tcp.retransmits, ni.tcp.ooo_held, ni.tcp.ooo_dropped,
+					ni.tcp.bad, (unsigned)ni.tcp.snd_una, (unsigned)ni.tcp.snd_nxt,
+					(unsigned)ni.tcp.rcv_nxt, (unsigned)ni.tcp.snd_wnd,
+					(unsigned)ni.tcp.rx_len);
+				kprintf("       net: http state %u status %d content-length %d body %u"
+					" hdr %u why '%s'\n", (unsigned)ni.http.state, ni.http.status,
+					(int)ni.http.content_length, (unsigned)ni.http.body_bytes,
+					(unsigned)ni.http.hdr_len, ni.http.why);
 				/* A name, resolved through the server the lease named, with its own
 				 * failure line: a name that will not resolve must answer, not hang. */
 				uint32_t name_ip = 0;
