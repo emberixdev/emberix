@@ -464,7 +464,8 @@ $(B)/gen/images_builtin.c: $(IMG_FILES) $(WALL_IMG) tools/bin2c.py
 
 # ---------- the desktop's icon set, drawn at build time ----------
 ICON_DIR := $(B)/icons
-ICONS := folder.png file.png picture.png program.png library.png warning.png mark16.png mark32.png
+ICONS := folder.png file.png picture.png program.png library.png warning.png mark16.png mark32.png \
+	 volume.png network.png
 ICON_FILES := $(patsubst %,$(ICON_DIR)/%,$(ICONS))
 $(ICON_FILES): tools/mkicons.py
 	@mkdir -p $(ICON_DIR)

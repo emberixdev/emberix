@@ -767,29 +767,48 @@ static void check_console_store(struct smoke_report *r)
 	bool freed = fbcon_store_bytes() == 0;
 	fbcon_paint();                              /* the console takes it again by painting */
 	size_t after = fbcon_store_bytes();
+	/* The store is sized to the console's cell grid, so the size the desktop is holding at
+	 * boot is not necessarily the size a fresh take gives: on this machine the store taken
+	 * before the display mode was applied is a 1024x768 grid, and the first paint after the
+	 * switch re-takes it for the 800x600 one. What has to hold is that the free path returns
+	 * the memory and that taking it again settles on the same size every time - so the check
+	 * cycles it twice and compares the two takes with each other, not with the stale one. */
+	fbcon_store_release();
+	bool freed_again = fbcon_store_bytes() == 0;
+	fbcon_paint();
+	bool settles = fbcon_store_bytes() == after;
 	/* And the screen goes back exactly as the check found it. */
 	bool clean = saved_ok && fbcon_restore(&saved) && screen_hash() == before;
 	/* One allocation, so the pages it costs are the pages the whole run costs: allocs minus
 	 * frees is the live count, and it has to be the same before and after the cycles. */
 	bool same_pages = a.large_pages == b.large_pages && a.slab_pages == b.slab_pages;
 	bool same_live = (b.allocs - b.frees) == (a.allocs - a.frees);
-	bool steady = freed && cycles == 100 && after == bytes && bytes != 0 && same_pages &&
-		      same_live && heap_check() && clean;
+	bool steady = freed && freed_again && settles && cycles == 100 && after != 0 &&
+		      same_pages && same_live && heap_check() && clean;
 	if (steady)
 		add(r, "cell-store", SMOKE_PASS,
-		    "%u B store, freed and retaken, 100 cycles, heap unchanged: large %llu slab "
+		    "%u B store, freed and retaken twice, 100 cycles, heap unchanged: large %llu slab "
 		    "%llu live %llu, screen clean",
 		    (unsigned)after, (unsigned long long)b.large_pages,
 		    (unsigned long long)b.slab_pages, (unsigned long long)(b.allocs - b.frees));
-	else
+	else {
+		kprintf("[smoke] cell-store detail: store %u -> %u, freed %d/%d, settles %d, cycles %u, "
+			"large %llu -> %llu, slab %llu -> %llu, live %lld -> %lld, heap %d, clean %d\n",
+			(unsigned)bytes, (unsigned)after, (int)freed, (int)freed_again, (int)settles,
+			cycles, (unsigned long long)a.large_pages, (unsigned long long)b.large_pages,
+			(unsigned long long)a.slab_pages, (unsigned long long)b.slab_pages,
+			(long long)(a.allocs - a.frees), (long long)(b.allocs - b.frees),
+			(int)heap_check(), (int)clean);
 		add(r, "cell-store", SMOKE_FAIL,
-		    "store %u -> %u bytes, freed %s, %u cycles, large %llu -> %llu, slab %llu -> %llu, "
-		    "live %lld -> %lld, heap %s, screen clean %s",
-		    (unsigned)bytes, (unsigned)after, freed ? "ok" : "NOT FREED", cycles,
+		    "store %u -> %u bytes, freed %s/%s, settles %s, %u cycles, large %llu -> %llu, "
+		    "slab %llu -> %llu, live %lld -> %lld, heap %s, screen clean %s",
+		    (unsigned)bytes, (unsigned)after, freed ? "ok" : "NOT FREED",
+		    freed_again ? "ok" : "NOT FREED", settles ? "ok" : "NO", cycles,
 		    (unsigned long long)a.large_pages, (unsigned long long)b.large_pages,
 		    (unsigned long long)a.slab_pages, (unsigned long long)b.slab_pages,
 		    (long long)(a.allocs - a.frees), (long long)(b.allocs - b.frees),
 		    heap_check() ? "ok" : "BROKEN", clean ? "ok" : "CHANGED");
+	}
 #endif
 }
 

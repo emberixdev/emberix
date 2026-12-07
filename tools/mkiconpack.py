@@ -19,7 +19,8 @@ import struct
 import sys
 
 # the order is the enum in kernel/gui/icons.h: the id is the enum value
-ICONS = ["folder", "file", "picture", "program", "library", "warning", "mark16", "mark32"]
+ICONS = ["folder", "file", "picture", "program", "library", "warning", "mark16", "mark32",
+         "volume", "network"]
 MAGIC = b"EICX"
 VERSION = 1
 

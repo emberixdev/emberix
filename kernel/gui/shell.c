@@ -99,6 +99,7 @@ static const struct shell_cmd commands[] = {
 	{ "drivers", "", "the driver files, the devices they claimed, and what each driver found" },
 	{ "driver", "install <file> | remove <name> | list", "install or remove a driver file" },
 	{ "display", "[mode <WxH>]", "the display driver and its mode" },
+	{ "tray", "[add|drop|list]", "the notification area: put an icon in, take it out" },
 	{ "date", "", "the clock, as the machine reads it" },
 	{ "history", "", "the commands you have run this session" },
 	{ "which", "<command>", "whether a word is a command, and what it does" },
@@ -1381,6 +1382,52 @@ static void cmd_driver(const char *sub, const char *value)
 	problem("driver: install <file>, remove <name>, or list.");
 }
 
+/* The notification area, from the shell, so the tray can be shown growing and shrinking: `tray add`
+ * registers an icon through the same call a program uses, `tray drop` removes the newest one, and
+ * `tray list` says what the tray holds and how wide it is. */
+static int tray_demo_id;
+
+static void cmd_tray(const char *sub)
+{
+	if (!sub || !sub[0] || !strcmp(sub, "list")) {
+		outf("Tray: %u icon(s), %d px wide, handles:", wm_tray_count(), wm_tray_width());
+		if (tray_demo_id)
+			outf("  %d  the shell's demo icon", tray_demo_id);
+		return;
+	}
+	if (!strcmp(sub, "add")) {
+		if (tray_demo_id) {
+			problem("tray: the demo icon is already in the tray; 'tray drop' takes it out.");
+			return;
+		}
+		int id = wm_tray_add(NULL, "the shell's demo icon");
+		if (!id) {
+			problem("tray: full; nothing was added.");
+			return;
+		}
+		tray_demo_id = id;
+		outf("Tray: added handle %d; the tray is now %u icon(s), %d px wide", id,
+		     wm_tray_count(), wm_tray_width());
+		return;
+	}
+	if (!strcmp(sub, "drop")) {
+		if (!tray_demo_id) {
+			problem("tray: the demo icon is not in the tray; 'tray add' puts it in.");
+			return;
+		}
+		int id = tray_demo_id;
+		if (!wm_tray_remove(id)) {
+			problem("tray: the icon was not there when it was removed.");
+			return;
+		}
+		tray_demo_id = 0;
+		outf("Tray: removed handle %d; the tray is now %u icon(s), %d px wide", id,
+		     wm_tray_count(), wm_tray_width());
+		return;
+	}
+	problem("tray: try 'tray', 'tray add' or 'tray drop'.");
+}
+
 static void cmd_display(const char *sub, const char *value)
 {
 	const struct drvmgr *m = drvmgr_state();
@@ -2165,6 +2212,8 @@ static void exec_one(const char *line)
 		cmd_drivers();
 	} else if (!strcmp(cmd, "driver")) {
 		cmd_driver(argc > 1 ? arg[1] : NULL, argc > 2 ? arg[2] : NULL);
+	} else if (!strcmp(cmd, "tray")) {
+		cmd_tray(argc > 1 ? arg[1] : NULL);
 	} else if (!strcmp(cmd, "display")) {
 		cmd_display(argc > 1 ? arg[1] : NULL, argc > 2 ? arg[2] : NULL);
 	} else if (!strcmp(cmd, "dlls")) {

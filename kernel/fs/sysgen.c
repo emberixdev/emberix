@@ -47,14 +47,17 @@ static const struct sysgen_inf driver_files[] = {
 	{ "display-bochs.inf",
 	  "; QEMU's standard VGA adapter and the bochs-display card.\n"
 	  "; Both answer the Bochs VBE extensions at 0x1CE/0x1CF, which is how this driver\n"
-	  "; changes the resolution. Add a line  mode=1024x768  here (or run\n"
-	  "; \"display mode 1024x768\" in the shell) to ask for one at the next boot.\n"
+	  "; changes the resolution. The mode= line below is the resolution the image asks\n"
+	  "; for at boot: 800x600 is the desktop this system is aimed at, and the whole bar\n"
+	  "; is measured in units of its 29 px height, so it lands on the target's pixels\n"
+	  "; exactly here. \"display mode WxH\" in the shell rewrites this line.\n"
 	  "[driver]\n"
 	  "name=display-bochs\n"
 	  "module=display_bochs\n"
 	  "vendor=0x1234\n"
 	  "device=0x1111\n"
-	  "order=10\n" },
+	  "order=10\n"
+	  "mode=800x600\n" },
 	{ "display-generic.inf",
 	  "; Any other display adapter: the firmware's mode is kept exactly as it is.\n"
 	  "[driver]\n"

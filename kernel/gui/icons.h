@@ -23,6 +23,8 @@ enum gui_icon {
 	ICON_WARNING,
 	ICON_MARK,        /* 16x16: the start button, the title bars */
 	ICON_MARK_LARGE,  /* 32x32: the desktop */
+	ICON_VOLUME,      /* 16x16: the notification area's volume */
+	ICON_NETWORK,     /* 16x16: the notification area's network */
 	ICON_COUNT
 };
 

@@ -14,6 +14,7 @@
 #include "../kernel/fs/sysgen.h"
 #include "../kernel/core/dll.h"
 #include "../kernel/drivers/inf.h"
+#include "../kernel/gui/icons.h"
 #include "harness.h"
 
 extern const uint8_t builtin_img_icons_icx[];
@@ -128,7 +129,8 @@ int main(void)
 		CHECK(vfs_read(icx, 0, head, sizeof(head)) == sizeof(head));
 		CHECK(head[0] == 'E' && head[1] == 'I' && head[2] == 'C' && head[3] == 'X');
 		CHECK(head[4] == 1 && head[5] == 0);
-		CHECK((unsigned)(head[6] | (head[7] << 8)) == 8);
+		/* one blob per icon in the set: the count in the pack is the enum's count */
+		CHECK((unsigned)(head[6] | (head[7] << 8)) == (unsigned)ICON_COUNT);
 	}
 
 	/* the count in the folder is the registry's count: no library is left without a file */

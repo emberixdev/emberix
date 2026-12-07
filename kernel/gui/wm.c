@@ -27,6 +27,8 @@ static int next_id = 1;
 static int screen_w, screen_h;
 static int focus = -1;                             /* index into windows */
 static int tb_h = WM_TASKBAR_H;   /* this frame's bar height: a proportion of the screen */
+
+
 /* One unit of the target's bar: its bar is 29 px and everything on it is measured in those
  * pixels - the start button 96 of them wide, a task button 21 high sitting 4 up from the bottom,
  * 3 between buttons. At 800x600 the unit is 1 and the numbers are the target's exactly; on a
@@ -34,6 +36,71 @@ static int tb_h = WM_TASKBAR_H;   /* this frame's bar height: a proportion of th
 static int uu(int n)
 {
 	return (tb_h * n + 14) / 29;
+}
+
+/* The notification area: one row of icons, added and removed at runtime by whoever wants one. The
+ * array is compacted on removal, so the tray's width is a count and never a high-water mark. */
+struct tray_icon {
+	const struct image *icon;
+	const char *tip;
+	int id;
+	bool live;
+};
+static struct tray_icon tray[WM_TRAY_MAX];
+static int tray_next_id = 1;
+
+static int tray_icon_w(void)
+{
+	return uu(16);
+}
+
+int wm_tray_add(const struct image *icon, const char *tip)
+{
+	for (unsigned i = 0; i < WM_TRAY_MAX; i++) {
+		if (tray[i].live)
+			continue;
+		tray[i].live = true;
+		tray[i].icon = icon;
+		tray[i].tip = tip;
+		tray[i].id = tray_next_id++;
+		return tray[i].id;
+	}
+	return 0;                     /* full: the caller is told, not given a silent zero-width */
+}
+
+bool wm_tray_remove(int id)
+{
+	if (id <= 0)
+		return false;
+	unsigned i = 0;
+	for (; i < WM_TRAY_MAX; i++)
+		if (tray[i].live && tray[i].id == id)
+			break;
+	if (i == WM_TRAY_MAX)
+		return false;
+	tray[i].live = false;
+	/* close the gap: every icon after this one moves up, so the tray is as wide as what it holds */
+	for (unsigned k = i; k + 1 < WM_TRAY_MAX; k++)
+		tray[k] = tray[k + 1];
+	memset(&tray[WM_TRAY_MAX - 1], 0, sizeof tray[0]);
+	return true;
+}
+
+unsigned wm_tray_count(void)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < WM_TRAY_MAX; i++)
+		if (tray[i].live)
+			n++;
+	return n;
+}
+
+int wm_tray_width(void)
+{
+	unsigned n = wm_tray_count();
+	if (!n)
+		return 0;
+	return (int)n * tray_icon_w() + (int)(n - 1) * uu(2) + 2 * uu(4);
 }
 static void (*overlay_dismiss)(void);               /* the shell's menu-dismiss hook */
 static char status_text[80];
@@ -1736,9 +1803,10 @@ static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
 	int sw = start_button_width();
 	if (sw)
 		x += sw + uu(6);
-	int tray_w = clock_text[0]
-			     ? fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) + 3 * WM_PAD
-			     : 0;
+	int tray_w = wm_tray_width();
+	if (clock_text[0])
+		tray_w += fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) +
+			  3 * WM_PAD;
 	unsigned slot = 0;
 	for (unsigned k = 0; k < count; k++) {
 		if (windows[k].overlay)
@@ -1844,9 +1912,10 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 
 	/* the tray first, so the buttons know how much room is left; the status gets at most a
 	 * third of the bar, so a long hint can never eat the task buttons */
-	int tray_w = 0;
+	int tray_w = wm_tray_width();
 	if (clock_text[0])
-		tray_w = fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) + 3 * WM_PAD;
+		tray_w += fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) +
+			  3 * WM_PAD;
 
 	/* one button per window: the icon, then the title, lit when the window has the keyboard */
 	unsigned slot = 0;
@@ -1863,15 +1932,19 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		/* Luna's task button: a blue face lifted off the bar with a light line along its top
 		 * and a dark one under it. The focused window's button is the pressed one, and that
 		 * turns the two lines over - dark on top, light at the bottom - and sinks the face. */
-		uint32_t face_hi = gui_mix(t->taskbar_top, 0xFFFFFFu, 70, 255);
-		uint32_t face_lo = gui_mix(t->taskbar_bottom, 0xFFFFFFu, 45, 255);
+		/* The face is Luna's, not a mix of the bar's own colours: on a real XP Luna desktop
+		 * a task button is a mid blue (#3C81F3) with a lit band along its top and a darker
+		 * foot, and that contrast against the bar is what lifts it off. Measured off the
+		 * XP Luna capture named in the worklog; a pressed button is the deeper blue. */
+		uint32_t face_hi = 0x4A8BF5u;
+		uint32_t face_lo = 0x2F6BE0u;
 		if (hov && !lit) {
-			face_hi = gui_mix(face_hi, 0xFFFFFFu, 60, 255);
-			face_lo = gui_mix(face_lo, 0xFFFFFFu, 40, 255);
+			face_hi = 0x63A0F8u;
+			face_lo = 0x3C7DEFu;
 		}
 		if (lit) {
-			face_hi = gui_mix(t->taskbar_bottom, 0x000000u, 30, 255);
-			face_lo = gui_mix(t->taskbar_top, 0xFFFFFFu, 35, 255);
+			face_hi = 0x2B5FC8u;
+			face_lo = 0x3F79DEu;
 		}
 		gui_round_rect(s, bx, ty, bw, th, 3, face_hi, face_lo, 255, GUI_CORNER_ALL);
 		gui_blend_rect(s, bx + 2, ty, bw - 4, 1, lit ? 0x000000u : 0xFFFFFFu, lit ? 120u : 170u);
@@ -1890,22 +1963,29 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		int n = text_len(windows[i].title);
 		size_t fit = fnt_len_fit(&font_ui, windows[i].title, (size_t)n, bw - (tx0 - bx) - 6);
 		int tty = ty + (th - font_ui.line_height) / 2;
-		fnt_draw(s, &font_ui, tx0 + 1, tty + 1, windows[i].title, fit, 0x0A1118u);
-		fnt_draw(s, &font_ui, tx0, tty, windows[i].title, fit,
-			 lit ? 0xFFFFFFu : t->deck_text);
+		/* Luna writes the title in white on that blue, pressed or not */
+		fnt_draw(s, &font_ui, tx0 + 1, tty + 1, windows[i].title, fit, 0x123A78u);
+		fnt_draw(s, &font_ui, tx0, tty, windows[i].title, fit, 0xFFFFFFu);
 		x = bx + bw + WM_PAD;
 	}
 
-	/* the clock, right-aligned in its tray */
-	if (clock_text[0]) {
-		int n = text_len(clock_text);
-		int tw = fnt_width(&font_ui, clock_text, (size_t)n);
+	/* The clock and the notification area share the field at the right end of the bar. The field
+	 * is drawn when it holds anything at all: with no clock text and no icons there is nothing to
+	 * put in it, and an empty field would just be a dark band on the bar. */
+	int clock_n = text_len(clock_text);
+	int clock_tw = clock_text[0] ? fnt_width(&font_ui, clock_text, (size_t)clock_n) : 0;
+	int icons_w = wm_tray_width();
+	if (clock_text[0] || icons_w) {
+		int n = clock_n;
+		int tw = clock_tw;
 		int cx = s->w - tw - WM_PAD - 4;
 		int cy2 = ty + (th - font_ui.line_height) / 2;
 		/* The tray is a darker field set into the bar, with its own ramp - it keeps the lit
 		 * line along the top and falls away faster than the bar - and a 1 px lighter divider
 		 * down its left edge. The clock sits inside it, right-aligned. */
 		int px = cx - WM_PAD;
+		if (icons_w)
+			px = s->w - tw - 3 * WM_PAD - icons_w;
 		int pw = s->w - px - 2;
 		if (pw > 20) {
 			for (int gy = 0; gy < tb_h; gy++)
@@ -1916,8 +1996,23 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		}
 		(void)ty;
 		(void)th;
-		fnt_draw(s, &font_ui, cx + 1, cy2 + 1, clock_text, (size_t)n, 0x0A1118u);
-		fnt_draw(s, &font_ui, cx, cy2, clock_text, (size_t)n, 0xFFFFFFu);
+		/* the icons, left to right in the order they were registered, each 16 units with 2
+		 * units between them, inset 4 units from the field's left edge */
+		int ix = px + uu(4);
+		int iy = y + (tb_h - tray_icon_w()) / 2;
+		for (unsigned k = 0; k < WM_TRAY_MAX; k++) {
+			if (!tray[k].live)
+				continue;
+			if (tray[k].icon)
+				gui_blit_image(s, tray[k].icon, ix, iy, tray_icon_w(), tray_icon_w());
+			else
+				mark_draw_spark(s, ix, iy, tray_icon_w());
+			ix += tray_icon_w() + uu(2);
+		}
+		if (clock_text[0]) {
+			fnt_draw(s, &font_ui, cx + 1, cy2 + 1, clock_text, (size_t)n, 0x0A1118u);
+			fnt_draw(s, &font_ui, cx, cy2, clock_text, (size_t)n, 0xFFFFFFu);
+		}
 	}
 	/* the status hint sits in the middle of the bar, between the buttons and the clock */
 	if (status_text[0]) {

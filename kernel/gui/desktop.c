@@ -130,6 +130,11 @@ bool desktop_start(void)
 	if (wall)
 		wm_set_wallpaper(&wp_img);
 	wm_set_start("start", icon_image(ICON_MARK));   /* Luna's word, still the user's to change in Settings */
+	/* The notification area's own two icons go in through the same call an application uses, so
+	 * the tray has no privileged path: the volume and the network are clients of it, registered
+	 * here because the desktop is what owns them, and the shell's `tray add` is a third one. */
+	wm_tray_add(icon_image(ICON_VOLUME), "Volume");
+	wm_tray_add(icon_image(ICON_NETWORK), "Network");
 	wm_set_title_icon(icon_image(ICON_MARK));
 	/* The mark on the wallpaper is drawn by the window manager, not decoded: the square PNGs in
 	 * media/mark are the mark on a plate of its own colour, and /Media/logo.bmp is the decoder's

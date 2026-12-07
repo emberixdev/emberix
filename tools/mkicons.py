@@ -128,6 +128,37 @@ def icon_mark(px):
     return img
 
 
+def icon_volume(px):
+    img, d = canvas(px)
+    m = px * S // 16
+    # a speaker, its cone lit on the right, and two sound waves
+    body = [(2 * m, 6 * m), (5 * m, 6 * m), (9 * m, 2 * m), (9 * m, 14 * m),
+            (5 * m, 10 * m), (2 * m, 10 * m)]
+    d.polygon(body, fill=(226, 232, 240, 255), outline=(26, 38, 52, 255))
+    d.polygon([(5 * m, 6 * m), (9 * m, 2 * m), (9 * m, 14 * m), (5 * m, 10 * m)],
+              fill=(196, 206, 220, 255))
+    d.line([(5 * m, 6 * m), (5 * m, 10 * m)], fill=(26, 38, 52, 255), width=max(S // 2, 1))
+    for r in (3, 5):
+        d.arc((11 * m - r * m, 8 * m - r * m, 11 * m + r * m, 8 * m + r * m),
+              -55, 55, fill=(255, 255, 255, 255), width=max(S, 2))
+    return img
+
+
+def icon_network(px):
+    img, d = canvas(px)
+    m = px * S // 16
+    # two monitors, the back one behind and above the front one, the way XP stacks them
+    rounded(d, (1 * m, 1 * m, 9 * m, 8 * m), 1 * m, fill=(206, 214, 226, 255),
+            outline=(26, 38, 52, 255))
+    d.rectangle((2 * m, 2 * m, 8 * m, 6 * m), fill=(88, 132, 196, 255))
+    d.rectangle((4 * m, 8 * m, 6 * m, 9 * m), fill=(26, 38, 52, 255))
+    rounded(d, (6 * m, 6 * m, 15 * m, 13 * m), 1 * m, fill=(236, 240, 246, 255),
+            outline=(26, 38, 52, 255))
+    d.rectangle((7 * m, 7 * m, 14 * m, 11 * m), fill=(88, 132, 196, 255))
+    d.rectangle((9 * m, 13 * m, 12 * m, 14 * m), fill=(26, 38, 52, 255))
+    return img
+
+
 ICONS = {
     "folder.png": (icon_folder, 16),
     "file.png": (icon_file, 16),
@@ -137,6 +168,8 @@ ICONS = {
     "warning.png": (icon_warning, 16),
     "mark16.png": (icon_mark, 16),
     "mark32.png": (icon_mark, 32),
+    "volume.png": (icon_volume, 16),
+    "network.png": (icon_network, 16),
 }
 
 

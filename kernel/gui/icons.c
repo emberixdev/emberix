@@ -28,7 +28,7 @@ extern const size_t builtin_img_icons_icx_size;
 #define ICON_SMALL_PX (16 * 16)
 #define ICON_LARGE_PX (32 * 32)
 
-static uint32_t pool_small[6][ICON_SMALL_PX];
+static uint32_t pool_small[8][ICON_SMALL_PX];
 static uint32_t pool_mark[ICON_SMALL_PX];
 static uint32_t pool_mark_large[ICON_LARGE_PX];
 static struct image icons[ICON_COUNT];
@@ -45,6 +45,7 @@ static const struct icon_slot slots[ICON_COUNT] = {
 	{ pool_small[2], ICON_SMALL_PX },  { pool_small[3], ICON_SMALL_PX },
 	{ pool_small[4], ICON_SMALL_PX },  { pool_small[5], ICON_SMALL_PX },
 	{ pool_mark, ICON_SMALL_PX },      { pool_mark_large, ICON_LARGE_PX },
+	{ pool_small[6], ICON_SMALL_PX },  { pool_small[7], ICON_SMALL_PX },
 };
 
 static uint16_t rd16(const uint8_t *p)

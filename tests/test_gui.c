@@ -289,6 +289,32 @@ int main(void)
 			if (luma(at(px, py)) > luma(bar_mid) + 60)
 				clock_ink++;
 	CHECK(clock_ink > 10);
+	/* The notification area: what it holds is what it is wide, and removing an icon closes the
+	 * gap instead of leaving a hole where it was. A handle that is not in the tray is refused, so
+	 * a program that removes twice cannot take out somebody else's icon. */
+	int base_w = wm_tray_width();
+	int t1 = wm_tray_add(NULL, "one");
+	int t2 = wm_tray_add(NULL, "two");
+	int t3 = wm_tray_add(NULL, "three");
+	CHECK(t1 > 0 && t2 > t1 && t3 > t2);
+	CHECK(wm_tray_count() == 3);
+	int three_w = wm_tray_width();
+	CHECK(three_w > base_w);
+	CHECK(wm_tray_remove(t2));                  /* the middle one */
+	CHECK(wm_tray_count() == 2);
+	int two_w = wm_tray_width();
+	CHECK(two_w < three_w);                     /* the gap closed: narrower, not the same */
+	CHECK(wm_tray_remove(t1) && wm_tray_remove(t3));
+	CHECK(wm_tray_count() == 0);
+	CHECK(wm_tray_width() == base_w);           /* back to what it was, not a high-water mark */
+	CHECK(!wm_tray_remove(t2));                 /* a handle already gone */
+	CHECK(!wm_tray_remove(0));
+	/* and the tray it reserves room for in the task buttons follows it */
+	wm_render(&screen);
+	int quiet = wm_tray_width();
+	int t4 = wm_tray_add(NULL, "again");
+	CHECK(wm_tray_width() > quiet);
+	CHECK(wm_tray_remove(t4));
 	/* The version label sits over the desktop's bottom right corner: the mark and the public
 	 * version in the bitmap face, both hard pixels. Counted over the band rather than one row,
 	 * because a bitmap glyph has blank rows inside its own box. */

@@ -92,6 +92,19 @@ void wm_init(int screen_w, int screen_h);
 int wm_sidebar_width(void);
 /* The bar's height for the current screen: Luna's 29 px of 600, scaled. */
 int wm_taskbar_height(void);
+
+/* The notification area. Any program can put an icon in the tray and take it out again; the tray is
+ * laid out from what it holds, so adding one widens it and removing one closes the gap rather than
+ * leaving a hole. The clock is pinned to the right edge and is not one of the icons.
+ *
+ * wm_tray_add() returns a handle above zero, or 0 when the tray is full (WM_TRAY_MAX).
+ * wm_tray_remove() takes that handle; it is false for a handle that is not in the tray, so a
+ * program that removes twice cannot take out somebody else's icon. */
+#define WM_TRAY_MAX 8
+int wm_tray_add(const struct image *icon, const char *tip);
+bool wm_tray_remove(int id);
+unsigned wm_tray_count(void);
+int wm_tray_width(void);
 int wm_screen_width(void);
 int wm_screen_height(void);
 
