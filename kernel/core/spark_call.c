@@ -16,6 +16,8 @@
  * was not given.
  */
 #include <kernel.h>
+#include "../mm/vmm.h"
+#include "../arch/x86_64/cpu.h"
 #include <emberix/spark.h>
 #include "../route/route.h"
 #include "../route/apimap.h"
@@ -504,6 +506,23 @@ extern bool win32_gate_active(void) __attribute__((weak));
 struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
 				  uint64_t a4)
 {
+	/* MEASUREMENT: which address space does a syscall run on? Once, on the first Spark call,
+	 * compare CR3 with the kernel space's root. If they differ, kernel code is executing on a
+	 * table the program can influence, and everything the kernel relies on has to be true in
+	 * the program's tables rather than in its own. */
+	{
+		static bool asked;
+		if (!asked) {
+			asked = true;
+			uint64_t cr3 = read_cr3();
+			const struct vmm_space *k = vmm_kernel_space();
+			kprintf("Spark: first call ran on CR3 %#llx, kernel space %#llx: %s\n",
+				(unsigned long long)cr3, (unsigned long long)(k ? k->pml4 : 0),
+				(k && (cr3 & ~0xFFFULL) == (k->pml4 & ~0xFFFULL)) ?
+				"the kernel's own tables" : "THE CUP'S TABLES");
+		}
+	}
+
 	struct cup *c = cup_current();
 	static unsigned probe_calls;
 	if (probe_calls < 8) {
