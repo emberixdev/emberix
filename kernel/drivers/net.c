@@ -163,6 +163,26 @@ const char *net_note(void)
 #endif
 }
 
+bool net_card_state(struct net_card_state *s)
+{
+	if (!s)
+		return false;
+	memset(s, 0, sizeof(*s));
+#ifndef HOST_TEST
+	if (net_link_ready) {
+		uint32_t st = net_e1000_io.in32(net_e1000_io.ctx, E1000_STATUS);
+		s->link_up = (st & E1000_STATUS_LU) != 0;
+		s->tx_done = net_ring.tx_done;
+		s->rx_frames = net_ring.rx_frames;
+		s->tx_stall = net_ring.tx_stall;
+		s->tx_free = net_ring.tx_free;
+		s->rx_head = net_ring.rx_head;
+		return true;
+	}
+#endif
+	return false;
+}
+
 bool net_start(struct net_device *n)
 {
 #ifndef HOST_TEST

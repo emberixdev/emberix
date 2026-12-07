@@ -81,6 +81,15 @@ void net_irq_handle(void);
 
 /* What the last net_start() decided, in words the shell can print as it stands. */
 const char *net_note(void);
+/* What the card has actually done, for a log line that cannot hide a silent failure: link state,
+ * frames the driver handed it, descriptors it gave back, frames it delivered, sends refused
+ * because every slot was still the card's. False when no card is up. */
+struct net_card_state {
+	bool link_up;
+	uint32_t tx_done, rx_frames, tx_stall, tx_free, rx_head;
+};
+bool net_card_state(struct net_card_state *s);
+
 /* The name of the card that started ("e1000", "rtl8139"), or "none" when no card is up. */
 const char *net_card_name(void);
 const struct net_io *net_hardware_io(void);

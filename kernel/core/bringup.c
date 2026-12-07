@@ -22,6 +22,8 @@
 #include "../fs/sysgen.h"
 #include "../gui/desktop.h"
 #include "../drivers/drvmgr.h"
+#include "../drivers/net.h"
+#include "../drivers/netstack.h"
 #include "../drivers/ata.h"
 #include "../console/fbcon.h"
 
@@ -856,8 +858,33 @@ bool bringup_drivers(void)
 		kprintf("       display: %s, %dx%d %u bpp at %#x%s\n", m->disp.name,
 			m->disp.cur.width, m->disp.cur.height, m->disp.cur.bpp,
 			(unsigned)m->disp.cur.base, m->disp.can_set_mode ? ", can set modes" : "");
-	if (m->net.kind != NET_NONE)
+	if (m->net.kind != NET_NONE) {
 		kprintf("       network: %s %s\n", m->net.name, m->net.note);
+		/* The card proves itself against something that is not us: QEMU's user-mode gateway
+		 * answers ARP and ICMP. A ping that fails says why, in the same words the shell uses. */
+		const struct net_link *l = net_active_link();
+		struct net_ping_result r;
+		static const uint8_t mymac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+		if (!l) {
+			console_set_color(COL_WARN, COL_BG);
+			kprintf("       net: no link: %s\n", net_note());
+			console_set_color(COL_FG, COL_BG);
+		} else if (net_ping(l, mymac, 0x0A00020Fu, 0x0A000202u, 200000, &r)) {
+			OK("Net: the gateway 10.0.2.2 answered a ping after %u polls (ARP %s)\n",
+			   r.polls, r.arp_ok ? "resolved" : "not needed");
+		} else {
+			console_set_color(COL_WARN, COL_BG);
+			kprintf("       net: no answer from 10.0.2.2: %s\n", r.why);
+			console_set_color(COL_FG, COL_BG);
+		}
+		/* The card line: what actually happened, so a silent failure cannot hide here. */
+		struct net_card_state cs;
+		if (net_card_state(&cs))
+			kprintf("       net: link %s, %u frames received, %u descriptors given back,"
+				" %u sends refused, %u slots free\n",
+				cs.link_up ? "up" : "down", cs.rx_frames, cs.tx_done, cs.tx_stall,
+				cs.tx_free);
+	}
 	if (m->audio.kind != AUDIO_NONE)
 		kprintf("       audio:   %s %s\n", m->audio.name, m->audio.note);
 
