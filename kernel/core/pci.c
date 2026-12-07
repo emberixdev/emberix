@@ -44,6 +44,28 @@ static uint32_t cfg_read(const struct pci_io *io, uint8_t bus, uint8_t slot, uin
 	return io->in32(io->ctx, PCI_CONFIG_DATA);
 }
 
+static void cfg_write(const struct pci_io *io, uint8_t bus, uint8_t slot, uint8_t func,
+		      uint8_t reg, uint32_t value)
+{
+	uint32_t addr = 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)slot << 11) |
+			((uint32_t)func << 8) | (uint32_t)(reg & 0xFCu);
+	io->out32(io->ctx, PCI_CONFIG_ADDR, addr);
+	io->out32(io->ctx, PCI_CONFIG_DATA, value);
+}
+
+bool pci_enable_bus_master(const struct pci_io *io, const struct pci_device *d)
+{
+	if (!io || !io->in32 || !io->out32 || !d)
+		return false;
+	uint32_t cmd = cfg_read(io, d->bus, d->slot, d->func, 0x04);
+	/* Memory space (bit 1) and bus master (bit 2). Without bus master the card's DMA reads and
+	 * writes do not happen at all: it consumes a descriptor, finds nothing where the descriptor
+	 * was supposed to be, and completes without sending, which looks exactly like a broken
+	 * transmit path. */
+	cfg_write(io, d->bus, d->slot, d->func, 0x04, cmd | 0x6u);
+	return (cfg_read(io, d->bus, d->slot, d->func, 0x04) & 0x6u) == 0x6u;
+}
+
 static void read_device(struct pci_device *d, const struct pci_io *io, uint8_t bus, uint8_t slot,
 			uint8_t func)
 {

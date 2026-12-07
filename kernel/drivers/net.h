@@ -42,6 +42,7 @@ struct net_device {
 	char name[NET_NAME_MAX + 1];
 	uint8_t mac[6];
 	bool mac_valid;
+	bool bus_master;   /* the PCI command register lets the card DMA */
 	bool link_up;
 	uint32_t mmio;          /* the memory BAR (e1000), 0 when unused */
 	uint16_t io;            /* the I/O BAR (rtl8139), 0 when unused */
@@ -87,6 +88,11 @@ const char *net_note(void);
 struct net_card_state {
 	bool link_up;
 	uint32_t tx_done, rx_frames, tx_stall, tx_free, rx_head;
+	uint32_t tdh, tdt, rdh;   /* the card's own head/tail, read back from the registers */
+	uint32_t tctl, rctl;      /* the control registers as they read back */
+	uint32_t tdbal, tdbah, tdlen, rdbal, rdlen;   /* the ring bases and lengths, read back */
+	uint32_t tx_ring_va, rx_ring_va;              /* where the driver's own rings live */
+	uint8_t txd0[16];         /* the first transmit descriptor's bytes, as the card would read it */
 };
 bool net_card_state(struct net_card_state *s);
 

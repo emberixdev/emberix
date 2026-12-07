@@ -55,6 +55,9 @@ const struct pci_device *pci_find_class(const struct pci_bus *b, uint8_t cls, ui
 /* A memory BAR's base address with its type bits removed; 0 for an empty or I/O BAR. */
 uint32_t pci_bar_mmio(const struct pci_device *d, unsigned i);
 bool pci_bar_is_io(const struct pci_device *d, unsigned i);
+/* Sets memory space and bus master in the command register, and says whether both read back set.
+ * A device whose bus master bit is clear cannot DMA, whatever its own registers say. */
+bool pci_enable_bus_master(const struct pci_io *io, const struct pci_device *d);
 const struct pci_io *pci_hardware_io(void);
 const char *pci_class_name(uint8_t cls, uint8_t sub);
 #endif

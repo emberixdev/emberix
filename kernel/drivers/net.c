@@ -177,6 +177,20 @@ bool net_card_state(struct net_card_state *s)
 		s->tx_stall = net_ring.tx_stall;
 		s->tx_free = net_ring.tx_free;
 		s->rx_head = net_ring.rx_head;
+		s->tdh = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDH);
+		s->tdt = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDT);
+		s->rdh = net_e1000_io.in32(net_e1000_io.ctx, E1000_RDH);
+		s->tctl = net_e1000_io.in32(net_e1000_io.ctx, E1000_TCTL);
+		s->tdbal = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDBAL);
+		s->tdbah = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDBAH);
+		s->tdlen = net_e1000_io.in32(net_e1000_io.ctx, E1000_TDLEN);
+		s->rdbal = net_e1000_io.in32(net_e1000_io.ctx, E1000_RDBAL);
+		s->rdlen = net_e1000_io.in32(net_e1000_io.ctx, E1000_RDLEN);
+		s->tx_ring_va = (uint32_t)(uintptr_t)net_ring.tx;
+		s->rx_ring_va = (uint32_t)(uintptr_t)net_ring.rx;
+		s->rctl = net_e1000_io.in32(net_e1000_io.ctx, E1000_RCTL);
+		for (unsigned i = 0; i < 16; i++)
+			((uint8_t *)s->txd0)[i] = ((const uint8_t *)(const void *)net_ring.tx)[i];
 		return true;
 	}
 #endif
@@ -382,6 +396,10 @@ bool net_probe(struct net_device *n, const struct pci_device *d, const struct ne
 			ksnprintf(n->note, sizeof(n->note), "no register access; not initialised");
 			return false;
 		}
+#ifndef HOST_TEST
+		/* the card must be allowed to touch memory before any ring address means anything */
+		n->bus_master = pci_enable_bus_master(pci_hardware_io(), d);
+#endif
 		n->mmio = base;
 		n->irq_line = d->irq;
 		uint32_t ctrl = io->mmio_in32(io->ctx, base + E1000_CTRL);

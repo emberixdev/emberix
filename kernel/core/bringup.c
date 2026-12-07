@@ -858,6 +858,11 @@ bool bringup_drivers(void)
 		kprintf("       display: %s, %dx%d %u bpp at %#x%s\n", m->disp.name,
 			m->disp.cur.width, m->disp.cur.height, m->disp.cur.bpp,
 			(unsigned)m->disp.cur.base, m->disp.can_set_mode ? ", can set modes" : "");
+	if (m->net.kind == NET_NONE) {
+		console_set_color(COL_WARN, COL_BG);
+		kprintf("       net: no card bound, so no packet path: %s\n", net_note());
+		console_set_color(COL_FG, COL_BG);
+	}
 	if (m->net.kind != NET_NONE) {
 		kprintf("       network: %s %s\n", m->net.name, m->net.note);
 		/* The card proves itself against something that is not us: QEMU's user-mode gateway
@@ -877,13 +882,56 @@ bool bringup_drivers(void)
 			kprintf("       net: no answer from 10.0.2.2: %s\n", r.why);
 			console_set_color(COL_FG, COL_BG);
 		}
+		/* Second probe: the echo straight at the gateway's own MAC, so a missing ARP reply and a
+		 * receive path that never fills are told apart instead of guessed at. */
+		if (l) {
+			static const uint8_t gwmac[6] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
+			static const uint8_t d16[16] = "emberix ping 123";
+			uint8_t f[NET_FRAME_MAX], rx[NET_FRAME_MAX];
+			size_t n = net_build_echo(f, false, mymac, gwmac, 0x0A00020Fu, 0x0A000202u,
+						  0xE1B3, 9, d16, sizeof(d16));
+			bool sent = l->send(l->ctx, f, n);
+			bool got = false;
+			unsigned polls = 0;
+			for (unsigned i = 0; i < 200000 && !got; i++) {
+				polls++;
+				size_t rn = l->recv(l->ctx, rx, sizeof(rx));
+				struct net_pkt p;
+				if (rn && net_parse(rx, rn, &p) && p.kind == NP_ECHO_REPLY)
+					got = true;
+			}
+			if (got)
+				OK("Net: the gateway answered a direct echo after %u polls (ARP bypassed)\n",
+				   polls);
+			else
+				kprintf("       net: no echo reply sent straight at 52:55:0a:00:02:02 "
+					"(%s, %u polls)\n", sent ? "frame sent" : "send refused", polls);
+		}
 		/* The card line: what actually happened, so a silent failure cannot hide here. */
 		struct net_card_state cs;
 		if (net_card_state(&cs))
 			kprintf("       net: link %s, %u frames received, %u descriptors given back,"
-				" %u sends refused, %u slots free\n",
+				" %u sends refused, %u slots free, card head/tail %u/%u, rx head %u\n",
 				cs.link_up ? "up" : "down", cs.rx_frames, cs.tx_done, cs.tx_stall,
-				cs.tx_free);
+				cs.tx_free, cs.tdh, cs.tdt, cs.rdh);
+		if (net_card_state(&cs))
+			kprintf("       net: TCTL %#010x RCTL %#010x, txd0 %02x%02x%02x%02x %02x%02x%02x%02x"
+				" %02x%02x%02x%02x %02x%02x%02x%02x\n", cs.tctl, cs.rctl,
+				cs.txd0[0], cs.txd0[1], cs.txd0[2], cs.txd0[3], cs.txd0[4], cs.txd0[5],
+				cs.txd0[6], cs.txd0[7], cs.txd0[8], cs.txd0[9], cs.txd0[10], cs.txd0[11],
+				cs.txd0[12], cs.txd0[13], cs.txd0[14], cs.txd0[15]);
+		if (net_card_state(&cs))
+			kprintf("       net: rings as the card holds them: tx base %#x/%#x len %u,"
+				" rx base %#x len %u; the driver's tx ring is at %#x\n",
+				cs.tdbah, cs.tdbal, cs.tdlen, cs.rdbal, cs.rdlen, cs.tx_ring_va);
+		if (net_card_state(&cs)) {
+			uint64_t pa = 0, fl = 0;
+			bool mapped = vmm_translate(vmm_kernel_space(), cs.tx_ring_va, &pa, &fl);
+			kprintf("       net: bus master %s\n", m->net.bus_master ? "enabled" : "REFUSED");
+			kprintf("       net: the driver's tx ring is %s at physical %#llx (%s)\n",
+				mapped ? "mapped" : "NOT mapped", (unsigned long long)pa,
+				mapped && pa == cs.tx_ring_va ? "identity" : "moved");
+		}
 	}
 	if (m->audio.kind != AUDIO_NONE)
 		kprintf("       audio:   %s %s\n", m->audio.name, m->audio.note);
