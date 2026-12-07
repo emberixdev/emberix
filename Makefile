@@ -50,7 +50,7 @@ KSRC_C := $(wildcard kernel/*.c kernel/arch/x86_64/*.c kernel/console/*.c kernel
 KSRC_S := $(wildcard kernel/arch/x86_64/*.S)
 KOBJ := $(patsubst %.c,$(B)/%.o,$(KSRC_C)) $(patsubst %.S,$(B)/%.o,$(KSRC_S)) \
   $(B)/gen/shapes_builtin.o $(B)/gen/spark_table.o $(B)/gen/maps_builtin.o $(B)/gen/user_demo.o \
-  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testonespark_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/testapi2_bin.o $(B)/gen/testapi3_bin.o $(B)/gen/testapi4_bin.o $(B)/gen/testapi5_bin.o $(B)/gen/testapi6_bin.o $(B)/gen/images_builtin.o \
+  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testonespark_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/testapi2_bin.o $(B)/gen/testapi3_bin.o $(B)/gen/testapi4_bin.o $(B)/gen/testapi5_bin.o $(B)/gen/testapi6_bin.o $(B)/gen/testapi6_32_bin.o $(B)/gen/images_builtin.o \
   $(B)/gen/font_ui.o $(B)/gen/icons_builtin.o $(B)/gen/cinder_apps_builtin.o
 
 # ---------- Shapes (compiled with the demo user "Sam") ----------
@@ -300,6 +300,23 @@ $(B)/testapi6.pe: $(B)/wintest/api6.bin tools/mkpexe2.py
 	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/api6.bin \
 	  msvcrt.dll!malloc msvcrt.dll!free msvcrt.dll!memcpy msvcrt.dll!memmove \
 	  msvcrt.dll!memcmp kernel32.dll!ExitProcess
+
+$(B)/wintest/api6_32.o: tools/wintest/api6_32.S
+	@mkdir -p $(dir $@)
+	as --32 $< -o $@
+
+$(B)/wintest/api6_32.bin: $(B)/wintest/api6_32.o tools/wintest/loop32.ld
+	ld -m elf_i386 -T tools/wintest/loop32.ld -e _start -o $(B)/wintest/api6_32.elf $<
+	objcopy -O binary -j .text $(B)/wintest/api6_32.elf $@
+
+$(B)/testapi6_32.pe: $(B)/wintest/api6_32.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py --pe32 $@ $(B)/wintest/api6_32.bin \
+	  msvcrt.dll!malloc msvcrt.dll!free msvcrt.dll!memcpy msvcrt.dll!memmove \
+	  msvcrt.dll!memcmp kernel32.dll!ExitProcess
+
+$(B)/gen/testapi6_32_bin.c: $(B)/testapi6_32.pe tools/bin2c.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/bin2c.py $@ testapi6_32=$(B)/testapi6_32.pe
 
 $(B)/gen/testapi6_bin.c: $(B)/testapi6.pe tools/bin2c.py
 	@mkdir -p $(dir $@)

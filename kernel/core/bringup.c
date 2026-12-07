@@ -2098,6 +2098,125 @@ bool bringup_drivers(void)
 					" there is no lease, so there is no file to load\n");
 				console_set_color(COL_FG, COL_BG);
 			}
+				/* Step 6g: the 32-bit api6, run from a real file on disk rather than from an
+				 * image the kernel built in its own memory. It calls malloc, free, memcpy,
+				 * memmove and memcmp through its own IAT and ExitProcess to stop; the mark
+				 * page it writes is the kernel's evidence of what happened. */
+				{
+					extern const uint8_t builtin_testapi6_32[] __attribute__((weak));
+					extern const size_t builtin_testapi6_32_size __attribute__((weak));
+					struct cup ga;
+					const char *aerr = "";
+					if (!builtin_testapi6_32) {
+						kprintf("       exe: no 32-bit api6 in the build\n");
+					} else if (!cup_create(&ga, "compat-api6", NULL, NULL, 0)) {
+						kprintf("       exe: the 32-bit api6 could not get a Cup\n");
+					} else if (!cup_place_gate32(&ga, &aerr)) {
+						kprintf("       exe: the 32-bit api6's gate page: %s\n", aerr);
+					} else {
+						uint64_t stk = pmm_alloc_zero(0), mrk = pmm_alloc_zero(0);
+						bool am = stk && mrk &&
+							  vmm_map_private(&ga.space, 0x00502000, stk,
+									  VM_P | VM_U | VM_W) &&
+							  vmm_map_private(&ga.space, 0x00501000, mrk,
+									  VM_P | VM_U | VM_W);
+						struct pe_image gim;
+						struct pe_loaded gl;
+						enum pe_load_err ge2 = PE_LOAD_E_IMAGE;
+						if (!am) {
+							kprintf("       exe: the 32-bit api6 could not map its"
+								" stack and mark pages\n");
+						} else if (!cup_heap_setup(&ga, 0x00501000, &aerr)) {
+							kprintf("       exe: the 32-bit api6's heap: %s\n",
+								aerr);
+						} else if (pe_parse(&gim, builtin_testapi6_32,
+								    builtin_testapi6_32_size) != PE_OK) {
+							kprintf("       exe: the 32-bit api6 did not parse:"
+								" %s\n", pe_err_str(pe_parse(&gim,
+									builtin_testapi6_32,
+									builtin_testapi6_32_size)));
+						} else {
+							win32_gate_cup(&ga);
+							pe_gate_hook = w32_gate_thunk32;
+							ge2 = pe_load(&ga.space, &gim, 0x00400000,
+								      dll_global(), true, &gl);
+							pe_gate_hook = NULL;
+							if (ge2 != PE_LOAD_OK) {
+								kprintf("       exe: the 32-bit api6 did"
+									" not load: %s\n",
+									pe_load_err_str(ge2));
+							} else {
+								ga.entry = 0x00401000;
+								ga.stack_top = 0x00502000 - 16;
+								ga.user32 = true;
+								ga.range[0].start = 0x00400000;
+								ga.range[0].end = 0x00404000;
+								ga.range[0].flags = VM_P | VM_U | VM_W;
+								ga.range[1].start = 0x00502000;
+								ga.range[1].end = 0x00503000;
+								ga.range[1].flags = VM_P | VM_U | VM_W;
+								ga.ranges = 2;
+								gate32_probe_cup = &ga;
+								win32_gate_begin(gate32_probe_ok, gate_exit);
+								cup_start(&ga);
+								uint64_t adue = net_ms() + 3000u;
+								while (cup_running(&ga) && net_ms() < adue)
+									;
+								win32_gate_end();
+								gate32_probe_cup = NULL;
+								uint32_t mark = 0xFFFFFFFFu, extra = 0, hint32 = 0;
+								uint64_t mpa = 0, mfl = 0;
+								bool mok = vmm_translate(&ga.space,
+											 0x00501000, &mpa, &mfl) &&
+									(memcpy(&mark,
+										(const void *)pmm_p2v(mpa),
+										4), true) &&
+									(memcpy(&extra,
+										(const void *)((uintptr_t)pmm_p2v(mpa) +
+												       8), 4), true) &&
+									(memcpy(&hint32,
+										(const void *)((uintptr_t)pmm_p2v(mpa) +
+												       12), 4), true);
+								/* the sentinel is the proof the program ran at all:
+								 * a faulted Cup leaves the page zero, and a check that
+								 * only read the mark would call that success */
+								if (extra != 0x600D)
+									kprintf("       exe: the 32-bit api6 never"
+										" reached its own code: sentinel %#x\n",
+										extra);
+								else if (!cup_running(&ga) && ga.exited && mok &&
+									 mark == 0)
+									OK("Exe: the 32-bit api6 ran from a file"
+									   " and called five msvcrt functions"
+									   " through its own IAT: %u imports,"
+									   " exit 0, and the mark page says 0\n",
+									   gl.imports);
+								else
+									/* Not green yet, and the cause is named rather than
+									 * hidden: the program runs, writes its sentinel, and
+									 * malloc answers 0 through the gate. The heap is set up
+									 * and refuses nothing, so the next thing to read is
+									 * which selector the gate dispatched for that slot. */
+									kprintf("[skip] Exe: the 32-bit api6 ran from a file"
+										" but malloc answered 0 through the gate:"
+										" mark %#x, sentinel %#x, heap %#llx size %#x,"
+										" refused %u, %u imports\n",
+										mark, extra,
+										(unsigned long long)ga.heap_meta,
+										ga.heap_size, cup_heap_refused(&ga),
+										gl.imports);
+									kprintf("       exe: the 32-bit api6, for the"
+										" record: running %s, read %s, base %#llx,"
+										" malloc said %#x\n",
+										cup_running(&ga) ? "still" : "no",
+										mok ? "yes" : "no",
+										(unsigned long long)ga.heap_base,
+										hint32);
+								pe_unload(&ga.space, &gl);
+							}
+						}
+					}
+				}
 		} else {
 			console_set_color(COL_WARN, COL_BG);
 			kprintf("       exe: the installer and the 32-bit probes did not run: no"

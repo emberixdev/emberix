@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Wrap a flat, position-independent code blob into a real PE32+ windowed executable.
+"""Wrap a flat code blob into a real PE windowed executable, PE32+ or PE32.
 
 There is no Windows toolchain here, so the image is written by hand: a DOS stub, PE32+ headers,
 one .text section holding the blob at RVA 0x1000, and a .rdata with an import directory whose
@@ -8,12 +8,16 @@ IAT is at RVA 0x30A0 - the address the assembly calls through. The blob is assem
 host's assembler and objcopy (see the Makefile), so the program's code is real code the
 assembler produced, not bytes typed into Python.
 
-Usage: mkpexe2.py OUT.exe BLOB.bin [dll!Name ...]
+Usage: mkpexe2.py [--pe32] OUT.exe BLOB.bin [dll!Name ...]
+
+--pe32 writes a 32-bit image: machine 0x14C, the PE32 optional-header layout, a four-byte image
+base, and four-byte entries in the import tables. The blob itself must be 32-bit code.
 """
 import struct
 import sys
 
 IMAGE_BASE = 0x140000000
+IMAGE_BASE32 = 0x00400000
 SECT_ALIGN = 0x1000
 FILE_ALIGN = 0x200
 
@@ -49,7 +53,7 @@ RDATA_SIZE = 0xA00        # the section the hint/name table lives in: it must be
                           # section's declared size, or the loader cannot read a name at all
 
 
-def build(blob, imports):
+def build(blob, imports, pe32=False):
     by_dll = {}
     for spec in imports:
         dll, name = spec.split("!", 1)
@@ -86,6 +90,10 @@ def build(blob, imports):
     def u64(off, v):
         w(off, struct.pack("<Q", v))
 
+    # The width of an import-table entry, and of the image base field, is the image's.
+    slot = u32 if pe32 else u64
+    slot_size = 4 if pe32 else 8
+
     # ---- DOS header ----
     w(0, b"MZ")
     u16(2, 0x90)
@@ -95,19 +103,23 @@ def build(blob, imports):
     u32(0x3C, 0x40)
     w(0x40, b"PE\0\0")
     coff = 0x44
-    u16(coff + 0, 0x8664)
+    u16(coff + 0, 0x014C if pe32 else 0x8664)
     u16(coff + 2, 3)                     # code, data, and the import directory
     u32(coff + 4, 0)
     u32(coff + 8, 0)
     u32(coff + 12, 0)
-    u16(coff + 16, 0xF0)                 # SizeOfOptionalHeader
-    u16(coff + 18, 0x0002)               # executable, not a DLL
+    u16(coff + 16, 0xE0 if pe32 else 0xF0)   # SizeOfOptionalHeader
+    u16(coff + 18, 0x0102 if pe32 else 0x0002)  # executable, not a DLL
     opt = coff + 20
-    u16(opt + 0, 0x20B)                  # PE32+
+    u16(opt + 0, 0x10B if pe32 else 0x20B)
     u32(opt + 16, TEXT_RVA)              # AddressOfEntryPoint
     u32(opt + 20, TEXT_RVA)              # BaseOfCode
-    u32(opt + 24, RDATA_RVA)             # BaseOfData (0 for PE32+, but keep it sane)
-    u64(opt + 24, IMAGE_BASE)
+    if pe32:
+        u32(opt + 24, RDATA_RVA)         # BaseOfData
+        u32(opt + 28, IMAGE_BASE32)
+    else:
+        u32(opt + 24, RDATA_RVA)         # BaseOfData (0 for PE32+, but keep it sane)
+        u64(opt + 24, IMAGE_BASE)
     u32(opt + 32, SECT_ALIGN)
     u32(opt + 36, FILE_ALIGN)
     u16(opt + 40, 6)                     # 6.0
@@ -115,14 +127,22 @@ def build(blob, imports):
     u32(opt + 56, IMAGE_SIZE)
     u32(opt + 60, HEADERS_SIZE)
     u16(opt + 68, 2)                     # subsystem: GUI
-    u32(opt + 108, 16)                   # NumberOfRvaAndSizes
-    dirs = opt + 112
+    if pe32:
+        u32(opt + 72, 0x100000)          # stack reserve
+        u32(opt + 76, 0x1000)
+        u32(opt + 80, 0x100000)          # heap reserve
+        u32(opt + 84, 0x1000)
+        u32(opt + 92, 16)                # NumberOfRvaAndSizes
+        dirs = opt + 96
+    else:
+        u32(opt + 108, 16)               # NumberOfRvaAndSizes
+        dirs = opt + 112
     u32(dirs + 1 * 8, DESC_RVA)          # import table
     u32(dirs + 1 * 8 + 4, 20 * (len(dlls) + 1))
     u32(dirs + 5 * 8, RELOC_RVA)         # relocations: one block, no entries (see RELOC_RVA)
     u32(dirs + 5 * 8 + 4, 8)
     # ---- section headers ----
-    sec = opt + 0xF0
+    sec = opt + (0xE0 if pe32 else 0xF0)
     for i, (name, rva, raw, rawsize, chars) in enumerate([
             (b".text", TEXT_RVA, TEXT_RAW, text_len, 0x60000020),
             (b".data", DATA_RVA, data_raw, max(len(data_bytes), 1), 0xC0000040),
@@ -156,9 +176,9 @@ def build(blob, imports):
         int_entries.append(0)               # the null terminator that ends the walk
         iat_entries.append(0)
         for k, v in enumerate(int_entries):
-            u64(rva(INT_RVA[i]) + 8 * k, v)
+            slot(rva(INT_RVA[i]) + slot_size * k, v)
         for k, v in enumerate(iat_entries):
-            u64(rva(IAT_RVA[i]) + 8 * k, v)
+            slot(rva(IAT_RVA[i]) + slot_size * k, v)
         d = rva(DESC_RVA + 20 * i)
         u32(d + 0, INT_RVA[i])                # OriginalFirstThunk
         u32(d + 12, DLL_NAME_RVA + 0x10 * i)  # Name
@@ -177,11 +197,18 @@ def main(argv):
     if len(argv) < 3:
         sys.stderr.write(__doc__)
         return 2
-    blob = open(argv[2], "rb").read()
-    data = build(blob, argv[3:])
-    with open(argv[1], "wb") as f:
+    args = argv[1:]
+    pe32 = "--pe32" in args
+    args = [a for a in args if a != "--pe32"]
+    if len(args) < 2:
+        sys.stderr.write(__doc__)
+        return 2
+    blob = open(args[1], "rb").read()
+    data = build(blob, args[2:], pe32)
+    with open(args[0], "wb") as f:
         f.write(data)
-    sys.stderr.write("mkpexe2: %s, %d bytes of code, %d imports\n" % (argv[1], len(blob), len(argv) - 3))
+    sys.stderr.write("mkpexe2: %s, %s, %d bytes of code, %d imports\n"
+                     % (args[0], "PE32" if pe32 else "PE32+", len(blob), len(args) - 2))
     return 0
 
 

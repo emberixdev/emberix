@@ -107,6 +107,9 @@ void cup_start(struct cup *c);
 /* True while the Cup's thread is alive (it has neither exited nor faulted). */
 bool cup_running(const struct cup *c);
 uint64_t cup_scratch_put(struct cup *c, const void *src, size_t len, size_t align);
+/* The heap a Cup's program allocates from: bookkeeping in a page it cannot write, blocks below.
+ * `top` is where the heap ends; the meta page is the page under it. */
+bool cup_heap_setup(struct cup *c, uint64_t top, const char **err);
 uint64_t cup_heap_alloc(struct cup *c, size_t n, bool zero);
 bool cup_heap_free(struct cup *c, uint64_t va);
 size_t cup_heap_size_of(struct cup *c, uint64_t va);

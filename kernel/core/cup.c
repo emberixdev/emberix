@@ -375,50 +375,8 @@ static bool map_stack(struct cup *c, const char **err)
 	c->ranges++;
 	c->scratch = sh_page;
 
-	/* The heap: a bookkeeping page the program may read but not write, then the blocks. */
-	uint64_t meta_page = sh_page - PAGE_SIZE;
-	uint64_t meta_pa = pmm_alloc_zero(0);
-	if (!meta_pa) {
-		*err = "out of memory for the heap's bookkeeping";
+	if (!cup_heap_setup(c, sh_page, err))
 		return false;
-	}
-	if (!vmm_map(&c->space, meta_page, meta_pa, VM_P | VM_U | VM_NX)) {
-		*err = "cannot map the heap's bookkeeping page";
-		return false;
-	}
-	if (c->ranges == CUP_MAX_RANGES) {
-		*err = "too many ranges for this Cup";
-		return false;
-	}
-	c->range[c->ranges].start = meta_page;
-	c->range[c->ranges].end = meta_page + PAGE_SIZE;
-	c->range[c->ranges].flags = VM_P | VM_U | VM_NX;      /* read-only: no VM_W */
-	c->ranges++;
-	c->heap_meta = meta_page;
-
-	uint64_t heap_top = meta_page;
-	uint64_t heap_bottom = heap_top - (uint64_t)CUP_HEAP_PAGES * PAGE_SIZE;
-	for (uint64_t va = heap_bottom; va < heap_top; va += PAGE_SIZE) {
-		uint64_t hp = pmm_alloc_zero(0);
-		if (!hp) {
-			*err = "out of memory for the heap";
-			return false;
-		}
-		if (!vmm_map(&c->space, va, hp, VM_P | VM_U | VM_W | VM_NX)) {
-			*err = "cannot map a heap page";
-			return false;
-		}
-	}
-	if (c->ranges == CUP_MAX_RANGES) {
-		*err = "too many ranges for this Cup";
-		return false;
-	}
-	c->range[c->ranges].start = heap_bottom;
-	c->range[c->ranges].end = heap_top;
-	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
-	c->ranges++;
-	c->heap_base = heap_bottom;
-	c->heap_size = CUP_HEAP_PAGES * PAGE_SIZE;
 
 	/* The Win32 gate's entries: one fixed-stride slot per import, read-only and executable in the
 	 * program's space, written by the kernel and never by the program. The gate takes the call
@@ -428,7 +386,7 @@ static bool map_stack(struct cup *c, const char **err)
 	/* Where the entries live. A 32-bit program can only call what is below 4 GiB, so a user32
 	 * Cup's page goes there instead of under the heap; one address, well clear of the image at
 	 * 0x400000 and of the low mappings the loader makes. */
-	uint64_t gate_top = c->user32 ? (0x70000000ULL + gate_pages * PAGE_SIZE) : heap_bottom;
+	uint64_t gate_top = c->user32 ? (0x70000000ULL + gate_pages * PAGE_SIZE) : c->heap_base;
 	uint64_t gate_bottom = gate_top - gate_pages * PAGE_SIZE;
 	for (uint64_t va = gate_bottom; va < gate_top; va += PAGE_SIZE) {
 		uint64_t gp = pmm_alloc_zero(0);
@@ -452,14 +410,6 @@ static bool map_stack(struct cup *c, const char **err)
 	c->gate_va = gate_bottom;
 	c->gate_slots = CUP_GATE_SLOTS;
 
-	struct cup_heap *h = vmm_window(&c->space, meta_page, NULL);
-	if (!h) {
-		*err = "cannot reach the heap's bookkeeping page";
-		return false;
-	}
-	memset(h, 0, sizeof *h);
-	h->magic = CUP_HEAP_MAGIC;
-	h->size = c->heap_size;
 	return true;
 }
 
@@ -539,6 +489,77 @@ bool cup_load(struct cup *c, const void *blob, size_t size, const char **err)
 	/* 8, not 16: the program is entered as if by a call, so rsp % 16 == 8 at its first
 	 * instruction is what the ABI promises and what any movaps on the stack needs. */
 	c->stack_top = USER_STACK_TOP - 8;
+	return true;
+}
+
+/* The heap: a bookkeeping page the program may read but not write, then the blocks. `top` is the
+ * address the heap ends at - the loader passes its scratch page, so the heap sits below it. Both
+ * the 64-bit loader and a 32-bit program get their heap from here, so the two cannot drift. */
+bool cup_heap_setup(struct cup *c, uint64_t top, const char **err)
+{
+	uint64_t meta_page = top - PAGE_SIZE;
+	uint64_t meta_pa = pmm_alloc_zero(0);
+	if (!meta_pa) {
+		*err = "out of memory for the heap's bookkeeping";
+		return false;
+	}
+	/* Below 4 GiB the kernel's identity map is in the way, so the page goes in as a private
+	 * mapping; above it the space's own tables take it. A 32-bit program's heap is always
+	 * below 4 GiB, which is why this is not a detail of one path. */
+	bool meta_ok = meta_page < 0x100000000ULL
+			       ? vmm_map_private(&c->space, meta_page, meta_pa,
+						 VM_P | VM_U | VM_NX)
+			       : vmm_map(&c->space, meta_page, meta_pa, VM_P | VM_U | VM_NX);
+	if (!meta_ok) {
+		*err = "cannot map the heap's bookkeeping page";
+		return false;
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	c->range[c->ranges].start = meta_page;
+	c->range[c->ranges].end = meta_page + PAGE_SIZE;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_NX;      /* read-only: no VM_W */
+	c->ranges++;
+	c->heap_meta = meta_page;
+
+	uint64_t heap_top = meta_page;
+	uint64_t heap_bottom = heap_top - (uint64_t)CUP_HEAP_PAGES * PAGE_SIZE;
+	for (uint64_t va = heap_bottom; va < heap_top; va += PAGE_SIZE) {
+		uint64_t hp = pmm_alloc_zero(0);
+		if (!hp) {
+			*err = "out of memory for the heap";
+			return false;
+		}
+		bool hp_ok = va < 0x100000000ULL
+				     ? vmm_map_private(&c->space, va, hp,
+						       VM_P | VM_U | VM_W | VM_NX)
+				     : vmm_map(&c->space, va, hp, VM_P | VM_U | VM_W | VM_NX);
+		if (!hp_ok) {
+			*err = "cannot map a heap page";
+			return false;
+		}
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	c->range[c->ranges].start = heap_bottom;
+	c->range[c->ranges].end = heap_top;
+	c->range[c->ranges].flags = VM_P | VM_U | VM_W | VM_NX;
+	c->ranges++;
+	c->heap_base = heap_bottom;
+	c->heap_size = CUP_HEAP_PAGES * PAGE_SIZE;
+	/* The bookkeeping page is the heap's own header: the program may read it, never write it. */
+	struct cup_heap *h = vmm_window(&c->space, meta_page, NULL);
+	if (!h) {
+		*err = "cannot reach the heap's bookkeeping page";
+		return false;
+	}
+	memset(h, 0, sizeof *h);
+	h->magic = CUP_HEAP_MAGIC;
+	h->size = c->heap_size;
 	return true;
 }
 
