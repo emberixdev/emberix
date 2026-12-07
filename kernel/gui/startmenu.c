@@ -23,38 +23,50 @@
 #include "text.h"
 #include "../fs/vfs.h"
 
-#define MENU_W 210
-#define MENU_ROW 22
+#include "mark.h"
+#include "menuconf.h"
 
-enum menu_action {
-	MENU_SHELL = 0,
-	MENU_FILES,
-	MENU_SETTINGS,
-	MENU_MINES,
-	MENU_SNAKE,
-	MENU_LIGHTS,
-	MENU_ABOUT,
-	MENU_CLOSE,
-	MENU_APP,
-};
+/* The right-click menu keeps its own one-column size; it is not the start menu. */
+#define CTX_W 210
+#define CTX_ROW 22
 
-/* The menu is built when it opens, not compiled in: a program is a file in the tree, so the rows
- * are the tree's rows. Every compiled Cinder app in /Apps gets a row of its own, which is how a
- * program that was dropped there appears on the desktop. */
-#define MENU_MAX_ROWS 24
+/* The menu's numbers and its list live in menuconf.c: this file draws them and carries no
+ * number of its own. */
+#define MENU_MAX_ROWS 40
+#define MENU_MAX_APPS 8
 
 struct menu_row {
 	const char *label;
+	const char *sub;
 	enum gui_icon icon;
 	enum menu_action action;
-	int app;                        /* MENU_APP: the node in /Apps */
+	int app;
+	unsigned flags;
 };
+
+struct menu_box { int x, y, w, h; };
 
 static struct menu_row menu_rows[MENU_MAX_ROWS];
 static unsigned nrows;
-
+static struct menu_box row_box[MENU_MAX_ROWS];
+static bool row_shown[MENU_MAX_ROWS];
+static char app_labels[MENU_MAX_APPS][40];
+static unsigned app_count;
+static bool all_programs;
 static int menu_win;
 static int sel;
+
+/* The colours, from the same 1:1 capture the geometry came from. */
+#define SM_HEADER_TOP    0x1666CEu
+#define SM_HEADER_BOTTOM 0x428EEAu
+#define SM_FOOTER_TOP    0x438BE4u
+#define SM_FOOTER_BOTTOM 0x0C56C0u
+#define SM_PANE_RIGHT    0xD3E5FAu
+#define SM_SEPARATOR     0x0A246Au
+#define SM_LEFT_TEXT     0x0A1A2Eu
+#define SM_SUB_TEXT      0x5A6A7Eu
+#define SM_SEL_FILL      0x2F71CDu
+#define SM_ARROW_GREEN   0x41C241u
 
 static bool ends_with_cin(const char *name)
 {
@@ -63,34 +75,46 @@ static bool ends_with_cin(const char *name)
 	       name[n - 1] == 'n';
 }
 
-static void menu_add(const char *label, enum gui_icon icon, enum menu_action action, int app)
+
+static void menu_add_row(const char *label, const char *sub, enum gui_icon icon,
+			 enum menu_action action, int app, unsigned flags)
 {
 	if (nrows >= MENU_MAX_ROWS)
 		return;
-	menu_rows[nrows].label = label;
-	menu_rows[nrows].icon = icon;
-	menu_rows[nrows].action = action;
-	menu_rows[nrows].app = app;
-	nrows++;
+	struct menu_row *r = &menu_rows[nrows++];
+	r->label = label;
+	r->sub = sub;
+	r->icon = icon;
+	r->action = action;
+	r->app = app;
+	r->flags = flags;
 }
 
 static void menu_build(void)
 {
 	nrows = 0;
-	menu_add("Hearth Shell", ICON_MARK, MENU_SHELL, -1);
-	menu_add("Files", ICON_FOLDER, MENU_FILES, -1);
-	menu_add("Settings", ICON_PROGRAM, MENU_SETTINGS, -1);
-	menu_add("Minesweeper", ICON_PROGRAM, MENU_MINES, -1);
-	menu_add("Snake", ICON_PROGRAM, MENU_SNAKE, -1);
-	menu_add("Lights Out", ICON_PROGRAM, MENU_LIGHTS, -1);
+	app_count = 0;
+	for (unsigned i = 0; i < menu_entry_count; i++) {
+		const struct menu_entry *e = &menu_entries[i];
+		menu_add_row(e->label, e->sub, e->icon, e->action, -1, e->flags);
+	}
+	/* one row per compiled program in the tree, under All Programs */
 	int apps = vfs_find("/Apps");
-	for (int c = apps >= 0 ? vfs_first_child(apps) : -1; c >= 0; c = vfs_next_sibling(c)) {
+	for (int c = apps >= 0 ? vfs_first_child(apps) : -1;
+	     c >= 0 && app_count < MENU_MAX_APPS; c = vfs_next_sibling(c)) {
 		if (vfs_is_dir(c) || !ends_with_cin(vfs_name(c)))
 			continue;
-		menu_add(vfs_name(c), ICON_PROGRAM, MENU_APP, c);
+		const char *name = vfs_name(c);
+		size_t k = 0;
+		while (name[k] && k + 1 < sizeof(app_labels[0])) {
+			app_labels[app_count][k] = name[k];
+			k++;
+		}
+		app_labels[app_count][k] = '\0';
+		menu_add_row(app_labels[app_count], NULL, ICON_PROGRAM, MENU_APP, c,
+			     MENU_E_LEFT | MENU_E_APPS);
+		app_count++;
 	}
-	menu_add("About Emberix", ICON_LIBRARY, MENU_ABOUT, -1);
-	menu_add("Close menu", ICON_FILE, MENU_CLOSE, -1);
 }
 
 unsigned startmenu_rows(void)
@@ -136,20 +160,20 @@ static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 {
 	(void)ctx;
 	const struct gui_theme *t = theme_current();
-	int rows = h / MENU_ROW;
+	int rows = h / CTX_ROW;
 	if (rows > CTX_COUNT)
 		rows = CTX_COUNT;
 	for (int i = 0; i < rows; i++) {
-		int ry = y + i * MENU_ROW;
+		int ry = y + i * CTX_ROW;
 		if (i == ctx_sel)
-			gui_fill_rect(s, x, ry, w, MENU_ROW, t->accent);
+			gui_fill_rect(s, x, ry, w, CTX_ROW, t->accent);
 		const struct image *ic = icon_image(i == CTX_THEME ? ICON_PICTURE : ICON_PROGRAM);
 		int tx = x + 4;
 		if (ic->px) {
-			gui_blit_image(s, ic, x + 4, ry + (MENU_ROW - 16) / 2, 16, 16);
+			gui_blit_image(s, ic, x + 4, ry + (CTX_ROW - 16) / 2, 16, 16);
 			tx = x + 24;
 		}
-		fnt_draw(s, &font_ui, tx, ry + (MENU_ROW - font_ui.line_height) / 2, ctx_labels[i],
+		fnt_draw(s, &font_ui, tx, ry + (CTX_ROW - font_ui.line_height) / 2, ctx_labels[i],
 			 strlen(ctx_labels[i]), i == ctx_sel ? t->accent_text : t->window_text);
 	}
 }
@@ -203,23 +227,23 @@ void contextmenu_open(int x, int y)
 	 * rows: without them the last two rows fell off the bottom of the window and were never
 	 * drawn - which is how "About Emberix" and "Close menu" went missing. */
 	/* a menu has no title bar: its height is its rows, the pane margin and the footer */
-	int h = MENU_ROW * CTX_COUNT + 8 + WM_MENU_FOOT;
+	int h = CTX_ROW * CTX_COUNT + 8 + WM_MENU_FOOT;
 	if (y + h > wm_screen_height() - WM_TASKBAR_H)
 		y = wm_screen_height() - WM_TASKBAR_H - h - 2;
 	if (y < 2)
 		y = 2;
-	if (x + MENU_W > wm_screen_width())
-		x = wm_screen_width() - MENU_W - 2;
-	struct wm_window *w = wm_open("Menu", x, y, MENU_W, h, 0, true);
+	if (x + CTX_W > wm_screen_width())
+		x = wm_screen_width() - CTX_W - 2;
+	struct wm_window *w = wm_open("Menu", x, y, CTX_W, h, 0, true);
 	if (!w)
 		return;
 	wm_set_no_buttons(w, true);
 	wm_set_chromeless(w, true);
 	int mx = 0, my = 0, mw = 0, mh = 0;
 	wm_content_rect(w, &mx, &my, &mw, &mh);
-	while ((unsigned)((mh - WM_PAD) / MENU_ROW) < CTX_COUNT &&
-	       w->y + w->h + MENU_ROW <= wm_screen_height() - WM_TASKBAR_H) {
-		w->h += MENU_ROW;
+	while ((unsigned)((mh - WM_PAD) / CTX_ROW) < CTX_COUNT &&
+	       w->y + w->h + CTX_ROW <= wm_screen_height() - WM_TASKBAR_H) {
+		w->h += CTX_ROW;
 		w->ah = w->h;
 		wm_content_rect(w, &mx, &my, &mw, &mh);
 	}
@@ -229,26 +253,128 @@ void contextmenu_open(int x, int y)
 	wm_set_click(w, ctx_click, NULL);
 }
 
+/* One walk places every row that is shown and remembers where; the painter and the click
+ * arithmetic both use it, so a click can never land where the row is not. */
+static void menu_place(int w, int h)
+{
+	const int split = menu_setting("menu.pane.split", 190);
+	const int sep = menu_setting("menu.separator", 8);
+	const int footer_h = menu_setting("menu.footer.height", 41);
+	const int pad = menu_setting("menu.pad", 8);
+	int yl = menu_setting("menu.header.height", 60) + menu_setting("menu.pane.top", 10);
+	int yr = yl;
+	int fx = w - pad;
+	for (unsigned i = 0; i < nrows; i++) {
+		struct menu_row *r = &menu_rows[i];
+		row_shown[i] = false;
+		if ((r->flags & MENU_E_APPS) && !all_programs)
+			continue;
+		int rh;
+		if (r->flags & MENU_E_FOOTER) {
+			rh = footer_h - 12;
+			int tw = (int)fnt_width(&font_ui, r->label, strlen(r->label)) + 8;
+			fx -= tw;
+			row_box[i] = (struct menu_box){ fx, h - footer_h + 6, tw, rh };
+			fx -= 16;
+		} else if (r->flags & MENU_E_LEFT) {
+			if (r->action == MENU_ALLPROGRAMS && !all_programs)
+				yl += sep;
+			rh = (r->flags & MENU_E_TWOLINE) ? menu_setting("menu.item.two_line", 50)
+							 : menu_setting("menu.item.left.height", 40);
+			row_box[i] = (struct menu_box){ 0, yl, split, rh };
+			yl += rh;
+		} else {
+			rh = menu_setting("menu.item.height", 32);
+			row_box[i] = (struct menu_box){ split, yr, w - split, rh };
+			yr += rh;
+			if (r->flags & MENU_E_SEP_AFTER)
+				yr += sep;
+		}
+		row_shown[i] = true;
+	}
+}
+
+static int menu_natural_height(int w)
+{
+	menu_place(w, 0);
+	int bottom = menu_setting("menu.header.height", 60);
+	for (unsigned i = 0; i < nrows; i++)
+		if (row_shown[i] && row_box[i].y + row_box[i].h > bottom)
+			bottom = row_box[i].y + row_box[i].h;
+	return bottom + menu_setting("menu.pad", 8) + menu_setting("menu.footer.height", 41);
+}
+
 static void menu_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 {
 	(void)ctx;
-	const struct gui_theme *t = theme_current();
-	int shown = h / MENU_ROW;
-	if ((unsigned)shown > nrows)
-		shown = (int)nrows;
-	for (int i = 0; i < shown; i++) {
-		int ry = y + i * MENU_ROW;
-		if (i == sel)
-			gui_fill_rect(s, x, ry, w, MENU_ROW, t->accent);
-		const struct image *ic = icon_image(menu_rows[i].icon);
-		int tx = x + 4;
-		if (ic->px) {
-			gui_blit_image(s, ic, x + 4, ry + (MENU_ROW - 16) / 2, 16, 16);
-			tx = x + 24;
+	menu_place(w, h);
+	const int header_h = menu_setting("menu.header.height", 60);
+	const int footer_h = menu_setting("menu.footer.height", 41);
+	const int split = menu_setting("menu.pane.split", 190);
+	const int icon = menu_setting("menu.icon", 24);
+	const int pad = menu_setting("menu.pad", 8);
+	const int sep = menu_setting("menu.separator", 8);
+	const int body = h - header_h - footer_h;
+
+	gui_fill_rect(s, x, y + header_h, split, body, 0xFFFFFFu);
+	gui_fill_rect(s, x + split, y + header_h, w - split, body, SM_PANE_RIGHT);
+
+	for (int gy = 0; gy < header_h; gy++)
+		gui_fill_rect(s, x, y + gy, w, 1,
+			      gui_mix(SM_HEADER_TOP, SM_HEADER_BOTTOM,
+				      header_h > 1 ? gy * 255 / (header_h - 1) : 0, 255));
+	const int pic = menu_setting("menu.header.picture", 48);
+	mark_draw_spark(s, x + pad, y + (header_h - pic) / 2, pic);
+	const char *who = menu_text("menu.header.name", "USER");
+	fnt_draw(s, &font_bold, x + pad + pic + 12,
+		 y + (header_h - font_bold.line_height) / 2, who, strlen(who), 0xFFFFFFu);
+
+	const int fy = y + h - footer_h;
+	for (int gy = 0; gy < footer_h; gy++)
+		gui_fill_rect(s, x, fy + gy, w, 1,
+			      gui_mix(SM_FOOTER_TOP, SM_FOOTER_BOTTOM,
+				      footer_h > 1 ? gy * 255 / (footer_h - 1) : 0, 255));
+	fnt_draw(s, &font_ui, x + pad, fy + (footer_h - font_ui.line_height) / 2,
+		 "Emberix " EMBERIX_VERSION, strlen("Emberix " EMBERIX_VERSION), 0xFFFFFFu);
+
+	for (unsigned i = 0; i < nrows; i++) {
+		if (!row_shown[i])
+			continue;
+		const struct menu_row *r = &menu_rows[i];
+		const int bx = x + row_box[i].x, by = y + row_box[i].y;
+		const int bw = row_box[i].w, bh = row_box[i].h;
+		const bool footer = (r->flags & MENU_E_FOOTER) != 0;
+		const bool on = (int)i == sel;
+		if (on)
+			gui_round_rect(s, bx + 2, by + 1, bw - 4, bh - 2, 3, SM_SEL_FILL,
+				       SM_SEL_FILL, 255, GUI_CORNER_ALL);
+		int tx = bx + pad;
+		const struct image *ic = icon_image(r->icon);
+		if (!footer && ic && ic->px) {
+			gui_blit_image(s, ic, tx, by + (bh - icon) / 2, icon, icon);
+			tx += icon + 8;
 		}
-		size_t n = strlen(menu_rows[i].label);
-		fnt_draw(s, &font_ui, tx, ry + (MENU_ROW - font_ui.line_height) / 2, menu_rows[i].label, n,
-			 i == sel ? t->accent_text : t->window_text);
+		const uint32_t ink = on ? 0xFFFFFFu : (footer ? 0xFFFFFFu : SM_LEFT_TEXT);
+		if (r->sub) {
+			fnt_draw(s, &font_bold, tx, by + 6, r->label, strlen(r->label), ink);
+			fnt_draw(s, &font_ui, tx, by + 6 + font_bold.line_height + 1, r->sub,
+				 strlen(r->sub), on ? 0xE8F0FAu : SM_SUB_TEXT);
+		} else if (r->flags & MENU_E_BOLD) {
+			fnt_draw(s, &font_bold, tx, by + (bh - font_bold.line_height) / 2,
+				 r->label, strlen(r->label), ink);
+		} else {
+			fnt_draw(s, &font_ui, tx, by + (bh - font_ui.line_height) / 2,
+				 r->label, strlen(r->label), ink);
+		}
+		if (r->flags & MENU_E_ARROW) {
+			int ax = bx + bw - pad - 8, ay = by + bh / 2;
+			for (int k = 0; k < 8; k++)
+				gui_fill_rect(s, ax + k, ay - 4 + k / 2, 1, 9 - k, SM_ARROW_GREEN);
+		}
+		if (r->action == MENU_ALLPROGRAMS && !all_programs)
+			gui_fill_rect(s, bx + pad, by - sep / 2, bw - 2 * pad, 1, SM_SEPARATOR);
+		if ((r->flags & MENU_E_SEP_AFTER) && !footer)
+			gui_fill_rect(s, bx + pad, by + bh + sep / 2, bw - 2 * pad, 1, SM_SEPARATOR);
 	}
 }
 
@@ -258,7 +384,7 @@ static void ctx_click(void *ctx, int cx, int cy)
 	(void)cx;
 	if (!contextmenu_active())
 		return;
-	int row = cy / MENU_ROW;
+	int row = cy / CTX_ROW;
 	if (row >= 0 && row < CTX_COUNT) {
 		ctx_sel = row;
 		ctx_run(row);
@@ -274,10 +400,17 @@ static void menu_click_hook(void *ctx, int cx, int cy)
 static void menu_run(unsigned item)
 {
 	enum menu_action action = item < nrows ? menu_rows[item].action : MENU_CLOSE;
+	int app = item < nrows ? menu_rows[item].app : -1;
+	if (action == MENU_ALLPROGRAMS) {
+		all_programs = !all_programs;
+		startmenu_close();
+		startmenu_open();
+		return;
+	}
 	switch (action) {
 	case MENU_APP:
-		if (item < nrows && menu_rows[item].app >= 0)
-			(void)app_open_cinder(menu_rows[item].app);
+		if (app >= 0)
+			(void)app_open_cinder(app);
 		break;
 	case MENU_SHELL:
 		shell_start();
@@ -325,55 +458,67 @@ void startmenu_open(void)
 		return;
 	}
 	menu_build();
-	int screen_h = wm_screen_height();
-	int h = MENU_ROW * (int)nrows + 8 + WM_MENU_FOOT;
-	/* opened at the top and moved down once its height is known: a menu that starts at the
-	 * taskbar has nowhere to grow, and the last rows fell off the bottom */
-	int was_focused = wm_focused() ? wm_focused()->id : 0;
-	struct wm_window *w = wm_open("Start", 6, 4, MENU_W, h, 0, true);
-	if (!w)
+	const int w = menu_setting("menu.width", 380);
+	const int bar = wm_taskbar_height();
+	const int screen_h = wm_screen_height();
+	int limit = screen_h - bar;
+	int h = menu_natural_height(w);
+	if (h > limit)
+		h = limit;
+	if (h < 80)
 		return;
-	/* It belongs to the shell, not to the user: no taskbar button, no window-list entry, no
-	 * frame, above everything, and the keys stay where the user was typing. */
-	wm_set_overlay(w, true);
+	int was_focused = wm_focused() ? wm_focused()->id : 0;
+	struct wm_window *win = wm_open("Start", 0, limit - h, w, h, 0, true);
+	if (!win)
+		return;
+	wm_set_overlay(win, true);
 	wm_set_overlay_dismiss(startmenu_close);
 	if (was_focused)
 		wm_focus_window(was_focused);
-	wm_set_no_buttons(w, true);     /* every row is a menu row: no OK button */
-	wm_set_chromeless(w, true);     /* a menu is a pane of glass, not a framed window */
-	/* How much of a window is frame and title bar is the manager's business, not this file's:
-	 * ask it for the content height, and grow a row at a time until every row fits. */
-	int limit = screen_h - WM_TASKBAR_H;
+	wm_set_no_buttons(win, true);
+	wm_set_chromeless(win, true);
+	menu_win = win->id;
 	int cx = 0, cy = 0, cw = 0, ch = 0;
-	wm_content_rect(w, &cx, &cy, &cw, &ch);
-	while ((unsigned)((ch - WM_PAD) / MENU_ROW) < nrows && w->h + MENU_ROW <= limit - 4) {
-		w->h += MENU_ROW;
-		w->ah = w->h;
-		wm_content_rect(w, &cx, &cy, &cw, &ch);
-	}
-	w->y = limit - w->h - 4 > 4 ? limit - w->h - 4 : 4;
-	w->ay = w->y;
-	menu_win = w->id;
+	wm_content_rect(win, &cx, &cy, &cw, &ch);
+	menu_place(cw, ch);
 	sel = 0;
-	wm_set_paint(w, menu_paint, NULL);
-	wm_set_click(w, menu_click_hook, NULL);
+	for (unsigned i = 0; i < nrows; i++)
+		if (row_shown[i]) {
+			sel = (int)i;
+			break;
+		}
+	wm_set_paint(win, menu_paint, NULL);
+	wm_set_click(win, menu_click_hook, NULL);
+	/* The menu sits above whatever had the focus: restoring the focus must not bury it. */
+	wm_raise(win->id);
 }
 
 /* A key in the menu: the arrows move, Enter runs, Escape closes. */
+/* The next row that is on screen: a hidden row is not a stop. */
+static int menu_step(int from, int dir)
+{
+	for (int k = 1; k <= (int)nrows; k++) {
+		int i = ((from + dir * k) % (int)nrows + (int)nrows) % (int)nrows;
+		if (row_shown[i])
+			return i;
+	}
+	return from;
+}
+
 bool startmenu_key(enum gui_key k)
 {
 	if (!startmenu_active())
 		return false;
 	if (k == GUI_KEY_UP) {
-		sel = sel > 0 ? sel - 1 : (int)nrows - 1;
+		sel = menu_step(sel, -1);
 		return true;
 	}
 	if (k == GUI_KEY_DOWN) {
-		sel = (sel + 1) % (int)nrows;
+		sel = menu_step(sel, 1);
 		return true;
 	}
 	if (k == GUI_KEY_ENTER) {
-		menu_run(sel);
+		menu_run((unsigned)sel);
 		return true;
 	}
 	if (k == GUI_KEY_ESC) {
@@ -406,17 +551,21 @@ bool contextmenu_key(enum gui_key k)
 	return false;
 }
 
-/* A click inside the menu: the row under the pointer runs. */
+/* A click inside the menu: the row whose box holds the point runs. */
 void startmenu_click(int cx, int cy)
 {
 	if (!startmenu_active())
 		return;
-	int row = cy / MENU_ROW;
-	if (row < 0 || (unsigned)row >= nrows)
-		return;
-	sel = row;
-	menu_run((unsigned)row);
-	(void)cx;
+	for (unsigned i = 0; i < nrows; i++) {
+		if (!row_shown[i])
+			continue;
+		const struct menu_box *b = &row_box[i];
+		if (cx >= b->x && cx < b->x + b->w && cy >= b->y && cy < b->y + b->h) {
+			sel = (int)i;
+			menu_run(i);
+			return;
+		}
+	}
 }
 
 /* Run a row by number, for the tests: the same path a click takes. */
