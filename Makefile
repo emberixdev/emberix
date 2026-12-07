@@ -228,7 +228,8 @@ $(B)/testapi2.pe: $(B)/wintest/api2.bin tools/mkpexe2.py
 	  kernel32.dll!TlsAlloc kernel32.dll!TlsSetValue kernel32.dll!TlsGetValue \
 	  kernel32.dll!WaitForSingleObject kernel32.dll!GetLastError \
 	  kernel32.dll!ExitProcess \
-	  kernel32.dll!lstrlenA kernel32.dll!MultiByteToWideChar kernel32.dll!WideCharToMultiByte
+	  kernel32.dll!lstrlenA kernel32.dll!MultiByteToWideChar kernel32.dll!WideCharToMultiByte \
+	  kernel32.dll!WriteConsoleA
 
 $(B)/gen/testapi2_bin.c: $(B)/testapi2.pe tools/bin2c.py
 	$(PYTHON) tools/bin2c.py $@ testapi2=$<

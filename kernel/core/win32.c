@@ -1263,12 +1263,23 @@ void win32_gate_sites_print(void)
 static bool prog_rmw_u32(uint64_t va, int32_t delta, uint32_t *out)
 {
 	uint32_t v;
-	if (!img_at_n(va, sizeof v))
+	const uint8_t *p = img_at_n(va, sizeof v);
+	if (!p) {
+#ifndef HOST_TEST
+		kprintf("[warn] gate: a read-modify-write could not read %#llx\n",
+			(unsigned long long)va);
+#endif
 		return false;
-	memcpy(&v, img_at_n(va, sizeof v), sizeof v);
+	}
+	memcpy(&v, p, sizeof v);
 	v = (uint32_t)(v + delta);
-	if (!img_put_n(va, &v, sizeof v))
+	if (!img_put_n(va, &v, sizeof v)) {
+#ifndef HOST_TEST
+		kprintf("[warn] gate: a read-modify-write could not write %#llx\n",
+			(unsigned long long)va);
+#endif
 		return false;
+	}
 	if (out)
 		*out = v;
 	return true;
@@ -2714,8 +2725,10 @@ static uint64_t __attribute__((ms_abi)) host_write_console_a(uint64_t h, uint64_
 	char out[256];
 	uint64_t done = 0;
 	(void)reserved;
-	if (!spark_gui || !spark_gui->console_write || h != 1 || bytes == 0 ||
-	    bytes > (1ULL << 20))
+	/* Before the desktop opens a console, a program's output goes to the boot log rather than
+	 * nowhere: a test program that fails during bring-up has to be able to say why. */
+	bool no_console = !spark_gui || !spark_gui->console_write;
+	if ((!no_console && h != 1) || bytes == 0 || bytes > (1ULL << 20))
 		return 0;
 	if (!con_owner_id())
 		return 0;
@@ -2733,8 +2746,11 @@ static uint64_t __attribute__((ms_abi)) host_write_console_a(uint64_t h, uint64_
 								  b[i] == '\b' || b[i] == '\t')
 									 ? (char)b[i] : '?';
 		out[n] = '\0';
-		if (!spark_gui->console_write(1, out))
+		if (no_console) {
+			kprintf("%s", out);
+		} else if (!spark_gui->console_write(1, out)) {
 			break;
+		}
 		done += n;
 	}
 	if (wrote) {

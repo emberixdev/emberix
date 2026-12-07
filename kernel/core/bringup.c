@@ -678,8 +678,9 @@ static void gate_sites_probe(void)
 		if (!win32_exe_finished(&code, &faulted))
 			kprintf("[warn] gate probe: %s ended without a result\n", progs[i].name);
 		else if (faulted || code != 0)
-			kprintf("[fail] gate probe: %s exited %d%s\n", progs[i].name, code,
-				faulted ? ", faulted" : "");
+			kprintf("[fail] gate probe: %s exited %d (%#x: check %u, saw %u)%s\n",
+				progs[i].name, code, (unsigned)code, (unsigned)(code & 0xFF),
+				(unsigned)((code >> 8) & 0xFF), faulted ? ", faulted" : "");
 		else
 			kprintf("[ ok ] gate probe: %s exited 0\n", progs[i].name);
 	}

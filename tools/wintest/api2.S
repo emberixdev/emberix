@@ -32,22 +32,26 @@ _start:
 	call	*iat+0(%rip)
 	lea	0x40(%rsp), %rcx
 	call	*iat+16(%rip)		/* Enter */
-	cmpl	$1, 0x40(%rsp)		/* the count is visible, and it is one */
+	movl	0x40(%rsp), %eax	/* the count is visible, and it is one */
+	cmpl	$1, %eax
 	mov	$1, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
 	call	*iat+16(%rip)		/* Enter twice: two */
-	cmpl	$2, 0x40(%rsp)
+	movl	0x40(%rsp), %eax
+	cmpl	$2, %eax
 	mov	$2, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
 	call	*iat+24(%rip)		/* Leave */
-	cmpl	$1, 0x40(%rsp)
+	movl	0x40(%rsp), %eax
+	cmpl	$1, %eax
 	mov	$3, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
 	call	*iat+24(%rip)
-	cmpl	$0, 0x40(%rsp)
+	movl	0x40(%rsp), %eax
+	cmpl	$0, %eax
 	mov	$4, %ecx
 	jne	fail
 	lea	0x40(%rsp), %rcx
@@ -191,8 +195,85 @@ _start:
 	xor	%ecx, %ecx
 	call	*iat+88(%rip)		/* ExitProcess(0) */
 fail:
-	/* the exit code is the number of the check that failed, so the test can say which */
-	call	*iat+88(%rip)		/* ExitProcess(stage) */
+	/* Say what failed before exiting. The exit code names the check; this line names the value
+	 * it actually saw, so a red run ends the search instead of starting one. */
+	mov	%ecx, chk(%rip)
+	mov	%rax, got(%rip)
+	lea	diag(%rip), %rdi
+	lea	txt_pre(%rip), %rsi
+	mov	$txt_pre_len, %ecx
+	rep	movsb				/* "api2 check " */
+	mov	chk(%rip), %eax
+	call	put2
+	mov	$0x20, %al
+	stosb
+	lea	txt_got(%rip), %rsi
+	mov	$txt_got_len, %ecx
+	rep	movsb				/* "got 0x" */
+	mov	got(%rip), %rax
+	call	put16
+	mov	$13, %al
+	stosb
+	mov	$10, %al
+	stosb
+	lea	diag(%rip), %rdx
+	mov	%rdi, %r8
+	sub	%rdx, %r8			/* the length just built */
+	mov	$1, %ecx			/* the console's handle */
+	xor	%r9d, %r9d
+	call	*iat+120(%rip)			/* WriteConsoleA */
+	/* The exit code carries both: the check number in the low byte, the low byte of the value it
+	 * saw in the next one. The kernel prints the code, so a red run says "check 1, got 0" in the
+	 * boot log without needing a console. */
+	mov	got(%rip), %eax
+	and	$0xFF, %eax
+	shl	$8, %eax
+	mov	chk(%rip), %ecx
+	and	$0xFF, %ecx
+	or	%ecx, %eax
+	mov	%eax, %ecx
+	call	*iat+88(%rip)			/* ExitProcess(check | got << 8) */
 
+/* AL = a number 0..99, written as two digits at RDI */
+put2:
+	movzbl	%al, %eax
+	mov	$10, %ecx
+	xor	%edx, %edx
+	div	%ecx
+	add	$0x30, %al
+	stosb
+	mov	%dl, %al
+	add	$0x30, %al
+	stosb
+	ret
+
+/* RAX written as 16 hex digits at RDI */
+put16:
+	mov	$16, %ecx
+1:	rol	$4, %rax
+	mov	%al, %dl
+	and	$0x0F, %edx
+	cmp	$10, %dl
+	jb	2f
+	add	$('a' - 10), %dl
+	jmp	3f
+2:	add	$0x30, %dl
+3:	mov	%dl, (%rdi)
+	inc	%rdi
+	dec	%ecx
+	jnz	1b
+	ret
+
+txt_pre:	.ascii "api2 check "
+	.set txt_pre_len, . - txt_pre
+txt_got:	.ascii "got 0x"
+	.set txt_got_len, . - txt_got
+
+	.section .data, "aw", @progbits
+chk:		.quad 0
+got:		.quad 0
+diag:		.space 64
+
+	.text
 str_abc:	.ascii "abc\0"
 str_utf8:	.byte 0xC3, 0xA9, 0
