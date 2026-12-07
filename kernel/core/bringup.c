@@ -24,6 +24,7 @@
 #include "../drivers/drvmgr.h"
 #include "../drivers/net.h"
 #include "../drivers/netstack.h"
+#include "../drivers/netif.h"
 #include "../time/eclock.h"
 #include "../drivers/ata.h"
 #include "../console/fbcon.h"
@@ -111,6 +112,20 @@ static bool net_ping_wait(const struct net_link *l, const uint8_t mymac[6], uint
 			;
 	}
 	return false;
+}
+
+/* Milliseconds from the kernel's own clock, for the network stack's deadlines. */
+static uint32_t net_ms(void)
+{
+	return (uint32_t)(eclock_monotonic_ns() / 1000000ULL);
+}
+
+static const char *ip4(uint32_t ip, char *buf, size_t cap)
+{
+	ksnprintf(buf, cap, "%u.%u.%u.%u", (unsigned)((ip >> 24) & 0xFFu),
+		  (unsigned)((ip >> 16) & 0xFFu), (unsigned)((ip >> 8) & 0xFFu),
+		  (unsigned)(ip & 0xFFu));
+	return buf;
 }
 
 static void paging_bringup(const struct memmap *mm)
@@ -973,6 +988,26 @@ bool bringup_drivers(void)
 					w.rxd0[6], w.rxd0[7], w.rxd0[8], w.rxd0[9], w.rxd0[10], w.rxd0[11],
 					w.rxd0[12], w.rxd0[13], w.rxd0[14], w.rxd0[15], w.rxb0[0], w.rxb0[1],
 					w.rxb0[2], w.rxb0[3], w.rxb0[4], w.rxb0[5]);
+		}
+		/* DHCP, with a deadline: a network with no server must not stop the boot, and the lease
+		 * is printed the way the card state is, so a name that will not resolve can be traced
+		 * to never having been told who to ask. */
+		if (l) {
+			struct netif ni;
+			netif_init(&ni, l, mymac);
+			ni.clock = net_ms;
+			char a[20], mk[20], gw[20], dn[20], sv[20];
+			if (netif_dhcp(&ni, net_ms() + 3000u)) {
+				OK("Net: DHCP lease %s/%s, gateway %s, DNS %s, server %s\n",
+				   ip4(ni.ip, a, sizeof a), ip4(ni.mask, mk, sizeof mk),
+				   ip4(ni.router, gw, sizeof gw), ip4(ni.dns, dn, sizeof dn),
+				   ip4(ni.dhcp.lease.server, sv, sizeof sv));
+			} else {
+				console_set_color(COL_WARN, COL_BG);
+				kprintf("       net: no DHCP answer within 3000 ms (%s); falling back to"
+					" the fixed 10.0.2.15\n", ni.last_error);
+				console_set_color(COL_FG, COL_BG);
+			}
 		}
 		/* The card line: what actually happened, so a silent failure cannot hide here. */
 		struct net_card_state cs;
