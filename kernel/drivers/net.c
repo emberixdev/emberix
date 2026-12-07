@@ -166,7 +166,11 @@ const char *net_note(void)
 
 const uint8_t *net_dummy_page(void)
 {
+#ifdef HOST_TEST
+	return 0;               /* a host build has no card and no scratch page */
+#else
 	return net_dummy_ring;
+#endif
 }
 
 bool net_card_state(struct net_card_state *s)
