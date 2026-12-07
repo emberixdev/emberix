@@ -123,6 +123,9 @@ bool e1000_send(struct e1000_ring *r, const uint8_t *frame, size_t len)
 {
 	if (!r || !frame || len == 0 || len > E1000_FRAME_MAX)
 		return false;
+	/* Reclaim every slot the card has finished with before deciding the ring is full: without
+	 * this the ring fills once and never sends again, which is what a long ping looked like. */
+	(void)e1000_reap(r);
 	if (r->tx_free == 0) {
 		/* every slot is still the card's: refuse rather than overwrite a frame it is reading */
 		r->tx_stall++;

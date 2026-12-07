@@ -98,6 +98,21 @@ static const char *perm(uint64_t fl)
 	return w ? (x ? "RWX" : "RW-") : (x ? "R-X" : "R--");
 }
 
+/* A ping with a real deadline rather than a poll budget: QEMU's reply arrives when the host main
+ * loop next runs, which under TCG can be seconds after the frame goes out, not microseconds. */
+static bool net_ping_wait(const struct net_link *l, const uint8_t mymac[6], uint32_t myip,
+			  uint32_t dst, struct net_ping_result *r)
+{
+	for (unsigned attempt = 0; attempt < 100; attempt++) {
+		if (net_ping(l, mymac, myip, dst, 200, r))
+			return true;
+		uint64_t t0 = eclock_monotonic_ns();
+		while (eclock_monotonic_ns() - t0 < 20000000ULL)
+			;
+	}
+	return false;
+}
+
 static void paging_bringup(const struct memmap *mm)
 {
 	extern char __kernel_start[];
@@ -875,7 +890,7 @@ bool bringup_drivers(void)
 			console_set_color(COL_WARN, COL_BG);
 			kprintf("       net: no link: %s\n", net_note());
 			console_set_color(COL_FG, COL_BG);
-		} else if (net_ping(l, mymac, 0x0A00020Fu, 0x0A000202u, 200000, &r)) {
+		} else if (net_ping_wait(l, mymac, 0x0A00020Fu, 0x0A000202u, &r)) {
 			OK("Net: the gateway 10.0.2.2 answered a ping after %u polls (ARP %s)\n",
 			   r.polls, r.arp_ok ? "resolved" : "not needed");
 		} else {
