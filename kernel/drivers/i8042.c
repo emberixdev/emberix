@@ -181,8 +181,13 @@ bool i8042_irq_init(void)
 
 void i8042_irq_keyboard(void)
 {
-	uint8_t st = inb(0x64);
-	if (st & 0x01) {
+	/* Drain the controller, do not take one byte and leave: the output buffer holds a single
+	 * byte and the controller stalls until it is read, so a handler entered late - which an
+	 * emulator makes normal - loses everything queued behind the first byte. */
+	for (unsigned i = 0; i < 32; i++) {
+		uint8_t st = inb(0x64);
+		if (!(st & 0x01))
+			break;
 		uint8_t b = inb(0x60);
 		if (st & 0x20)
 			(void)ring_push(&mring, b);   /* the mouse's byte, delivered on the keyboard's line */
@@ -195,9 +200,12 @@ void i8042_irq_keyboard(void)
 
 void i8042_irq_mouse(void)
 {
-	uint8_t st = inb(0x64);
-	if (st & 0x01)
+	/* Same drain: everything waiting on this line is the mouse's. */
+	for (unsigned i = 0; i < 32; i++) {
+		if (!(inb(0x64) & 0x01))
+			break;
 		(void)ring_push(&mring, inb(0x60));
+	}
 	m_irqs++;
 	outb(0xA0, 0x20);                             /* the slave, then the master */
 	outb(0x20, 0x20);
