@@ -26,8 +26,10 @@ void mark_draw_spark(struct surface *s, int x, int y, int size)
 		for (int px = 0; px < size; px++) {
 			int sx = px * 16 / size;
 			unsigned a = hearth_mark16_alpha[sy][sx];
-			if (a)
-				gui_blend_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu, a);
+			if (a >= 255)
+				gui_fill_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu);
+			else if (a)
+				gui_blend_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu, 255u - a);
 		}
 	}
 }
@@ -417,8 +419,10 @@ void mark_draw_spark48(struct surface *s, int x, int y)
 	for (int py = 0; py < 48; py++)
 		for (int px = 0; px < 48; px++) {
 			unsigned a = hearth_mark48_alpha[py][px];
-			if (a)
-				gui_blend_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu, a);
+			if (a >= 255)
+				gui_fill_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu);
+			else if (a)
+				gui_blend_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu, 255u - a);
 		}
 }
 
