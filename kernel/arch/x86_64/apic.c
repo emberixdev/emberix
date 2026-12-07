@@ -17,7 +17,7 @@
 #define APIC_BASE_DEFAULT 0xFEE00000ULL
 #define LVT_MASKED      0x00010000u
 #define LVT_PERIODIC    0x00020000u
-#define PIC_IRQ0_VECTOR 0x20
+#define PIC_IRQ0_VECTOR 0x30
 
 static volatile uint32_t *lapic;
 static bool ready;

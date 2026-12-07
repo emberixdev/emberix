@@ -66,7 +66,7 @@ const struct net_link *net_active_link(void);
  * take a boot down. Turning it on arms the card's mask and unmasks the card's PCI line on the
  * 8259; the handler acknowledges the card and counts the interrupt, and the ring is still drained
  * by the poll path, so a frame cannot be lost between the two. */
-#define NET_IRQ_VECTOR 0x2Bu
+#define NET_IRQ_VECTOR 0x3Bu
 
 bool net_irq_enabled(void);
 const char *net_irq_note(void);

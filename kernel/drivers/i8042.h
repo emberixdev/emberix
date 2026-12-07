@@ -27,7 +27,7 @@ bool i8042_irq_init(void);
 bool i8042_irq_ready(void);
 unsigned i8042_port_bytes(void);
 
-/* Called from the interrupt dispatcher for vector 0x21 (IRQ1) and 0x2C (IRQ12). Each reads the
+/* Called from the interrupt dispatcher for vector 0x31 (IRQ1) and 0x3C (IRQ12). Each reads the
  * data port when the controller says a byte is waiting and acknowledges the 8259. */
 void i8042_irq_keyboard(void);
 void i8042_irq_mouse(void);

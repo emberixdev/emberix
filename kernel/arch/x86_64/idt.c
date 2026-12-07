@@ -86,15 +86,15 @@ void interrupt_dispatch(struct trapframe *tf)
 
 	if (tf->vector == APIC_SPURIOUS_VECTOR)
 		return;                                  /* spurious: nothing to acknowledge */
-	if (tf->vector == APIC_TIMER_VECTOR || tf->vector == 0x20) {
+	if (tf->vector == APIC_TIMER_VECTOR || tf->vector == 0x30) {
 		timer_irq((uint8_t)tf->vector);
 		return;
 	}
-	if (tf->vector == 0x21) {                        /* IRQ1: the keyboard */
+	if (tf->vector == 0x31) {                        /* IRQ1: the keyboard */
 		i8042_irq_keyboard();
 		return;
 	}
-	if (tf->vector == 0x2C) {                        /* IRQ12: the mouse */
+	if (tf->vector == 0x3C) {                        /* IRQ12: the mouse */
 		i8042_irq_mouse();
 		return;
 	}
@@ -105,9 +105,9 @@ void interrupt_dispatch(struct trapframe *tf)
 	/* Everything else is masked. A stray interrupt is acknowledged and counted, never
 	 * ignored silently: the boot log prints the number. */
 	unexpected_irqs++;
-	if (tf->vector >= 0x28 && tf->vector < 0x30)
+	if (tf->vector >= 0x38 && tf->vector < 0x40)
 		outb(0xA0, 0x20);
-	if (tf->vector >= 0x20 && tf->vector < 0x30)
+	if (tf->vector >= 0x30 && tf->vector < 0x38)
 		outb(0x20, 0x20);
 }
 
@@ -116,7 +116,7 @@ void interrupt_dispatch(struct trapframe *tf)
 void pic_disable(void)
 {
 	outb(0x20, 0x11); outb(0xA0, 0x11);
-	outb(0x21, 0x20); outb(0xA1, 0x28);
+	outb(0x21, 0x30); outb(0xA1, 0x38);   /* master 0x30, slave 0x38: 0x2E stays free */
 	outb(0x21, 0x04); outb(0xA1, 0x02);
 	outb(0x21, 0x01); outb(0xA1, 0x01);
 	outb(0x21, 0xFF); outb(0xA1, 0xFF);
