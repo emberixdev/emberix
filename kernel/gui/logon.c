@@ -31,9 +31,24 @@ static struct mouse_state ms;
 static int sel;
 static int width, height;
 
-static void line(uint32_t fg, uint32_t bg, const char *s)
+static unsigned cols_now(void)
 {
+	unsigned c = fbcon_cols();
+	return c ? c : 80;
+}
+
+/* Every line is centred on the grid, and the block starts a few rows down: the screen is the first
+ * thing a person sees, and a list pinned to the top-left corner reads as unfinished. */
+static void centred(uint32_t fg, uint32_t bg, const char *s)
+{
+	unsigned cols = cols_now();
+	unsigned len = 0;
+	while (s[len])
+		len++;
+	unsigned pad = len < cols ? (cols - len) / 2 : 0;
 	fbcon_set_color(fg, bg);
+	while (pad--)
+		fbcon_putc(' ');
 	while (*s)
 		fbcon_putc(*s++);
 	fbcon_putc('\n');
@@ -41,32 +56,51 @@ static void line(uint32_t fg, uint32_t bg, const char *s)
 
 static void draw(void)
 {
+	static const char title[] = "Emberix 0.5.29-m5";
+	static const char rule[] = "---------------";
 	fbcon_set_top(0);
 	fbcon_set_color(LOGON_FG, LOGON_BG);
 	fbcon_clear();
-	line(LOGON_FG, LOGON_BG, "");
-	line(LOGON_FG, LOGON_BG, "  Emberix 0.5.29-m5");
-	line(LOGON_DIM, LOGON_BG, "  Choose a profile");
-	line(LOGON_FG, LOGON_BG, "");
+	/* Vertically centred too: twelve lines of block, so the first line is half the slack down. */
+	unsigned rows = fbcon_rows();
+	unsigned block = 12;
+	for (unsigned i = 0; rows > block && i < (rows - block) / 2; i++)
+		centred(LOGON_FG, LOGON_BG, "");
+	centred(LOGON_FG, LOGON_BG, title);
+	centred(LOGON_DIM, LOGON_BG, rule);        /* the same shape the band uses under its title */
+	centred(LOGON_DIM, LOGON_BG, "Choose a profile");
+	centred(LOGON_FG, LOGON_BG, "");
 	for (unsigned i = 0; i < eb_profile_count(); i++) {
 		const struct eb_profile *p = eb_profile_at(i);
 		char row[64];
-		ksnprintf(row, sizeof row, "   %u. %s%s", i + 1, p->name,
-			  p->admin ? "  (may change settings)" : "");
+		ksnprintf(row, sizeof row, "%u. %s%s", i + 1, p->name,
+			  p->admin ? "   (may change settings)" : "");
 		if ((int)i == sel) {
-			/* The selected row is a filled band, not a marker: on a screen with no
-			 * pointer, that is what a person can see from across a room. */
-			char pad[80];
-			ksnprintf(pad, sizeof pad, "%-70s", row);
-			line(LOGON_SEL_FG, LOGON_SEL_BG, pad);
+			/* A filled band, not a marker: on a screen with no real pointer that is what
+			 * a person can see from across a room. */
+			unsigned cols = cols_now();
+			unsigned len = 0;
+			while (row[len])
+				len++;
+			unsigned pad = len < cols ? (cols - len) / 2 : 0;
+			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
+			for (unsigned k = 0; k < cols; k++)
+				fbcon_putc(' ');
+			fbcon_putc('\n');
+			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
+			for (unsigned k = 0; k < pad; k++)
+				fbcon_putc(' ');
+			for (const char *q = row; *q; q++)
+				fbcon_putc(*q);
+			fbcon_putc('\n');
 		} else {
-			line(LOGON_FG, LOGON_BG, row);
+			centred(LOGON_FG, LOGON_BG, row);
 		}
 	}
-	line(LOGON_FG, LOGON_BG, "");
-	line(LOGON_DIM, LOGON_BG, "  Enter select  |  1-9 choose  |  Esc continue");
-	line(LOGON_FG, LOGON_BG, "");
-	line(LOGON_DIM, LOGON_BG, "  This screen does not protect anything. It chooses a name.");
+	centred(LOGON_FG, LOGON_BG, "");
+	centred(LOGON_DIM, LOGON_BG, "Enter select  |  1-9 choose  |  Esc continue");
+	centred(LOGON_FG, LOGON_BG, "");
+	centred(LOGON_DIM, LOGON_BG, "This screen does not protect anything. It chooses a name.");
 }
 
 /* The pointer is a cell, not pixels: the console area has exactly one writer, and a cursor that
