@@ -978,16 +978,17 @@ static bool backdrop_build(struct surface *s, int x, int y, int w, int h)
  * so a click can never land on a button other than the one under it. */
 static void cap_button_rect(int x, int y, int ww, int i, int *bx, int *by, int *bw, int *bh)
 {
-	/* measured from the Windows 7 reference: buttons 29 px wide in a 30 px bar, three pixels
-	 * in from the frame's right edge */
-	int bwid = 29, gap = 0;
-	int bhei = WM_TITLE_H - 10;
-	int right = x + ww - WM_BORDER - 2;
-	int bx0 = right - (WM_CAP_COUNT - i) * bwid + gap;
-	if (bx0 < x + WM_BORDER)
-		bx0 = x + WM_BORDER;
+	/* Three separate buttons, Luna's proportions: 20 x 18 in a 26 px bar, two pixels apart,
+	 * three pixels in from the frame's right edge. The old single capsule gave each glyph
+	 * about fourteen pixels, and at that width the box lost three of its edges and the X fell
+	 * off the end of the window. Room first, then the glyph. */
+	const int bwid = 20, gap = 2, bhei = 18;
+	int right = x + ww - WM_BORDER - 3;
+	int bx0 = right - (WM_CAP_COUNT - i) * bwid - (WM_CAP_COUNT - 1 - i) * gap;
+	if (bx0 < x + WM_BORDER + 2)
+		bx0 = x + WM_BORDER + 2;
 	*bx = bx0;
-	*by = y + WM_BORDER + 4;
+	*by = y + WM_BORDER + (WM_TITLE_H - bhei) / 2;
 	*bw = bwid;
 	*bh = bhei;
 }
@@ -1005,31 +1006,22 @@ bool wm_caption_rect(int id, int which, int *x, int *y, int *w, int *h)
  * carries a shadow and reads on glass of any brightness. */
 static void cap_glyph(struct surface *s, int kind, int cx, int cy, uint32_t ink)
 {
-	/* One-pixel strokes at the size the button actually is. The old glyphs were drawn twice,
-	 * once as a shadow offset by a pixel, with two-pixel strokes, which is what made them read
-	 * as blocks: at nine pixels across there is no room for a shadow. The diagonals get a
-	 * half-lit pixel beside each step so the staircase is softened without blurring the line. */
-	uint32_t soft = gui_mix(ink, 0x000000u, 1, 3);
+	/* One-pixel strokes, a pixel inside the button. Luna's three: a six-wide dash, a seven
+	 * box, and two seven-pixel diagonals crossing. Nothing is drawn twice and nothing is
+	 * thicker than a pixel, which is what keeps them legible at this size. */
 	int gx = cx - 3, gy = cy - 3;
 	if (kind == WM_CAP_MIN) {
-		/* a bar seven pixels wide, one pixel tall, on the middle row */
-		gui_fill_rect(s, gx, cy, 7, 1, ink);
-		gui_blend_rect(s, gx, cy + 1, 7, 1, ink, 90);
+		gui_fill_rect(s, gx, cy, 6, 2, ink);
 	} else if (kind == WM_CAP_MAX) {
-		/* a box with a heavier top edge, the way the reference draws it */
 		gui_fill_rect(s, gx, gy, 7, 1, ink);
-		gui_blend_rect(s, gx, gy + 1, 7, 1, ink, 140);
+		gui_fill_rect(s, gx, gy + 6, 7, 1, ink);
 		gui_fill_rect(s, gx, gy, 1, 7, ink);
 		gui_fill_rect(s, gx + 6, gy, 1, 7, ink);
-		gui_fill_rect(s, gx, gy + 6, 7, 1, ink);
+		gui_fill_rect(s, gx, gy + 1, 1, 5, ink);
 	} else {
-		/* an X in one-pixel strokes, with the step beside each pixel carried at a third so
-		 * the line reads straight rather than stepped */
 		for (int k = 0; k < 7; k++) {
 			gui_pixel(s, gx + k, gy + k, ink);
 			gui_pixel(s, gx + 6 - k, gy + k, ink);
-			gui_blend_rect(s, gx + k + 1, gy + k, 1, 1, soft, 120);
-			gui_blend_rect(s, gx + 5 - k, gy + k, 1, 1, soft, 120);
 		}
 	}
 }
@@ -1044,55 +1036,27 @@ static void draw_caption_group(struct surface *s, int x, int y, int ww, int focu
 {
 	if (ww < 96)
 		return;
-	int bx0, by0, bw0, bh0, bx2, by2, bw2, bh2;
-	cap_button_rect(x, y, ww, WM_CAP_MIN, &bx0, &by0, &bw0, &bh0);
-	cap_button_rect(x, y, ww, WM_CAP_CLOSE, &bx2, &by2, &bw2, &bh2);
-	int gx = bx0 - 1, gy = by0 - 1;
-	int gw = (bx2 + bw2) - bx0 + 2, gh = bh0 + 2;
-	int r = gh / 2;
-	/* the capsule: a pane of glass of its own, lit along its top edge */
-	gui_round_rect(s, gx, gy, gw, gh, r, 0xFFFFFFu, 0xFFFFFFu, focused ? 40u : 22u,
-		       GUI_CORNER_ALL);
-	gui_round_rect(s, gx + 1, gy + 1, gw - 2, gh - 2, r - 1, 0xFFFFFFu, 0xFFFFFFu,
-		       focused ? 34u : 18u, GUI_CORNER_ALL);
-	gui_blend_rect(s, gx + r, gy, gw - 2 * r, 1, 0xFFFFFFu, focused ? 150u : 90u);
 	for (int i = 0; i < WM_CAP_COUNT; i++) {
 		int bx, by, bw, bh;
 		cap_button_rect(x, y, ww, i, &bx, &by, &bw, &bh);
-		bool hov = focused && focused_win && hover_i == i;
-		uint32_t ink = focused ? 0xFFFFFFu : 0xB6C0CAu;
-		if (i == WM_CAP_CLOSE && focused && !hov) {
-			/* at rest the close carries the reference's dull red; the hover below makes it
-			 * bright */
-			gui_round_rect(s, bx + 1, by, bw - 1, bh, 4, 0xBE4C35u, 0x9E4639u, 235,
-				       GUI_CORNER_ALL);
-			gui_round_rect(s, bx + 2, by + 1, bw - 3, bh / 2, 3, 0xE8A79Bu, 0xBE4C35u, 90,
-				       GUI_CORNER_ALL);
-		} else if (hov && i == WM_CAP_CLOSE) {
-			/* the close glows red */
-			gui_round_rect(s, bx, by, bw, bh, 4, 0xE8453Cu, 0xB81A11u, 255,
-				       GUI_CORNER_ALL);
-			gui_round_rect(s, bx + 1, by + 1, bw - 2, bh / 2, 3, 0xFF9A90u, 0xE8453Cu, 90,
-				       GUI_CORNER_ALL);
-			ink = 0xFFFFFFu;
-		} else if (hov) {
-			/* the others glow a light blue */
-			gui_round_rect(s, bx, by, bw, bh, 4, 0xC9E6FAu, 0x6FA8D4u, 200,
-				       GUI_CORNER_ALL);
-			gui_round_rect(s, bx + 1, by + 1, bw - 2, bh / 2, 3, 0xFFFFFFu, 0xD6ECFBu,
-				       110, GUI_CORNER_ALL);
-			ink = 0x0E1A24u;
+		const bool hov = focused && focused_win && hover_i == i;
+		const bool close = i == WM_CAP_CLOSE;
+		/* Luna's colours: the two that do things are blue, the one that ends the window is
+		 * red, and every one of them lifts under the pointer */
+		uint32_t top = close ? 0xE0705Au : 0x5B9BEAu;
+		uint32_t bottom = close ? 0xB3311Bu : 0x2C6BC8u;
+		if (hov) {
+			top = close ? 0xF0856Fu : 0x79B2F2u;
+			bottom = close ? 0xC13D24u : 0x3A7FDDu;
 		}
-		/* the divider between two buttons, drawn only where neither is lit */
-		if (i > 0 && !hov) {
-			int px, py, pw, ph;
-			cap_button_rect(x, y, ww, i - 1, &px, &py, &pw, &ph);
-			bool prev_hov = focused && focused_win && hover_i == i - 1;
-			if (!prev_hov)
-				gui_blend_rect(s, bx, by + 3, 1, bh - 6, 0xFFFFFFu,
-					       focused ? 90u : 50u);
+		if (!focused) {
+			top = close ? 0xB0604Eu : 0x5A7592u;
+			bottom = close ? 0x8A3A28u : 0x38506Cu;
 		}
-		cap_glyph(s, i, bx + bw / 2, by + bh / 2, ink);
+		gui_round_rect(s, bx, by, bw, bh, 3, top, bottom, 255, GUI_CORNER_ALL);
+		gui_hline(s, bx + 1, by, bw - 2, gui_mix(top, 0xFFFFFFu, 1, 2));
+		gui_blend_rect(s, bx + 1, by + bh - 1, bw - 2, 1, 0x000000u, 180);
+		cap_glyph(s, i, bx + bw / 2, by + bh / 2, 0xFFFFFFu);
 	}
 }
 
