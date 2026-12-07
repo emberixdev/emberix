@@ -122,7 +122,8 @@ static void w16(uint8_t *b, uint32_t off, uint16_t v)
 	b[off + 1] = (uint8_t)((v >> 8) & 0xFF);
 }
 
-static uint8_t *pe32_image(size_t *out_size, unsigned reloc_type, bool with_relocs)
+static uint8_t *pe32_image(size_t *out_size, unsigned reloc_type, bool with_relocs,
+			   bool with_imports)
 {
 	size_t sz = 0x600;
 	uint8_t *b = calloc(1, sz);
@@ -169,13 +170,28 @@ static uint8_t *pe32_image(size_t *out_size, unsigned reloc_type, bool with_relo
 	w32(b, 0x138 + 36, 0x60000020);           /* code, execute, read */
 	/* .reloc: rva 0x2000, raw 0x400 */
 	memcpy(b + 0x160, ".reloc\0\0", 8);
-	w32(b, 0x160 + 8, 0x200);
+	w32(b, 0x160 + 8, 0x400);
 	w32(b, 0x160 + 12, 0x2000);
 	w32(b, 0x160 + 16, 0x200);
 	w32(b, 0x160 + 20, 0x400);
 	w32(b, 0x160 + 36, 0x42000040);           /* initialised data, read, discardable */
 	/* the absolute address inside .text that a relocation has to fix up */
 	w32(b, 0x200 + 0x10, 0x00400020);
+	if (with_imports) {
+		w32(b, d + 1 * 8, 0x2100);        /* the import directory */
+		w32(b, d + 1 * 8 + 4, 40);
+		/* one descriptor, then the null that ends the table */
+		w32(b, 0x500, 0x2140);            /* OriginalFirstThunk */
+		w32(b, 0x50C, 0x2180);            /* the library's name */
+		w32(b, 0x510, 0x2160);            /* FirstThunk: the slots the loader writes */
+		memcpy(b + 0x580, "kernel32.dll", 13);
+		w32(b, 0x540, 0x21A0);            /* INT: name one */
+		w32(b, 0x544, 0x21B0);            /* INT: name two */
+		w32(b, 0x560, 0x21A0);            /* IAT: the same two, to be overwritten */
+		w32(b, 0x564, 0x21B0);
+		memcpy(b + 0x5A2, "One", 4);
+		memcpy(b + 0x5B2, "Two", 4);
+	}
 	if (with_relocs) {
 		w32(b, 0x400, 0x1000);            /* the page the entries are on */
 		w32(b, 0x404, 12);                /* block size: header plus two entries */
@@ -411,7 +427,7 @@ int main(void)
 
 	/* ---------- a PE32 image: the width of the field, and the types refused ---------- */
 	size_t psz = 0;
-	b = pe32_image(&psz, 3, true);             /* HIGHLOW */
+	b = pe32_image(&psz, 3, true, false);      /* HIGHLOW */
 	CHECK(b != NULL);
 	CHECK(pe_parse(&img2, b, psz) == PE_OK);
 	CHECK(img2.pe32);
@@ -428,7 +444,7 @@ int main(void)
 	free(b);
 
 	/* a type this loader does not apply is refused and named, not skipped */
-	b = pe32_image(&psz, 5, true);             /* 5 is not a type anything applies */
+	b = pe32_image(&psz, 5, true, false);      /* 5 is not a type anything applies */
 	CHECK(pe_parse(&img2, b, psz) == PE_OK);
 	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
 	CHECK(pe_load_last_reloc_type() == 5);
@@ -436,17 +452,42 @@ int main(void)
 	free(b);
 
 	/* DIR64 in a PE32 image is the other width's type: refused, and named */
-	b = pe32_image(&psz, 10, true);
+	b = pe32_image(&psz, 10, true, false);
 	CHECK(pe_parse(&img2, b, psz) == PE_OK);
 	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
 	CHECK(pe_load_last_reloc_type() == 10);
 	free(b);
 
 	/* a PE32 image with no relocation directory, asked to load off its base: refused */
-	b = pe32_image(&psz, 3, false);
+	b = pe32_image(&psz, 3, false, false);
 	CHECK(pe_parse(&img2, b, psz) == PE_OK);
 	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
 	CHECK(pe_load_last_reloc_type() == 0);
+	free(b);
+
+	/* ---------- a PE32 image's IAT: four-byte slots, and a thunk table read four at a time ---------- */
+	pe_stub_hook = fake_stub;
+	unsigned hooks_before = hook_calls;
+	b = pe32_image(&psz, 3, true, true);
+	CHECK(pe_parse(&img2, b, psz) == PE_OK);
+	/* the thunk addresses would not fit a 32-bit slot above 4 GiB: refused, not truncated */
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_THUNKS);
+	CHECK(!mapped(&space, LOAD_BASE));
+	/* below 4 GiB it loads, and both imports were seen: a four-byte stride, not eight */
+	hooks_before = hook_calls;
+	CHECK(pe_load(&space, &img2, 0x40100000ULL, &reg, true, &l) == PE_LOAD_OK);
+	CHECK(l.imports == 2);
+	CHECK(hook_calls == hooks_before + 2);
+	{
+		uint32_t s0 = 0, s1 = 0;
+		CHECK(peek(&space, 0x40100000ULL + 0x2160, &s0, 4));
+		CHECK(peek(&space, 0x40100000ULL + 0x2164, &s1, 4));
+		/* the two slots hold the two thunks, four bytes apart: fake_stub's code is six bytes */
+		CHECK(s0 == (uint32_t)l.thunk_va);
+		CHECK(s1 == (uint32_t)l.thunk_va + 6);
+	}
+	pe_unload(&space, &l);
+	pe_stub_hook = NULL;
 	free(b);
 
 	/* ---------- a section that wants to be writable and executable ---------- */

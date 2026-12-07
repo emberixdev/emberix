@@ -557,7 +557,13 @@ enum pe_load_err pe_load(struct vmm_space *space, const struct pe_image *img, ui
 			pe_unload(space, out);
 			return PE_LOAD_E_MEMORY;
 		}
-		if (!vmm_map(space, base + rva, frame, flags)) {
+		/* Below 4 GiB the kernel's own identity map is in the way, so a page goes in as a
+		 * private mapping; above it the space's own tables take it. A 32-bit image lives
+		 * below 4 GiB by definition, which is why this is not a detail of one path. */
+		bool mapok = (base + rva) < 0x100000000ULL
+				     ? vmm_map_private(space, base + rva, frame, flags)
+				     : vmm_map(space, base + rva, frame, flags);
+		if (!mapok) {
 			pmm_free(frame, 0);
 			out->pages = mapped;
 			pe_unload(space, out);

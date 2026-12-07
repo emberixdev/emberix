@@ -643,6 +643,18 @@ static void gate_exit(int code)
  * argument read and the probe reports a fault that is really a missing rule. */
 static struct cup *gate32_probe_cup;
 
+static void pe32_put32(uint8_t *b, uint32_t off, uint32_t v)
+{
+	for (unsigned i = 0; i < 4; i++)
+		b[off + i] = (uint8_t)((v >> (8 * i)) & 0xFF);
+}
+
+static void pe32_put16(uint8_t *b, uint32_t off, uint16_t v)
+{
+	b[off] = (uint8_t)(v & 0xFF);
+	b[off + 1] = (uint8_t)((v >> 8) & 0xFF);
+}
+
 static bool gate32_probe_ok(uint64_t va, uint64_t len)
 {
 	return gate32_probe_cup && cup_user_ok(gate32_probe_cup, va, len);
@@ -1819,6 +1831,129 @@ bool bringup_drivers(void)
 							}
 						}
 					}
+				/* Step 6e: a PE32 image's imports. The IAT slot is four bytes, so two
+				 * imports land in two slots four bytes apart - an eight-byte write would
+				 * leave the second slot empty and the first holding a thunk with the next
+				 * entry's bytes behind it. Above 4 GiB no thunk address fits a 32-bit slot,
+				 * and that is a refusal rather than a truncation. */
+				{
+					struct cup gi;
+					static uint8_t ib[0x600];
+					memset(ib, 0, sizeof ib);
+					ib[0] = 'M';
+					ib[1] = 'Z';
+					pe32_put16(ib, 0x3C, 0x40);
+					memcpy(ib + 0x40, "PE\0\0", 4);
+					pe32_put16(ib, 0x44, 0x014C);        /* i386 */
+					pe32_put16(ib, 0x46, 2);
+					pe32_put16(ib, 0x54, 0xE0);
+					pe32_put16(ib, 0x56, 0x0102);
+					pe32_put16(ib, 0x58 + 0, 0x010B);    /* PE32 */
+					pe32_put32(ib, 0x58 + 4, 0x200);
+					pe32_put32(ib, 0x58 + 8, 0x200);
+					pe32_put32(ib, 0x58 + 16, 0x1000);   /* entry */
+					pe32_put32(ib, 0x58 + 20, 0x1000);
+					pe32_put32(ib, 0x58 + 24, 0x2000);
+					pe32_put32(ib, 0x58 + 28, 0x00400000);  /* image base */
+					pe32_put32(ib, 0x58 + 32, 0x1000);
+					pe32_put32(ib, 0x58 + 36, 0x200);
+					pe32_put16(ib, 0x58 + 40, 4);
+					pe32_put16(ib, 0x58 + 48, 4);
+					pe32_put32(ib, 0x58 + 56, 0x3000);   /* size of image */
+					pe32_put32(ib, 0x58 + 60, 0x200);    /* size of headers */
+					pe32_put16(ib, 0x58 + 68, 3);        /* console */
+					pe32_put32(ib, 0x58 + 72, 0x100000);
+					pe32_put32(ib, 0x58 + 76, 0x1000);
+					pe32_put32(ib, 0x58 + 80, 0x100000);
+					pe32_put32(ib, 0x58 + 84, 0x1000);
+					pe32_put32(ib, 0x58 + 92, 16);
+					uint32_t idir = 0x58 + 96;
+					pe32_put32(ib, idir + 1 * 8, 0x2100);      /* imports */
+					pe32_put32(ib, idir + 1 * 8 + 4, 40);
+					pe32_put32(ib, idir + 5 * 8, 0x2000);      /* relocations */
+					pe32_put32(ib, idir + 5 * 8 + 4, 12);
+					memcpy(ib + 0x138, ".text\0\0\0", 8);
+					pe32_put32(ib, 0x138 + 8, 0x200);
+					pe32_put32(ib, 0x138 + 12, 0x1000);
+					pe32_put32(ib, 0x138 + 16, 0x200);
+					pe32_put32(ib, 0x138 + 20, 0x200);
+					pe32_put32(ib, 0x138 + 36, 0x60000020);
+					memcpy(ib + 0x160, ".reloc\0\0", 8);
+					pe32_put32(ib, 0x160 + 8, 0x400);
+					pe32_put32(ib, 0x160 + 12, 0x2000);
+					pe32_put32(ib, 0x160 + 16, 0x200);   /* raw bytes: the file is 0x600 */
+					pe32_put32(ib, 0x160 + 20, 0x400);
+					pe32_put32(ib, 0x160 + 36, 0x42000040);
+					pe32_put32(ib, 0x210, 0x00400020);         /* an address to fix up */
+					pe32_put32(ib, 0x400, 0x1000);             /* reloc page */
+					pe32_put32(ib, 0x404, 12);
+					pe32_put16(ib, 0x408, 0x3010);             /* HIGHLOW at +0x10 */
+					pe32_put16(ib, 0x40A, 0);
+					/* one descriptor: two imports from msvcrt.dll */
+					pe32_put32(ib, 0x500, 0x2140);             /* OriginalFirstThunk */
+					pe32_put32(ib, 0x50C, 0x2180);             /* the library's name */
+					pe32_put32(ib, 0x510, 0x2160);             /* FirstThunk */
+					memcpy(ib + 0x580, "msvcrt.dll", 11);
+					pe32_put32(ib, 0x540, 0x21A0);
+					pe32_put32(ib, 0x544, 0x21B0);
+					pe32_put32(ib, 0x560, 0x21A0);
+					pe32_put32(ib, 0x564, 0x21B0);
+					memcpy(ib + 0x5A2, "memcpy", 7);
+					memcpy(ib + 0x5B2, "memmove", 8);
+					struct pe_image pim;
+					struct pe_loaded pl;
+					const char *ierr = NULL;
+					if (!cup_create(&gi, "compat-iat", NULL, NULL, 0)) {
+						kprintf("       exe: the IAT probe could not make a Cup\n");
+					} else if (!cup_place_gate32(&gi, &ierr)) {
+						kprintf("       exe: the IAT probe's gate page: %s\n", ierr);
+					} else if (pe_parse(&pim, ib, sizeof ib) != PE_OK) {
+						kprintf("       exe: the IAT probe's image did not"
+							" parse: %s, directory %d\n",
+							pe_err_str(pe_parse(&pim, ib, sizeof ib)),
+							pe_last_bad_dir());
+					} else {
+						win32_gate_cup(&gi);
+						pe_gate_hook = w32_gate_thunk32;
+						enum pe_load_err le = pe_load(&gi.space, &pim, 0x00400000,
+									      dll_global(), true, &pl);
+						pe_gate_hook = NULL;
+						win32_gate_cup(NULL);
+						uint32_t s0 = 0, s1 = 0, s2 = 1;
+						/* the Cup is not running, so the bytes are read the way the
+						 * kernel reads any Cup's page: translate, then copy */
+						uint64_t ipa = 0, ifl = 0;
+						bool rok = le == PE_LOAD_OK &&
+							   vmm_translate(&gi.space, 0x00402160, &ipa,
+									 &ifl) &&
+							   (memcpy(&s0, (const void *)pmm_p2v(ipa), 4),
+							    true) &&
+							   (memcpy(&s1, (const void *)((uintptr_t)pmm_p2v(ipa) +
+										       4), 4), true) &&
+							   (memcpy(&s2, (const void *)((uintptr_t)pmm_p2v(ipa) +
+										       8), 4), true);
+						/* The two slots must hold two different thunks in the gate's
+						 * page, one stride apart, with the table's end still zero. An
+						 * eight-byte write would leave the second slot empty. */
+						if (rok && pl.imports == 2 && s0 != 0 && s1 == s0 + 0x40 &&
+						    s2 == 0)
+							OK("Exe: a 32-bit image's imports went into"
+							   " four-byte slots: %u imports, slot 0 is %#x"
+							   " and slot 1 is %#x, four bytes apart, and the"
+							   " table's end is still zero\n",
+							   pl.imports, s0, s1);
+						else
+							kprintf("       exe: the 32-bit IAT is wrong:"
+								" load %d (%s), %u imports, slots %#x %#x"
+								" %#x, base %#llx, thunk page %#llx\n",
+								(int)le, pe_load_err_str(le), pl.imports,
+								s0, s1, s2,
+								(unsigned long long)pl.base,
+								(unsigned long long)pl.thunk_va);
+						if (le == PE_LOAD_OK)
+							pe_unload(&gi.space, &pl);
+					}
+				}
 				}
 					win32_gate_cup(NULL);
 				}
