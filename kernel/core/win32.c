@@ -2491,7 +2491,9 @@ static uint64_t __attribute__((ms_abi)) host_write_console_w(uint64_t h, uint64_
 	while (done < chars) {
 		size_t n = (chars - done) < sizeof(out) - 1 ? (size_t)(chars - done)
 							   : sizeof(out) - 1;
-		const uint16_t *w = (const uint16_t *)(uintptr_t)(text + done * 2);
+		const uint16_t *w = (const uint16_t *)img_at_n(text + done * 2, (uint64_t)n * 2);
+		if (!w)
+			break;
 		for (size_t i = 0; i < n; i++)
 			out[i] = (w[i] >= 0x20 && w[i] < 0x7F) ? (char)w[i]
 							       : (w[i] == '\r' || w[i] == '\n' ||
@@ -2502,8 +2504,11 @@ static uint64_t __attribute__((ms_abi)) host_write_console_w(uint64_t h, uint64_
 			break;
 		done += n;
 	}
-	if (wrote)
-		*(uint32_t *)(uintptr_t)wrote = (uint32_t)done;
+	if (wrote) {
+		uint32_t n = (uint32_t)done;
+		if (!img_put_n(wrote, &n, sizeof(n)))
+			return 0;
+	}
 	return done == chars ? 1 : 0;
 }
 
@@ -2528,7 +2533,9 @@ static uint64_t __attribute__((ms_abi)) host_write_console_a(uint64_t h, uint64_
 	while (done < bytes) {
 		size_t n = (bytes - done) < sizeof(out) - 1 ? (size_t)(bytes - done)
 							    : sizeof(out) - 1;
-		const uint8_t *b = (const uint8_t *)(uintptr_t)(text + done);
+		const uint8_t *b = img_at_n(text + done, (uint64_t)n);
+		if (!b)
+			break;
 		for (size_t i = 0; i < n; i++)
 			out[i] = (b[i] >= 0x20 && b[i] < 0x7F) ? (char)b[i]
 							       : (b[i] == '\r' || b[i] == '\n' ||
@@ -2539,8 +2546,11 @@ static uint64_t __attribute__((ms_abi)) host_write_console_a(uint64_t h, uint64_
 			break;
 		done += n;
 	}
-	if (wrote)
-		*(uint32_t *)(uintptr_t)wrote = (uint32_t)done;
+	if (wrote) {
+		uint32_t n = (uint32_t)done;
+		if (!img_put_n(wrote, &n, sizeof(n)))
+			return 0;
+	}
 	return done == bytes ? 1 : 0;
 }
 
@@ -2598,11 +2608,15 @@ static uint64_t __attribute__((ms_abi)) host_read_console_input_w(uint64_t h, ui
 		rec[11] = (uint8_t)(vk >> 8);
 		rec[14] = (uint8_t)(ch & 0xFF);
 		rec[15] = (uint8_t)(ch >> 8);
-		memcpy((void *)(uintptr_t)recs, rec, sizeof(rec));
+		if (!img_put_n(recs, rec, sizeof(rec)))
+			return 0;
 		n = 1;
 	}
-	if (read)
-		*(uint32_t *)(uintptr_t)read = n;
+	if (read) {
+		uint32_t v = n;
+		if (!img_put_n(read, &v, sizeof(v)))
+			return 0;
+	}
 	return 1;
 }
 
