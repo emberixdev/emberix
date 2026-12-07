@@ -115,10 +115,12 @@ bool desktop_start(void)
 	theme_init();
 	wall_theme = theme_current_index();
 	wm_init(w, h);
-	/* the Aero look and the animations are settings, not compile-time choices: the shell's
-	 * `glass` and `anim` commands switch them at run time, and both fall back gracefully (no
-	 * wallpaper means the classic frame; a slow machine just draws fewer animation frames) */
-	wm_set_glass(true);
+	/* The frames are XP's, not Aero's. The glass frame is a Windows 7 decoration: with it on,
+	 * every window wears a blurred blue-grey bar whatever the theme says, and the measured Luna
+	 * title bar never reaches the screen at all. It stays a setting (`glass on` in the shell)
+	 * because it is a real thing the window manager can do, but it is not what this desktop is.
+	 * The animations stay on: they are ours and they do not change what a window looks like. */
+	wm_set_glass(false);
 	wm_set_animations(true);
 	/* the Spark gui.* calls get their window manager, so an app in a Cup can own a window */
 	sparkgui_install();

@@ -19,6 +19,26 @@ static const uint32_t luna_tray_ramp[] = {
 	0x0A293Du, 0x052234u, 0x082233u, 0x04192Cu, 0x06192Au,
 };
 
+/* The focused title bar, measured column by column off a native 800x600 Windows XP Pro capture
+ * (guidebookgallery, desktop with applications): the bar is 30 rows there and every row is here.
+ * A bright lip at the top, a deep blue body that dips, then lifts to a lighter bottom edge and a
+ * dark last row. This is not two colours, which is why it is a ramp. */
+static const uint32_t luna_title_ramp[] = {
+	0x0058EEu, 0x3F97FFu, 0x2B90FFu, 0x0372FFu, 0x0365F1u, 0x005CE9u, 0x0058E6u, 0x0054E3u,
+	0x0054E3u, 0x0054E3u, 0x0055E5u, 0x0055E5u, 0x0055E5u, 0x0055E5u, 0x0055EAu, 0x0058EEu,
+	0x005BF2u, 0x005AF5u, 0x0060F9u, 0x0164F9u, 0x026AFEu, 0x026AFEu, 0x026AFEu, 0x026AFEu,
+	0x0065FDu, 0x0060FCu, 0x004DE3u, 0x0043CFu,
+};
+
+/* The unfocused bar from the same capture, off two different windows, which agree row for row: a
+ * pale blue-grey, no lip worth the name, and it never reaches the focused bar's saturation. */
+static const uint32_t luna_title_ramp_off[] = {
+	0x688DE0u, 0x98B2E8u, 0x9DB9EBu, 0x8AACE7u, 0x7EA2E4u, 0x7B9DE1u, 0x7A99E0u, 0x7996DEu,
+	0x7996DEu, 0x7996DEu, 0x7A96DFu, 0x7A96DFu, 0x7A96DFu, 0x7B97E0u, 0x7B99E1u, 0x7B99E1u,
+	0x7D9BE3u, 0x7D9BE3u, 0x7F9FEAu, 0x7FA2EAu, 0x80A5EBu, 0x81A7ECu, 0x82A9E9u, 0x82A9E9u,
+	0x81A7E8u, 0x80A5E7u, 0x7E9DE5u, 0x7A93DFu,
+};
+
 static const struct gui_theme themes[THEME_COUNT] = {
 	{
 		.name = "Luna",
@@ -29,9 +49,14 @@ static const struct gui_theme themes[THEME_COUNT] = {
 		.taskbar_top = 0x508DBAu, .taskbar_bottom = 0x144263u, .deck_text = 0xFFFFFFu,
 		.accent = 0xE88A18u, .accent_text = 0x14181Cu,
 		.window_bg = 0xECE9D8u, .window_text = 0x14181Cu,
-		.frame = 0x5A6A8Cu, .frame_focus = 0x2A62C8u,
+		/* the frame, measured on the same capture: an unfocused window's edge is the pale blue
+		 * at the top of its own title ramp, and a focused one's is the dark blue that sits
+		 * above the bar (8,49,217), not the accent colour */
+		.frame = 0x688DE0u, .frame_focus = 0x0831D9u,
 		.title_top = 0x9DB9EBu, .title_bottom = 0x7A96C8u,
 		.title_focus_top = 0x3C81F3u, .title_focus_bottom = 0x0055D4u,
+		.title_ramp = luna_title_ramp, .title_ramp_n = 28,
+		.title_ramp_off = luna_title_ramp_off, .title_ramp_off_n = 28,
 		.title_text = 0xFFFFFFu,
 		.button_hi = 0xF4F2EAu, .button_lo = 0xD8D2C0u, .button_text = 0x14181Cu,
 		.start_hi = 0x67A64Bu, .start_lo = 0x2C6A1Eu, .start_text = 0xFFFFFFu,

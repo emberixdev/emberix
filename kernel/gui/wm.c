@@ -8,6 +8,9 @@
 
 #include "text.h"
 
+static uint32_t ramp_row(const uint32_t *r, unsigned n, int gy, int h, uint32_t top,
+			 uint32_t bot);
+
 /* How round the corners are: windows and the taskbar, then buttons. */
 #define WM_RADIUS_WIN 6
 #define WM_RADIUS_BTN 4
@@ -1422,11 +1425,34 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 		/* a light inner bevel, the way an XP window's client area sits inside its frame */
 		gui_hline(s, x + WM_BORDER, y + WM_BORDER, ww - 2 * WM_BORDER, 0xFFFFFFu);
 		gui_vline(s, x + WM_BORDER, y + WM_BORDER, wh - WM_BORDER, 0xFFFFFFu);
-		/* the title bar: a gradient with rounded top corners, square at the bottom */
-		gui_round_rect(s, x + WM_BORDER, y + WM_BORDER, ww - 2 * WM_BORDER, WM_TITLE_H,
-			       WM_RADIUS_WIN - WM_BORDER, title_hi, title_lo, 255, GUI_CORNER_TOP);
-		gui_hline(s, x + WM_BORDER + 2, y + WM_BORDER + 1, ww - 2 * WM_BORDER - 4,
-			  gui_mix(title_hi, 0xFFFFFFu, 1, 2));
+		/* the title bar: the theme's measured ramp when it has one, scanline by scanline,
+		 * rounded at the top corners and square at the bottom. The corner rows are drawn
+		 * inside the arc so the frame's own edge still shows round them. */
+		const uint32_t *tramp = focused ? t->title_ramp : t->title_ramp_off;
+		unsigned tramp_n = focused ? t->title_ramp_n : t->title_ramp_off_n;
+		if (tramp && tramp_n >= 2) {
+			const int rad = WM_RADIUS_WIN - WM_BORDER;
+			for (int gy = 0; gy < WM_TITLE_H; gy++) {
+				int inset = 0;
+				if (gy < rad) {
+					int dy = rad - gy;
+					int k = 0;
+					while (k * k <= rad * rad - dy * dy)
+						k++;
+					inset = rad - (k - 1);
+				}
+				uint32_t c = ramp_row(tramp, tramp_n, gy, WM_TITLE_H, tramp[0],
+						      tramp[tramp_n - 1]);
+				gui_hline(s, x + WM_BORDER + inset, y + WM_BORDER + gy,
+					  ww - 2 * WM_BORDER - 2 * inset, c);
+			}
+		} else {
+			gui_round_rect(s, x + WM_BORDER, y + WM_BORDER, ww - 2 * WM_BORDER,
+				       WM_TITLE_H, WM_RADIUS_WIN - WM_BORDER, title_hi, title_lo,
+				       255, GUI_CORNER_TOP);
+			gui_hline(s, x + WM_BORDER + 2, y + WM_BORDER + 1,
+				  ww - 2 * WM_BORDER - 4, gui_mix(title_hi, 0xFFFFFFu, 1, 2));
+		}
 	}
 
 	/* the caption group: one capsule holding minimise, maximise and close */
@@ -1446,26 +1472,30 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 			       WM_ICON, WM_ICON);
 		avail_l += WM_ICON + 6;
 	}
+	/* An unfocused title is the same words in the lighter face and a paler ink: the measured
+	 * capture's unfocused bar carries a near-white title with no shadow, not a grey one. */
+	const struct font_ui *tf = focused ? &font_bold : &font_ui;
 	int tn = text_len(w->title);
 	int room = avail_r - avail_l;
 	if (room < 0)
 		room = 0;
-	tn = (int)fnt_len_fit(&font_bold, w->title, (size_t)tn, room);
+	tn = (int)fnt_len_fit(tf, w->title, (size_t)tn, room);
 	if (tn > 0) {
-		int tw = fnt_width(&font_bold, w->title, (size_t)tn);
+		int tw = fnt_width(tf, w->title, (size_t)tn);
 		int tx = avail_l + (room - tw) / 2;
-		int ty0 = y + WM_BORDER + (WM_TITLE_H - font_bold.line_height) / 2;
-		uint32_t ink = focused ? 0xFFFFFFu : 0xB9C2CCu;
+		int ty0 = y + WM_BORDER + (WM_TITLE_H - tf->line_height) / 2;
+		uint32_t ink = focused ? 0xFFFFFFu : 0xF0F4FBu;
 		/* the glow: the same words a pixel to each side in a dark blue, so the letters sit in
 		 * the glass instead of on it, then the shadow, then the white */
 		if (focused) {
-			fnt_draw(s, &font_bold, tx - 1, ty0, w->title, (size_t)tn, 0x2A3D50u);
-			fnt_draw(s, &font_bold, tx + 1, ty0, w->title, (size_t)tn, 0x2A3D50u);
-			fnt_draw(s, &font_bold, tx, ty0 - 1, w->title, (size_t)tn, 0x2A3D50u);
-			fnt_draw(s, &font_bold, tx, ty0 + 1, w->title, (size_t)tn, 0x2A3D50u);
+			fnt_draw(s, tf, tx - 1, ty0, w->title, (size_t)tn, 0x0A1883u);
+			fnt_draw(s, tf, tx + 1, ty0, w->title, (size_t)tn, 0x0A1883u);
+			fnt_draw(s, tf, tx, ty0 - 1, w->title, (size_t)tn, 0x0A1883u);
+			fnt_draw(s, tf, tx, ty0 + 1, w->title, (size_t)tn, 0x0A1883u);
 		}
-		fnt_draw(s, &font_bold, tx + 1, ty0 + 1, w->title, (size_t)tn, 0x16202Au);
-		fnt_draw(s, &font_bold, tx, ty0, w->title, (size_t)tn, ink);
+		if (focused)
+			fnt_draw(s, tf, tx + 1, ty0 + 1, w->title, (size_t)tn, 0x0A1883u);
+		fnt_draw(s, tf, tx, ty0, w->title, (size_t)tn, ink);
 	}
 
 	/* the content, clipped to the window, at the rectangle it is drawn at */

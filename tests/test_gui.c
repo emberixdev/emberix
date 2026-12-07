@@ -343,9 +343,16 @@ int main(void)
 	/* the focused border ring runs down the sides */
 	CHECK(at(30, 40 + 50) == th->frame_focus);
 	CHECK(at(30 + 120 - 1, 40 + 50) == th->frame_focus);
-	/* the title bar is the focused gradient, light end at the top, inside the frame */
-	CHECK(at(90, 40 + WM_BORDER) == th->title_focus_top);
-	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == th->title_focus_bottom);
+	/* the title bar is the focused gradient, light end at the top, inside the frame. When the
+	 * theme carries a measured ramp the ends are the ramp's own ends: the bar is painted
+	 * scanline by scanline and the two-colour pair is only the fallback. */
+	uint32_t want_top = th->title_ramp && th->title_ramp_n >= 2 ? th->title_ramp[0]
+								   : th->title_focus_top;
+	uint32_t want_bot = th->title_ramp && th->title_ramp_n >= 2
+				    ? th->title_ramp[th->title_ramp_n - 1]
+				    : th->title_focus_bottom;
+	CHECK(at(90, 40 + WM_BORDER) == want_top);
+	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == want_bot);
 	/* the body keeps the window colour */
 	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H + 30) == th->window_bg);
 	/* a soft shadow sits to the right and below: darker than the desktop */
@@ -374,8 +381,14 @@ int main(void)
 	wm_render(&screen);
 	CHECK(at(100, 100 + 40) == th->frame_focus);            /* the focused one is now this */
 	CHECK(at(30, 40 + 50) == th->frame);                    /* the other is not */
-	CHECK(at(90, 40 + WM_BORDER) == th->title_top);
-	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == th->title_bottom);
+	uint32_t want_top_off = th->title_ramp_off && th->title_ramp_off_n >= 2
+					? th->title_ramp_off[0]
+					: th->title_top;
+	uint32_t want_bot_off = th->title_ramp_off && th->title_ramp_off_n >= 2
+					? th->title_ramp_off[th->title_ramp_off_n - 1]
+					: th->title_bottom;
+	CHECK(at(90, 40 + WM_BORDER) == want_top_off);
+	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == want_bot_off);
 	wm_close(u->id);
 
 	/* a dialog takes the dialog border and draws a right-aligned OK button */

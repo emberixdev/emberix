@@ -56,6 +56,15 @@ struct gui_theme {
 	const uint32_t *tray_ramp;
 	unsigned tray_ramp_n;
 	uint32_t dialog_frame;     /* a dialog's border */
+
+	/* A title bar painted scanline by scanline from a measured ramp, when a theme carries one:
+	 * rows top to bottom, stretched over the bar. NULL falls back to the title_top/title_bottom
+	 * pair. The focused and the unfocused bar carry their own ramp: the contrast between them is
+	 * most of what makes a window look focused. */
+	const uint32_t *title_ramp;
+	unsigned title_ramp_n;
+	const uint32_t *title_ramp_off;
+	unsigned title_ramp_off_n;
 };
 
 void theme_init(void);
