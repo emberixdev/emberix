@@ -91,9 +91,13 @@ static void draw(void)
 		while (text[i][len])
 			len++;
 		if ((int)i == sel) {
-			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
+			/* The margin advances the cursor in the normal colours, so the bar starts at
+			 * the column's edge: painting the margin in the bar colour is what made the
+			 * bar run from the framebuffer's left edge to the right of the column. */
+			fbcon_set_color(LOGON_FG, LOGON_BG);
 			for (unsigned k = 0; k < left; k++)
 				fbcon_putc(' ');
+			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
 			for (unsigned k = 0; k < list_w; k++)
 				fbcon_putc(k < len ? text[i][k] : ' ');
 			fbcon_putc('\n');
@@ -112,17 +116,6 @@ static void draw(void)
 	centred(LOGON_DIM, LOGON_BG, "This screen does not protect anything. It chooses a name.");
 }
 
-/* The pointer is a cell, not pixels: the console area has exactly one writer, and a cursor that
- * poked the framebuffer directly would be the second one. */
-static void draw_pointer(void)
-{
-	unsigned cols = fbcon_cols(), rows = fbcon_rows();
-	if (!cols || !rows || width <= 0 || height <= 0)
-		return;
-	unsigned col = (unsigned)ms.x * cols / (unsigned)width;
-	unsigned row = (unsigned)ms.y * rows / (unsigned)height;
-	fbcon_cell_put(col, row, '+', LOGON_SEL_FG, LOGON_SEL_BG);
-}
 
 static bool done;
 static bool dirty;
@@ -190,7 +183,6 @@ int logon_run(void)
 		sel = 0;
 	done = false;
 	draw();
-	draw_pointer();
 	const struct kbd_port port = { lport_status, lport_read, NULL };
 	while (!done) {
 		/* Both paths: the controller may be delivering into the interrupt rings or answering
@@ -221,7 +213,6 @@ int logon_run(void)
 		if (dirty && !done) {
 			dirty = false;
 			draw();
-			draw_pointer();
 		}
 	}
 	(void)eb_profile_choose((unsigned)sel);
