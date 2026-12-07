@@ -1055,12 +1055,17 @@ static uint16_t cmdline_w[] = { 0 };
  * A pointer out of the kernel would be unreadable at ring 3, which is what this used to return. */
 static uint64_t __attribute__((ms_abi)) host_get_command_line(void)
 {
+#ifdef HOST_TEST
+	/* One address space in a host test, and no Cup: the string's own address is the answer. */
+	return (uint64_t)(uintptr_t)cmdline_w;
+#else
 	struct cup *c = cup_current();
 	if (!c)
 		return 0;
 	if (!c->cmdline_w)
 		c->cmdline_w = cup_scratch_put(c, cmdline_w, sizeof cmdline_w, 2);
 	return c->cmdline_w;
+#endif
 }
 
 /* kernel32!GetTickCount() -> milliseconds since the program started.
@@ -2180,6 +2185,9 @@ static uint64_t __attribute__((ms_abi)) host_get_windows_directory(uint64_t buf,
  * loader has one to give. An empty string is the truth here, not a made-up program name. */
 static uint64_t __attribute__((ms_abi)) host_get_command_line_a(void)
 {
+#ifdef HOST_TEST
+	return (uint64_t)(uintptr_t)win32_cmdline;
+#else
 	struct cup *c = cup_current();
 	if (!c)
 		return 0;
@@ -2190,6 +2198,7 @@ static uint64_t __attribute__((ms_abi)) host_get_command_line_a(void)
 		c->cmdline_a = cup_scratch_put(c, win32_cmdline, n + 1, 1);
 	}
 	return c->cmdline_a;
+#endif
 }
 
 /* kernel32!GetVersion(): the same table, packed the way Windows packs it, so a program that
