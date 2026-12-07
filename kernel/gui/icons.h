@@ -28,7 +28,14 @@ enum gui_icon {
 	ICON_COUNT
 };
 
-/* Decode every embedded icon. Safe to call more than once; reports how many decoded. */
+/* The 24 px set: the same drawings, rendered at the size the menu uses them. */
+#define ICON24_COUNT 7
+
+/* How many blobs a pack carries: the enum's icons, then the 24 px set the menu draws with. */
+#define ICON_PACK_ENTRIES (ICON_COUNT + ICON24_COUNT)
+
+/* Decode every embedded icon, both sizes. Safe to call more than once; reports how many
+ * decoded, which is ICON_PACK_ENTRIES when the whole pack is there. */
 unsigned icons_init(void);
 /* The decoded icon, or an empty image (px == NULL) when it is not there. */
 const struct image *icon_image(enum gui_icon icon);

@@ -31,7 +31,6 @@ extern const size_t builtin_img_icons_icx_size;
 /* The 24 px set rides in the same pack under ids from 100, in this order; the order matches
  * tools/mkiconpack.py's ICONS24 list. */
 #define ICON24_ID_BASE 100u
-#define ICON24_COUNT 7
 
 static uint32_t pool_small[8][ICON_SMALL_PX];
 static uint32_t pool_mark[ICON_SMALL_PX];

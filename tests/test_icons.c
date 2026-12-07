@@ -14,7 +14,7 @@ static uint32_t px(const struct image *img, int x, int y)
 
 int main(void)
 {
-	CHECK(icons_init() == ICON_COUNT);
+	CHECK(icons_init() == ICON_PACK_ENTRIES);
 
 	for (unsigned i = 0; i < ICON_COUNT; i++) {
 		const struct image *img = icon_image((enum gui_icon)i);
@@ -65,7 +65,7 @@ int main(void)
 	CHECK((px(big, 16, 12) >> 24) == 0xFF);
 
 	/* decoding again is harmless */
-	CHECK(icons_init() == ICON_COUNT);
+	CHECK(icons_init() == ICON_PACK_ENTRIES);
 
 	TEST_DONE();
 }

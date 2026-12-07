@@ -129,8 +129,8 @@ int main(void)
 		CHECK(vfs_read(icx, 0, head, sizeof(head)) == sizeof(head));
 		CHECK(head[0] == 'E' && head[1] == 'I' && head[2] == 'C' && head[3] == 'X');
 		CHECK(head[4] == 1 && head[5] == 0);
-		/* one blob per icon in the set: the count in the pack is the enum's count */
-		CHECK((unsigned)(head[6] | (head[7] << 8)) == (unsigned)ICON_COUNT);
+		/* one blob per icon in the set, at both sizes: the enum's icons, then the 24 px set */
+		CHECK((unsigned)(head[6] | (head[7] << 8)) == (unsigned)ICON_PACK_ENTRIES);
 	}
 
 	/* the count in the folder is the registry's count: no library is left without a file */

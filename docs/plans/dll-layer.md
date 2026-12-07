@@ -1,38 +1,66 @@
-# The DLL layer: what is Lua and what stays a real PE
+# The DLL layer: three tiers
 
-The rule, in one line: **only the core DLLs are written in Lua. Everything else stays a real
-PE and goes through the loader.**
+The rule in one line: **a few core DLLs are written in Lua, a few common ones are ours in C,
+and everything else is the real file, loaded as it is.**
 
-## The core set
+## Tier 1: core, in Lua
 
-These are the DLLs the shell and the programs we ship import from directly. They are the Lua
-layer, and the list is fixed rather than grown by convenience:
+The foundation every program stands on. Written as Lua tables that the loader binds imports
+against:
 
 | DLL | File | Why it is core |
 | --- | --- | --- |
 | kernel32.dll | `core/lua/dll/kernel32.lua` | every program imports it: files, memory, processes, strings |
 | user32.dll | `core/lua/dll/user32.lua` | every program with a window imports it |
 
+gdi32 belongs here too as soon as anything draws through it; it is not written yet, and saying
+it is core while it does not exist would be a claim the tree cannot back.
+
 Adding to this table is a decision, not a step: a DLL belongs here only when programs we let
-through import from it directly.
+through import from it directly, and only when it is the floor rather than a convenience.
 
-## Everything else
+## Tier 2: common but not core, ours in C
 
-A DLL that is not in the table is a real PE file. `kernel/core/dll.c` loads it, binds its
-imports against the core set above, and runs its code. A wrapper DLL whose functions only
-forward to kernel32 or user32 needs no Lua at all: if it loads and binds, it works, and writing
-a Lua translation of it is the wrong shape.
+The libraries many applications import that are not the foundation. These are real PE DLLs
+built by us from our own `windows.h` headers and shipped with the system: msvcrt, comctl32,
+shell32, ole32 and the like.
 
-## The consequence, which is the part that has teeth
+The reason they are C and not Lua: Microsoft churns these libraries constantly, so a
+hand-maintained Lua translation would rot, while a C build against the Windows API stays
+faithful and is cheap to bring forward. They are not a rewrite of Windows; they are our
+implementation of a documented interface.
 
-A wrapper only works if every import it asks for resolves. So the core set has to genuinely
-cover the imports of everything we let through. When an import is missing, that is a missing
-API on the list, not a stub that returns success - the same rule as everywhere else in this
-tree: a call that reports success and does nothing is banned.
+Proposed tier-2 list for review before anything is built:
+
+| DLL | Why it is tier 2 |
+| --- | --- |
+| msvcrt.dll | the C runtime most real programs link against |
+| comctl32.dll | controls: list views, tree views, progress bars, the common dialogs |
+| shell32.dll | shell services: file operations, known folders, the recycle bin |
+| ole32.dll | COM entry points, which most installers touch at startup |
+| advapi32.dll | registry and service APIs; needed before the registry work lands |
+| gdi32.dll | if it is not promoted to tier 1 when we implement it |
+
+A user is free to replace any of ours with Microsoft's real DLL. That is their choice and it
+has to work: nothing in the system may depend on ours being the copy that is loaded.
+
+## Tier 3: everything else
+
+The real file, loaded as it is. `kernel/core/dll.c` loads it, binds its imports against tier 1,
+and runs its code. A wrapper DLL whose functions only forward to kernel32 or user32 needs no
+translation at all: if it loads and binds, it works.
+
+## The constraint this puts on tier 1
+
+If Microsoft's real comctl32 can be dropped in, it imports from kernel32 exactly as Microsoft's
+does. So tier 1 has to satisfy the real imports, not only the imports our own DLLs happen to
+use. The test that proves the core is faithful is loading a genuine Microsoft DLL of a tier-2
+library against our core and seeing it bind. When it does not bind, the missing import is the
+bug: an API to add to tier 1, never a stub that returns success.
 
 ## How to audit the tree
 
     find core/lua/dll -name '*.lua'
 
-Two files, both in the table above, is the correct answer. A third file there means someone has
-started translating a wrapper, and it should be replaced by the real DLL through the loader.
+The files there must match the tier-1 table exactly. A file for a tier-2 library is the wrong
+shape: it belongs in C, or not at all.
