@@ -1005,23 +1005,31 @@ bool wm_caption_rect(int id, int which, int *x, int *y, int *w, int *h)
  * carries a shadow and reads on glass of any brightness. */
 static void cap_glyph(struct surface *s, int kind, int cx, int cy, uint32_t ink)
 {
-	uint32_t shadow = gui_mix(ink, 0x000000u, 1, 2);
-	int gx = cx - 4, gy = cy - 4;
-	for (int pass = 1; pass >= 0; pass--) {
-		uint32_t c = pass ? shadow : ink;
-		int ox = pass, oy = pass;
-		if (kind == WM_CAP_MIN) {
-			gui_fill_rect(s, gx + ox, gy + 7 + oy, 9, 2, c);
-		} else if (kind == WM_CAP_MAX) {
-			gui_frame(s, gx + ox, gy + oy + 1, 9, 8, c);
-			gui_fill_rect(s, gx + ox + 1, gy + oy + 1, 7, 2, c);
-		} else {
-			for (int k = 0; k < 9; k++) {
-				gui_pixel(s, gx + k + ox, gy + k + oy, c);
-				gui_pixel(s, gx + 8 - k + ox, gy + k + oy, c);
-				gui_pixel(s, gx + k + ox, gy + k + 1 + oy, c);
-				gui_pixel(s, gx + 8 - k + ox, gy + k + 1 + oy, c);
-			}
+	/* One-pixel strokes at the size the button actually is. The old glyphs were drawn twice,
+	 * once as a shadow offset by a pixel, with two-pixel strokes, which is what made them read
+	 * as blocks: at nine pixels across there is no room for a shadow. The diagonals get a
+	 * half-lit pixel beside each step so the staircase is softened without blurring the line. */
+	uint32_t soft = gui_mix(ink, 0x000000u, 1, 3);
+	int gx = cx - 3, gy = cy - 3;
+	if (kind == WM_CAP_MIN) {
+		/* a bar seven pixels wide, one pixel tall, on the middle row */
+		gui_fill_rect(s, gx, cy, 7, 1, ink);
+		gui_blend_rect(s, gx, cy + 1, 7, 1, ink, 90);
+	} else if (kind == WM_CAP_MAX) {
+		/* a box with a heavier top edge, the way the reference draws it */
+		gui_fill_rect(s, gx, gy, 7, 1, ink);
+		gui_blend_rect(s, gx, gy + 1, 7, 1, ink, 140);
+		gui_fill_rect(s, gx, gy, 1, 7, ink);
+		gui_fill_rect(s, gx + 6, gy, 1, 7, ink);
+		gui_fill_rect(s, gx, gy + 6, 7, 1, ink);
+	} else {
+		/* an X in one-pixel strokes, with the step beside each pixel carried at a third so
+		 * the line reads straight rather than stepped */
+		for (int k = 0; k < 7; k++) {
+			gui_pixel(s, gx + k, gy + k, ink);
+			gui_pixel(s, gx + 6 - k, gy + k, ink);
+			gui_blend_rect(s, gx + k + 1, gy + k, 1, 1, soft, 120);
+			gui_blend_rect(s, gx + 5 - k, gy + k, 1, 1, soft, 120);
 		}
 	}
 }
