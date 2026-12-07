@@ -334,8 +334,8 @@ static void menu_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 	const int pic = menu_setting("menu.header.picture", 48);
 	/* the mask is the chosen drawing and stays exact up to 24; the header's slot is large
 	 * enough that tripling the mask would show, so that size gets the vector */
-	if (pic > 24)
-		mark_draw_star(s, x + pad, y + (header_h - pic) / 2, pic, 0xFFFFFFu);
+	if (pic >= 48)
+		mark_draw_spark48(s, x + pad, y + (header_h - pic) / 2);
 	else
 		mark_draw_spark(s, x + pad, y + (header_h - pic) / 2, pic);
 	const char *who = menu_text("menu.header.name", "USER");

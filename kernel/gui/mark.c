@@ -7,6 +7,7 @@
 #include "gui/mark.h"
 #include "gui/surface.h"
 #include "gui/hearth_mark.h"
+#include "hearth_mark48.h"
 
 /* A dark cloth with a light band, for light backgrounds and the blue start orb. */
 const struct mark_ink mark_ink_dark = { 0x0B1B2Bu, 0xFFFFFFu, 0xDCE6F1u, 0xFFFFFFu, 0x0B1B2Bu };
@@ -409,31 +410,15 @@ const char *mark_word(struct surface *s, int x, int y, int scale, int max_width,
  * pixel so the points stay sharp at any size. The mask is the drawing the user chose and it
  * stays exact at the sizes it was drawn for; this is only for the size where a 16 px mask would
  * have to be tripled to exist. */
-void mark_draw_star(struct surface *s, int x, int y, int size, uint32_t colour)
+void mark_draw_spark48(struct surface *s, int x, int y)
 {
-	if (!s || size <= 0)
+	if (!s)
 		return;
-	const int half = size / 2;
-	const int thin = size / 9 > 0 ? size / 9 : 1;
-	for (int py = 0; py < size; py++) {
-		for (int px = 0; px < size; px++) {
-			unsigned hits = 0;
-			for (int sy = 0; sy < 4; sy++) {
-				for (int sx = 0; sx < 4; sx++) {
-					/* sample at the centre of the sub-cell, in half-size units */
-					int dx = (px * 4 + sx) * 2 - size * 4 + 4;
-					int dy = (py * 4 + sy) * 2 - size * 4 + 4;
-					int ax = dx < 0 ? -dx : dx;
-					int ay = dy < 0 ? -dy : dy;
-					bool tall = ax / (thin * 4 / 2 + 1) + ay / (half * 4) <= 1;
-					bool wide = ay / (thin * 4 / 2 + 1) + ax / (half * 4) <= 1;
-					if (tall || wide)
-						hits++;
-				}
-			}
-			if (hits)
-				gui_blend_rect(s, x + px, y + py, 1, 1, colour,
-					       (unsigned)(hits * 255 / 16));
+	for (int py = 0; py < 48; py++)
+		for (int px = 0; px < 48; px++) {
+			unsigned a = hearth_mark48_alpha[py][px];
+			if (a)
+				gui_blend_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu, a);
 		}
-	}
 }
+
