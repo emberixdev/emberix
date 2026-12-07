@@ -145,6 +145,25 @@ void _start(void)
 	put_hex(nsec);
 	put(" ns\n");
 
+	/* 7. The syscall rate. One cheap call, two hundred thousand times, timed with the same
+	 * call: the number only means something compared with itself on another build, which is
+	 * exactly what it is for - the entry path is about to change. */
+	{
+		uint64_t t0 = 0, t1 = 0;
+		(void)spark4_2(SPARK_TIME_NOW, 0, 0, 0, 0, &t0);
+		for (unsigned i = 0; i < 200000; i++)
+			(void)spark4(SPARK_TIME_NOW, 0, 0, 0, 0);
+		(void)spark4_2(SPARK_TIME_NOW, 0, 0, 0, 0, &t1);
+		uint64_t ns = t1 > t0 ? t1 - t0 : 0;
+		/* The number is reported as the exit code, in milliseconds, because a line written
+		 * to the console is interleaved with the screen's own escape codes in the log and
+		 * cannot be read back. The kernel's exit line prints the code and the call count. */
+		put("  calls: 200000 time.now, ms in the exit code\n");
+		spark4(SPARK_CUP_EXIT, ns / 1000000u, 0, 0, 0);
+		for (;;)
+			;
+	}
+
 	put("Cup: done, exiting through Spark.\n");
 	spark4(SPARK_CUP_EXIT, 0, 0, 0, 0);
 	for (;;)

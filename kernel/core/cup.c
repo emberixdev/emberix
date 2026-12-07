@@ -45,12 +45,28 @@ bool cup_user_ok(const struct cup *c, uint64_t ptr, uint64_t len)
 	return c && cup_range_allows(c->range, c->ranges, ptr, len, false);
 }
 
+/* The kernel never follows a program's address. A pointer a program passed is a number: it is
+ * translated through that Cup's own tables, and the bytes are read out of the frame through the
+ * kernel's window on it (pmm_p2v). That is what makes a syscall safe to run on the kernel's own
+ * address space - the program's virtual addresses mean nothing there, and nothing needs them to. */
 bool cup_copy_in(const struct cup *c, void *dst, uint64_t src, size_t len)
 {
 	if (!c || !cup_range_allows(c->range, c->ranges, src, len, false))
 		return false;
-	if (len)
-		memcpy(dst, (const void *)(uintptr_t)src, len);
+	uint8_t *d = dst;
+	while (len) {
+		uint64_t pa = 0, fl = 0;
+		if (!vmm_translate(&c->space, src, &pa, &fl))
+			return false;           /* a range the Cup owns but never mapped */
+		size_t off = (size_t)(src & (PAGE_SIZE - 1));
+		size_t n = PAGE_SIZE - off;
+		if (n > len)
+			n = len;
+		memcpy(d, (const void *)((uintptr_t)pmm_p2v(pa) + off), n);
+		d += n;
+		src += n;
+		len -= n;
+	}
 	return true;
 }
 
@@ -58,8 +74,20 @@ bool cup_copy_out(const struct cup *c, uint64_t dst, const void *src, size_t len
 {
 	if (!c || !cup_range_allows(c->range, c->ranges, dst, len, true))
 		return false;
-	if (len)
-		memcpy((void *)(uintptr_t)dst, src, len);
+	const uint8_t *s = src;
+	while (len) {
+		uint64_t pa = 0, fl = 0;
+		if (!vmm_translate(&c->space, dst, &pa, &fl))
+			return false;
+		size_t off = (size_t)(dst & (PAGE_SIZE - 1));
+		size_t n = PAGE_SIZE - off;
+		if (n > len)
+			n = len;
+		memcpy((void *)((uintptr_t)pmm_p2v(pa) + off), s, n);
+		s += n;
+		dst += n;
+		len -= n;
+	}
 	return true;
 }
 

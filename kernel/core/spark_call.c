@@ -503,33 +503,13 @@ extern uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a
 			      uint64_t sp) __attribute__((weak));
 extern bool win32_gate_active(void) __attribute__((weak));
 
-struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
-				  uint64_t a4)
+/* The body of a Spark call. It runs on the kernel's own address space, always: the wrapper below
+ * switches before it is entered. Everything it needs from the program arrives as numbers in
+ * registers or is read through cup_copy_in, which translates through that Cup's tables. */
+static struct spark_ret dispatch_body(uint64_t sel, uint64_t a0, uint64_t a1, uint64_t a2,
+				      uint64_t a3, uint64_t a4)
 {
-	/* MEASUREMENT: which address space does a syscall run on? Once, on the first Spark call,
-	 * compare CR3 with the kernel space's root. If they differ, kernel code is executing on a
-	 * table the program can influence, and everything the kernel relies on has to be true in
-	 * the program's tables rather than in its own. */
-	{
-		static bool asked;
-		if (!asked) {
-			asked = true;
-			uint64_t cr3 = read_cr3();
-			const struct vmm_space *k = vmm_kernel_space();
-			kprintf("Spark: first call ran on CR3 %#llx, kernel space %#llx: %s\n",
-				(unsigned long long)cr3, (unsigned long long)(k ? k->pml4 : 0),
-				(k && (cr3 & ~0xFFFULL) == (k->pml4 & ~0xFFFULL)) ?
-				"the kernel's own tables" : "THE CUP'S TABLES");
-		}
-	}
-
 	struct cup *c = cup_current();
-	static unsigned probe_calls;
-	if (probe_calls < 8) {
-		probe_calls++;
-		kprintf("[probe] syscall sel 0x%llx from %s, cup %u\n", (unsigned long long)sel,
-			c ? "a live Cup" : "NO CUP", c ? c->id : 0u);
-	}
 	if (!c)
 		return ret(SPARK_E_INVALID, 0);
 	c->calls++;
@@ -576,4 +556,38 @@ struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64
 		return ret((int64_t)w32_gate_call((unsigned)(sel - 0x10000u), a0, a1, a2, a3, a4), 0);
 	}
 	return spark_dispatch(c, (unsigned)sel, a0, a1, a2, a3, a4);
+}
+
+
+/* One rule, in one place: a Spark call enters on the kernel's own tables and leaves on the Cup's.
+ * A Cup's page tables are allowed to change - that is what they are for - so nothing the kernel
+ * relies on may live only in them. The switch is asserted rather than assumed: if the kernel's
+ * root is not the one active after it, the boot says so. */
+struct spark_ret syscall_dispatch(uint64_t sel, uint64_t a0, uint64_t a1, uint64_t a2,
+				  uint64_t a3, uint64_t a4)
+{
+	static bool checked;
+	const struct vmm_space *kern = vmm_kernel_space();
+	struct cup *c = cup_current();
+	if (!kern || !c)
+		return dispatch_body(sel, a0, a1, a2, a3, a4);
+
+	vmm_activate(kern);
+	if (!checked) {
+		checked = true;
+		uint64_t cr3 = read_cr3();
+		if ((cr3 & ~0xFFFULL) != (kern->pml4 & ~0xFFFULL)) {
+			console_set_color(COL_BAD, COL_BG);
+			kprintf("Spark: a call is running on CR3 %#llx and not the kernel's %#llx\n",
+				(unsigned long long)cr3, (unsigned long long)kern->pml4);
+			console_set_color(COL_FG, COL_BG);
+		} else {
+			kprintf("Spark: a call runs on the kernel's own tables (CR3 %#llx), and the "
+				"Cup's pointers are translated, not followed\n",
+				(unsigned long long)cr3);
+		}
+	}
+	struct spark_ret r = dispatch_body(sel, a0, a1, a2, a3, a4);
+	vmm_activate(&c->space);
+	return r;
 }
