@@ -35,3 +35,16 @@ void cup_last_fault(uint32_t *vector, uint64_t *error, uint64_t *rip, uint64_t *
  * a test that wants to watch the output can define its own. */
 __attribute__((weak)) void console_putc(char c) { (void)c; }
 __attribute__((weak)) void console_clear(void) { }
+
+/* A host build has no Cup running and no ring 3 to enter. The callback path in the gate needs
+ * both, so here it is a stub that returns 0 rather than a pretend call into the test's own
+ * memory dressed up as one: a host test can check what the CRT decides, not that a callback
+ * happened. Weak, so a test that wants to watch the call can define its own. */
+struct cup;
+__attribute__((weak)) struct cup *cup_current(void) { return 0; }
+__attribute__((weak)) uint64_t w32_callback_call(struct cup *c, uint64_t target)
+{
+	(void)c;
+	(void)target;
+	return 0;
+}
