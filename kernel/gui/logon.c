@@ -70,31 +70,40 @@ static void draw(void)
 	centred(LOGON_DIM, LOGON_BG, rule);        /* the same shape the band uses under its title */
 	centred(LOGON_DIM, LOGON_BG, "Choose a profile");
 	centred(LOGON_FG, LOGON_BG, "");
+	/* The list is one column, not a row of captions: every entry starts at the same edge and the
+	 * bar is the width of the longest entry. Numbers under numbers, names under names. */
+	char text[EB_PROFILE_MAX][64];
+	unsigned list_w = 0;
 	for (unsigned i = 0; i < eb_profile_count(); i++) {
 		const struct eb_profile *p = eb_profile_at(i);
-		char row[64];
-		ksnprintf(row, sizeof row, "%u. %s%s", i + 1, p->name,
+		ksnprintf(text[i], sizeof text[i], "%u. %s%s", i + 1, p->name,
 			  p->admin ? "   (may change settings)" : "");
+		unsigned len = 0;
+		while (text[i][len])
+			len++;
+		if (len > list_w)
+			list_w = len;
+	}
+	unsigned cols = cols_now();
+	unsigned left = list_w < cols ? (cols - list_w) / 2 : 0;
+	for (unsigned i = 0; i < eb_profile_count(); i++) {
+		unsigned len = 0;
+		while (text[i][len])
+			len++;
 		if ((int)i == sel) {
-			/* A filled band, not a marker: on a screen with no real pointer that is what
-			 * a person can see from across a room. */
-			unsigned cols = cols_now();
-			unsigned len = 0;
-			while (row[len])
-				len++;
-			unsigned pad = len < cols ? (cols - len) / 2 : 0;
 			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
-			for (unsigned k = 0; k < cols; k++)
+			for (unsigned k = 0; k < left; k++)
 				fbcon_putc(' ');
-			fbcon_putc('\n');
-			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
-			for (unsigned k = 0; k < pad; k++)
-				fbcon_putc(' ');
-			for (const char *q = row; *q; q++)
-				fbcon_putc(*q);
+			for (unsigned k = 0; k < list_w; k++)
+				fbcon_putc(k < len ? text[i][k] : ' ');
 			fbcon_putc('\n');
 		} else {
-			centred(LOGON_FG, LOGON_BG, row);
+			fbcon_set_color(LOGON_FG, LOGON_BG);
+			for (unsigned k = 0; k < left; k++)
+				fbcon_putc(' ');
+			for (const char *q = text[i]; *q; q++)
+				fbcon_putc(*q);
+			fbcon_putc('\n');
 		}
 	}
 	centred(LOGON_FG, LOGON_BG, "");
