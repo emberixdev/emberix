@@ -1422,17 +1422,18 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 			       wh - 2 * WM_BORDER, 0, w->client_bg ? w->client_bg : t->window_bg,
 			       w->client_bg ? w->client_bg : t->window_bg, 255,
 			       GUI_CORNER_TOP);
-		/* a light inner bevel, the way an XP window's client area sits inside its frame */
-		gui_hline(s, x + WM_BORDER, y + WM_BORDER, ww - 2 * WM_BORDER, 0xFFFFFFu);
-		gui_vline(s, x + WM_BORDER, y + WM_BORDER, wh - WM_BORDER, 0xFFFFFFu);
+		/* No bevel line inside the frame. Measured on the native capture: the pixel just inside
+		 * a focused window's frame is the client colour itself (236,233,216) and the bar's first
+		 * row is the window's first row. The white line that used to be drawn here was ours. */
 		/* the title bar: the theme's measured ramp when it has one, scanline by scanline,
 		 * rounded at the top corners and square at the bottom. The corner rows are drawn
 		 * inside the arc so the frame's own edge still shows round them. */
 		const uint32_t *tramp = focused ? t->title_ramp : t->title_ramp_off;
 		unsigned tramp_n = focused ? t->title_ramp_n : t->title_ramp_off_n;
 		if (tramp && tramp_n >= 2) {
-			const int rad = WM_RADIUS_WIN - WM_BORDER;
-			for (int gy = 0; gy < WM_TITLE_H; gy++) {
+			const int rad = WM_RADIUS_WIN;
+			const int bar_h = WM_TITLE_H + WM_BORDER;   /* the bar is the window's top edge */
+			for (int gy = 0; gy < bar_h; gy++) {
 				int inset = 0;
 				if (gy < rad) {
 					int dy = rad - gy;
@@ -1441,10 +1442,9 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 						k++;
 					inset = rad - (k - 1);
 				}
-				uint32_t c = ramp_row(tramp, tramp_n, gy, WM_TITLE_H, tramp[0],
+				uint32_t c = ramp_row(tramp, tramp_n, gy, bar_h, tramp[0],
 						      tramp[tramp_n - 1]);
-				gui_hline(s, x + WM_BORDER + inset, y + WM_BORDER + gy,
-					  ww - 2 * WM_BORDER - 2 * inset, c);
+				gui_hline(s, x + inset, y + gy, ww - 2 * inset, c);
 			}
 		} else {
 			gui_round_rect(s, x + WM_BORDER, y + WM_BORDER, ww - 2 * WM_BORDER,
@@ -1468,7 +1468,7 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 	int avail_l = x + WM_BORDER + 6;
 	int avail_r = cap_left;
 	if (title_icon) {
-		gui_blit_image(s, title_icon, avail_l, y + WM_BORDER + (WM_TITLE_H - WM_ICON) / 2,
+		gui_blit_image(s, title_icon, avail_l, y + (WM_TITLE_H + WM_BORDER - WM_ICON) / 2,
 			       WM_ICON, WM_ICON);
 		avail_l += WM_ICON + 6;
 	}
@@ -1483,7 +1483,7 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 	if (tn > 0) {
 		int tw = fnt_width(tf, w->title, (size_t)tn);
 		int tx = avail_l + (room - tw) / 2;
-		int ty0 = y + WM_BORDER + (WM_TITLE_H - tf->line_height) / 2;
+		int ty0 = y + (WM_TITLE_H + WM_BORDER - tf->line_height) / 2;
 		uint32_t ink = focused ? 0xFFFFFFu : 0xF0F4FBu;
 		/* the glow: the same words a pixel to each side in a dark blue, so the letters sit in
 		 * the glass instead of on it, then the shadow, then the white */

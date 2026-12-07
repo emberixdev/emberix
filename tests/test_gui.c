@@ -351,7 +351,7 @@ int main(void)
 	uint32_t want_bot = th->title_ramp && th->title_ramp_n >= 2
 				    ? th->title_ramp[th->title_ramp_n - 1]
 				    : th->title_focus_bottom;
-	CHECK(at(90, 40 + WM_BORDER) == want_top);
+	CHECK(at(90, 40) == want_top);            /* the bar is the window's top edge */
 	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == want_bot);
 	/* the body keeps the window colour */
 	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H + 30) == th->window_bg);
@@ -387,7 +387,7 @@ int main(void)
 	uint32_t want_bot_off = th->title_ramp_off && th->title_ramp_off_n >= 2
 					? th->title_ramp_off[th->title_ramp_off_n - 1]
 					: th->title_bottom;
-	CHECK(at(90, 40 + WM_BORDER) == want_top_off);
+	CHECK(at(90, 40) == want_top_off);
 	CHECK(at(90, 40 + WM_BORDER + WM_TITLE_H - 1) == want_bot_off);
 	wm_close(u->id);
 
@@ -396,7 +396,7 @@ int main(void)
 	CHECK(d->dialog);
 	reset();
 	wm_render(&screen);
-	CHECK(at(50 + 70, 60) == th->dialog_frame);             /* top edge, off the corners */
+	CHECK(at(50, 60 + 40) == th->dialog_frame);             /* the left edge, below the bar */
 	int bw = fnt_width(&font_ui, "OK", 2) + 24;
 	int bx = 50 + 140 - WM_BORDER - WM_PAD - bw;
 	int by = 60 + 80 - WM_BORDER - WM_PAD - (WM_BTN_ROW - 8);
