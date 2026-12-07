@@ -27,6 +27,10 @@ struct fbcon_saved {
 };
 bool fbcon_save(struct fbcon_saved *s);
 bool fbcon_restore(struct fbcon_saved *s);
+/* Restore hands the grid back but keeps the snapshot, so a caller can compare what it took with
+ * what is there now. The caller that saved is the one that frees. */
+void fbcon_saved_free(struct fbcon_saved *s);
+const uint16_t *fbcon_store_cells(void);
 /* Keep the top `px` pixels for a band the system draws; the grid starts below it. Returns the
  * rows left. 0 restores the whole screen. */
 unsigned fbcon_set_top(unsigned px);

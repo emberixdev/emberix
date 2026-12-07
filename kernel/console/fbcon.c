@@ -121,12 +121,21 @@ bool fbcon_restore(struct fbcon_saved *s)
 		(void)cells_reserve(fb.cols, fb.rows);
 		if (cells && cells_cap * sizeof(uint16_t) >= s->bytes)
 			memcpy(cells, s->cells, s->bytes);
-		kfree(s->cells);
-		s->cells = NULL;
 	}
 	fbcon_paint();
 	return true;
 }
+
+void fbcon_saved_free(struct fbcon_saved *s)
+{
+	if (s && s->cells) {
+		kfree(s->cells);
+		s->cells = NULL;
+		s->bytes = 0;
+	}
+}
+
+const uint16_t *fbcon_store_cells(void) { return cells; }
 
 /* The colour id for the colours the console is drawing with now, added to the palette the first
  * time it is seen. A cell stores the id, so a repaint needs no colour state of its own. */
