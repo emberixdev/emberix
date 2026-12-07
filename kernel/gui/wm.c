@@ -216,6 +216,11 @@ void wm_init(int w, int h)
 	glass_from = NULL;
 	screen_w = w;
 	screen_h = h;
+	/* the bar starts where the desktop expects it: on the bottom edge, at the target's own
+	 * height for this screen, and locked */
+	tb.dock = TB_DOCK_BOTTOM;
+	tb.locked = true;
+	tb.thickness = wm_taskbar_height();
 	status_text[0] = '\0';
 	banner[0] = '\0';
 }

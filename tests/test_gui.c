@@ -153,6 +153,40 @@ int main(void)
 	CHECK(wm_screen_width() == W && wm_screen_height() == H);
 	CHECK(wm_count() == 0);
 	CHECK(wm_focused() == NULL);
+
+	/* ---------- the taskbar's geometry table ---------- */
+	int tbx = 0, tby = 0, tbw = 0, tbh = 0;
+	wm_taskbar_rect(&tbx, &tby, &tbw, &tbh);
+	CHECK(wm_taskbar_dock() == WM_TASKBAR_BOTTOM);
+	CHECK(tbx == 0 && tbw == W && tbh == wm_taskbar_height());
+	CHECK(tby == H - tbh);                    /* the bar stands on the bottom edge */
+	int bar_h = tbh;
+	/* the thickness has a floor and a ceiling: one row of the target's bar, and half the screen */
+	wm_taskbar_set_thickness(1);
+	CHECK(wm_taskbar_thickness() >= 21 && wm_taskbar_thickness() < bar_h);
+	wm_taskbar_set_thickness(H * 2);
+	CHECK(wm_taskbar_thickness() == H / 2);
+	wm_taskbar_set_thickness(bar_h);
+	CHECK(wm_taskbar_thickness() == bar_h);
+	/* each dock puts the bar on its own edge, with the whole length of that edge */
+	wm_taskbar_set_dock(WM_TASKBAR_LEFT);
+	wm_taskbar_rect(&tbx, &tby, &tbw, &tbh);
+	CHECK(tbx == 0 && tby == 0 && tbw == bar_h && tbh == H);
+	wm_taskbar_set_dock(WM_TASKBAR_RIGHT);
+	wm_taskbar_rect(&tbx, &tby, &tbw, &tbh);
+	CHECK(tbx == W - bar_h && tbw == bar_h && tbh == H);
+	wm_taskbar_set_dock(WM_TASKBAR_TOP);
+	wm_taskbar_rect(&tbx, &tby, &tbw, &tbh);
+	CHECK(tby == 0 && tbw == W && tbh == bar_h);
+	/* an edge that does not exist is refused, not taken */
+	wm_taskbar_set_dock(9);
+	CHECK(wm_taskbar_dock() == WM_TASKBAR_TOP);
+	/* the lock is a flag, and it starts locked so the bar cannot be dragged tby accident */
+	CHECK(wm_taskbar_locked());
+	wm_taskbar_set_locked(false);
+	CHECK(!wm_taskbar_locked());
+	wm_taskbar_set_locked(true);
+	wm_taskbar_set_dock(WM_TASKBAR_BOTTOM);
 	struct wm_window *a = wm_open("one", 20, 30, 100, 80, 0, false);
 	CHECK(a != NULL);
 	CHECK(a->id == 1 && a->x == 20 && a->y == 30 && a->w == 100 && a->h == 80);
