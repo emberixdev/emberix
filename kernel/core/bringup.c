@@ -13,6 +13,7 @@
 #include "cup.h"
 #include "win32.h"
 #include "pe_load.h"
+#include "pe_file.h"
 #include "sched.h"
 #include "boot.h"
 #include "bringup.h"
@@ -1029,25 +1030,24 @@ bool bringup_drivers(void)
 				 * and say exactly what the loader made of it. */
 				if (got_http) {
 					int node = vfs_find("/Home/firefox.exe");
-					size_t isz = node >= 0 ? vfs_size(node) : 0;
-					uint8_t *img = isz ? kmalloc(isz) : NULL;
-					if (!img) {
-						kprintf("       exe: the installer is %u bytes and the heap"
-							" has no room\n", (unsigned)isz);
-					} else if (vfs_read(node, 0, img, isz) != isz) {
-						kprintf("       exe: the installer could not be read back\n");
-						kfree(img);
+					struct pe_file_info pi;
+					const char *perr = "";
+					/* The headers first, from the file, without holding the program. */
+					if (!pe_file_probe(node, &pi, &perr)) {
+						console_set_color(COL_WARN, COL_BG);
+						kprintf("       exe: the installer's headers were refused: %s\n",
+							perr);
+						console_set_color(COL_FG, COL_BG);
 					} else {
-						struct win32_result wr;
-						if (!win32_load(img, isz, &wr))
-							kprintf("       exe: firefox setup did not load: %s\n",
-								wr.failed);
-						else
-							OK("Net: firefox setup loaded: base %#llx, entry %#llx,"
-							   " %u imports, %u denied, %u relocations\n",
-							   (unsigned long long)wr.base,
-							   (unsigned long long)wr.entry, wr.imports,
-							   wr.denied, wr.relocations);
+						OK("Exe: %u bytes on disk, machine %#x, PE32 %s, %u sections,"
+						   " image %u bytes at %#llx, entry %#x, headers %u, align"
+						   " %u/%u\n",
+						   (unsigned)pi.file_size, (unsigned)pi.machine,
+						   pi.opt_magic == 0x10B ? "yes" : "no",
+						   (unsigned)pi.sections, (unsigned)pi.image_size,
+						   (unsigned long long)pi.image_base,
+						   (unsigned)pi.entry_rva, (unsigned)pi.headers_size,
+						   (unsigned)pi.section_align, (unsigned)pi.file_align);
 					}
 				}
 				kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
