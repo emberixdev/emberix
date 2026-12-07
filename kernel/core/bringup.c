@@ -674,6 +674,8 @@ extern const uint8_t builtin_testapi3[] __attribute__((weak));
 extern const size_t builtin_testapi3_size __attribute__((weak));
 extern const uint8_t builtin_testapi4[] __attribute__((weak));
 extern const size_t builtin_testapi4_size __attribute__((weak));
+extern const uint8_t builtin_testapi5[] __attribute__((weak));
+extern const size_t builtin_testapi5_size __attribute__((weak));
 
 /* The gate's test programs need the tree: api3 checks the current directory against the mounted
  * volume. So this runs after bringup_fs(), not with the Cup demo. */
@@ -688,14 +690,17 @@ static void gate_sites_probe(void)
 		const uint8_t *img;
 		const size_t *size;
 		const char *name;
-	} progs[3] = {
-		{ builtin_testapi2, &builtin_testapi2_size, "api2.exe" },
-		{ builtin_testapi3, &builtin_testapi3_size, "api3.exe" },
-		{ builtin_testapi4, &builtin_testapi4_size, "api4.exe" },
+		bool expect_fault;
+	} progs[4] = {
+		{ builtin_testapi2, &builtin_testapi2_size, "api2.exe", false },
+		{ builtin_testapi3, &builtin_testapi3_size, "api3.exe", false },
+		{ builtin_testapi4, &builtin_testapi4_size, "api4.exe", false },
+		/* this one is supposed to die: it writes to its own gate entry */
+		{ builtin_testapi5, &builtin_testapi5_size, "api5.exe", true },
 	};
 	if (!builtin_testapi2 || !builtin_testapi3)
 		return;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		if (!progs[i].img)
 			continue;
 		char why[96] = "";
@@ -712,6 +717,12 @@ static void gate_sites_probe(void)
 			progs[i].name, (int)cup_running(&exe_cup), (int)exe_reported);
 		if (!win32_exe_finished(&code, &faulted))
 			kprintf("[warn] gate probe: %s ended without a result\n", progs[i].name);
+		else if (progs[i].expect_fault && faulted)
+			kprintf("[ ok ] gate probe: %s could not write its own entry: the page fault "
+				"killed it, as it should\n", progs[i].name);
+		else if (progs[i].expect_fault)
+			kprintf("[fail] gate probe: %s was expected to fault on its own entry and "
+				"did not (exit %d)\n", progs[i].name, code);
 		else if (faulted || code != 0)
 			kprintf("[fail] gate probe: %s exited %d (%#x: check %u, saw %u)%s\n",
 				progs[i].name, code, (unsigned)code, (unsigned)(code & 0xFF),
