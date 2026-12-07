@@ -2,6 +2,7 @@
 #include <kernel.h>
 #include <emberix/layout.h>
 #include "win32.h"
+#include "msvcrt.h"
 #include "pe.h"
 #include "../gui/apps.h"
 #include "../gui/wm.h"
@@ -3682,6 +3683,14 @@ static unsigned gate_index(const char *dll, const char *name)
 	for (unsigned i = 0; i < BINDING_COUNT; i++)
 		if (!strcmp(bindings[i].dll, dll) && !strcmp(bindings[i].name, name))
 			return i + 1;
+	/* The C runtime keeps its own table, in its own range: the gate's table is numbered from 1
+	 * and BINDING_COUNT + 1 is the DispatchMessageW lookup, so a runtime that shared the
+	 * numbering would be a number that means two things. */
+	if (!strcmp(dll, "msvcrt.dll")) {
+		unsigned m = msvcrt_find(name);
+		if (m)
+			return MSVCRT_SEL_BASE + (m - 1);
+	}
 	return 0;
 }
 
@@ -4152,14 +4161,48 @@ void win32_gate_scratch(uint64_t va)
 	gate_scratch_va = va;
 }
 
+/* End the program from inside a call, the way ExitProcess does: the same recorded exit code and
+ * the same exit function, so `exit` and `ExitProcess` cannot drift apart. */
+uint64_t w32_end_program(uint64_t code)
+{
+	last_run.exit_code = (int)code;
+	last_run.ran = true;
+	if (gate_exit_fn)
+		gate_exit_fn((int)code);
+	return 0;
+}
+
+/* The two directions of a copy through a Cup's tables, for modules that need to move a program's
+ * bytes but must not follow a program's pointer. One rule, in one place. */
+bool w32_user_copy_in(void *dst, uint64_t va, size_t n)
+{
+	const uint8_t *p = img_at_n(va, n);
+	if (!p || !dst)
+		return false;
+	memcpy(dst, p, n);
+	return true;
+}
+
+bool w32_user_copy_out(uint64_t va, const void *src, size_t n)
+{
+	return src && img_put_n(va, src, n);
+}
+
 /* One call from a stub. sel is the stub's index; a0..a3 are rcx, rdx, r8, r9; sp points at the
  * program's return address, so its fifth argument is at sp + 40 (return address, then 32 bytes of
  * shadow space). */
 uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
 		       uint64_t sp)
 {
-	if (!gate_ok || sel == 0 || sel > BINDING_COUNT + 1)
+	if (!gate_ok || sel == 0 || (sel > BINDING_COUNT + 1 && sel < MSVCRT_SEL_BASE))
 		return 0;
+	if (sel >= MSVCRT_SEL_BASE) {
+		uint64_t (*fn)(void) = msvcrt_fn(sel - MSVCRT_SEL_BASE);
+		if (!fn)
+			return 0;
+		typedef uint64_t (*fn4)(uint64_t, uint64_t, uint64_t, uint64_t) __attribute__((ms_abi));
+		return ((fn4)(uintptr_t)fn)(a0, a1, a2, a3);
+	}
 	if (sel == BINDING_COUNT + 1) {
 		/* DispatchMessageW's lookup: the window procedure for a window handle */
 		struct win32_window *sw = win_by_hwnd(a0);

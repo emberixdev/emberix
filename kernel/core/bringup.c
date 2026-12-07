@@ -13,6 +13,7 @@
 #include "../arch/x86_64/syscall.h"
 #include "cup.h"
 #include "win32.h"
+#include "msvcrt.h"
 #include "pe_load.h"
 #include "pe_file.h"
 #include "sched.h"
@@ -582,6 +583,10 @@ void bringup_cup(void)
 	/* Which of the gate's converted pointer sites this boot actually reached. A site at zero
 	 * has not been exercised, whatever the code says. */
 	win32_gate_sites_print();
+	/* And the C runtime's table: what the gate serves, and what it refuses with the reason.
+	 * Printed on every boot, not only when a program imports it, because a refusal is a
+	 * statement about this system and not about one program. */
+	msvcrt_print_decisions();
 #endif
 }
 

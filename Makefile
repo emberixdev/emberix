@@ -576,7 +576,7 @@ DRV_SRC := $(K)/drivers/drvmgr.c $(K)/drivers/inf.c $(K)/drivers/display.c \
 SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/controls.c $(K)/gui/smoke.c $(K)/drivers/netstack.c $(K)/drivers/pcm.c $(K)/gpu/gl.c $(K)/gpu/glapi.c $(K)/gui/glapp.c $(K)/gui/vkapp.c $(K)/gpu/vk.c $(K)/gui/apps.c $(K)/gui/shell.c $(K)/gui/wm.c $(K)/gui/draw.c \
   $(K)/gui/cinderapp.c $(K)/gui/ember.c $(K)/cinder/vm.c $(K)/cinder/builtins.c $(B)/gen/cinder_apps_builtin.c \
   $(K)/gui/mouse.c $(K)/gui/startmenu.c $(K)/gui/pointer.c $(K)/gui/vmmouse.c \
-  $(K)/core/win32.c \
+  $(K)/core/win32.c $(K)/core/msvcrt.c \
   $(K)/gui/games.c \
   $(K)/gui/theme.c $(K)/gui/kbd.c $(DRV_SRC) $(K)/block/part.c \
   $(K)/console/font8x16.c $(K)/fs/vfs.c $(K)/core/ntver.c $(K)/core/pe.c $(K)/core/dll.c $(K)/core/personality.c \
