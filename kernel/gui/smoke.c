@@ -12,6 +12,7 @@
 #include "wm.h"
 #include "../fs/vfs.h"
 #include "../console/fbcon.h"
+#include "../mm/heap.h"
 #include "../cinder/cinder.h"
 #include "../core/win32.h"
 #include "../core/personality.h"
@@ -674,6 +675,61 @@ static void check_console(struct smoke_report *r)
 #endif
 }
 
+/* The cell store is allocated once and owned by one place. A boot that takes and releases the
+ * console a hundred times must end with the heap it started with, and the free path has to
+ * actually return the memory rather than pretend to. */
+static void check_console_store(struct smoke_report *r)
+{
+#ifdef HOST_TEST
+	add(r, "cell-store", SMOKE_UNSUPPORTED, "needs the kernel build: no cell store");
+#else
+	const struct spark_gui_ops *g = spark_gui;
+	if (!g || !g->console || !g->console_write || !g->console_release) {
+		add(r, "cell-store", SMOKE_UNSUPPORTED, "this build has no window manager");
+		return;
+	}
+	static const char desc[] = "title=Console cycle\nsummary=one cell store, taken and given back\n";
+	size_t bytes = fbcon_store_bytes();
+	struct heap_stats a, b;
+	heap_get_stats(&a);                        /* the baseline is with the store in hand */
+	unsigned cycles = 0;
+	for (unsigned i = 0; i < 100; i++) {
+		int64_t h = g->console(910, 0, 0, desc);
+		if (h <= 0 || !g->console_write(h, "cycle\n") || !g->console_release(h))
+			break;
+		cycles++;
+	}
+	heap_get_stats(&b);
+	/* The free path, exercised for real: give the store back, then take it again the way the
+	 * console does, and end with the same size it started with. */
+	fbcon_store_release();
+	bool freed = fbcon_store_bytes() == 0;
+	fbcon_paint();                              /* the console takes it again by painting */
+	size_t after = fbcon_store_bytes();
+	/* One allocation, so the pages it costs are the pages the whole run costs: allocs minus
+	 * frees is the live count, and it has to be the same before and after the cycles. */
+	bool same_pages = a.large_pages == b.large_pages && a.slab_pages == b.slab_pages;
+	bool same_live = (b.allocs - b.frees) == (a.allocs - a.frees);
+	bool steady = freed && cycles == 100 && after == bytes && bytes != 0 && same_pages &&
+		      same_live && heap_check();
+	if (steady)
+		add(r, "cell-store", SMOKE_PASS,
+		    "%u B store, freed and retaken, 100 cycles, heap unchanged: large %llu slab "
+		    "%llu live %llu",
+		    (unsigned)after, (unsigned long long)b.large_pages,
+		    (unsigned long long)b.slab_pages, (unsigned long long)(b.allocs - b.frees));
+	else
+		add(r, "cell-store", SMOKE_FAIL,
+		    "store %u -> %u bytes, freed %s, %u cycles, large %llu -> %llu, slab %llu -> %llu, "
+		    "live %lld -> %lld, heap %s",
+		    (unsigned)bytes, (unsigned)after, freed ? "ok" : "NOT FREED", cycles,
+		    (unsigned long long)a.large_pages, (unsigned long long)b.large_pages,
+		    (unsigned long long)a.slab_pages, (unsigned long long)b.slab_pages,
+		    (long long)(a.allocs - a.frees), (long long)(b.allocs - b.frees),
+		    heap_check() ? "ok" : "BROKEN");
+#endif
+}
+
 void smoke_run(struct smoke_report *r)
 {
 	memset(r, 0, sizeof(*r));
@@ -686,6 +742,7 @@ void smoke_run(struct smoke_report *r)
 	check_net_audio(r);
 	check_storage(r);
 	check_console(r);
+	check_console_store(r);
 	check_ring3(r);
 	check_kill(r);
 	ksnprintf(r->summary, sizeof(r->summary),

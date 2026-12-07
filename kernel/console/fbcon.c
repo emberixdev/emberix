@@ -67,6 +67,20 @@ static bool cells_reserve(uint32_t cols, uint32_t rows)
 	return true;
 }
 
+/* The cell store is the console's for the life of the boot: it is what a repaint reads, so
+ * dropping it while the shell still owns text on the screen would make the next paint draw an
+ * empty grid. It is allocated once, here, and this is the only place that frees it. */
+void fbcon_store_release(void)
+{
+	if (cells) {
+		kfree(cells);
+		cells = NULL;
+		cells_cap = 0;
+	}
+}
+
+size_t fbcon_store_bytes(void) { return (size_t)cells_cap * sizeof(uint16_t); }
+
 /* The colour id for the colours the console is drawing with now, added to the palette the first
  * time it is seen. A cell stores the id, so a repaint needs no colour state of its own. */
 static unsigned pal_use(void)
