@@ -168,6 +168,13 @@ ICONS = {
     "warning.png": (icon_warning, 16),
     "mark16.png": (icon_mark, 16),
     "mark32.png": (icon_mark, 32),
+    "folder24.png": (icon_folder, 24),
+    "file24.png": (icon_file, 24),
+    "picture24.png": (icon_picture, 24),
+    "program24.png": (icon_program, 24),
+    "library24.png": (icon_library, 24),
+    "warning24.png": (icon_warning, 24),
+    "mark24.png": (icon_mark, 24),
     "volume.png": (icon_volume, 16),
     "network.png": (icon_network, 16),
 }

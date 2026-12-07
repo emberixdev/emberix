@@ -32,6 +32,9 @@ enum gui_icon {
 unsigned icons_init(void);
 /* The decoded icon, or an empty image (px == NULL) when it is not there. */
 const struct image *icon_image(enum gui_icon icon);
+/* The icon drawn natively at `size` px: the menu's 24 px art where the set has it, and the
+ * 16 px art otherwise. Never a scaled bitmap when a real one exists. */
+const struct image *icon_image_at(enum gui_icon icon, int size);
 /* Where the set came from: "file" (/System/icons.icx), "builtin" (the kernel's own copy) or
  * "none". And, in one short phrase, what happened, for the status line and the log. */
 const char *icons_source(void);

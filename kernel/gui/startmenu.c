@@ -369,7 +369,7 @@ static void menu_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 			gui_round_rect(s, bx + 2, by + 1, bw - 4, bh - 2, 3, SM_HOVER_FILL,
 				       SM_HOVER_EDGE, 255, GUI_CORNER_ALL);
 		int tx = bx + pad;
-		const struct image *ic = icon_image(r->icon);
+		const struct image *ic = icon_image_at(r->icon, icon);
 		if (!footer && ic && ic->px) {
 			gui_blit_image(s, ic, tx, by + (bh - icon) / 2, icon, icon);
 			tx += icon + 8;

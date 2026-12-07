@@ -21,6 +21,10 @@ import sys
 # the order is the enum in kernel/gui/icons.h: the id is the enum value
 ICONS = ["folder", "file", "picture", "program", "library", "warning", "mark16", "mark32",
          "volume", "network"]
+# The same drawings at 24 px, for the menu, where a 16 px bitmap scaled up looks blocky. They
+# carry ids from 100 so one pack holds both sizes and the kernel picks the one it is drawing.
+ICONS24 = ["folder24", "file24", "picture24", "program24", "library24", "warning24", "mark24"]
+ICON24_ID_BASE = 100
 MAGIC = b"EICX"
 VERSION = 1
 
@@ -30,15 +34,22 @@ def main():
         sys.exit("usage: mkiconpack.py ICONDIR OUT.icx")
     d, out = sys.argv[1], sys.argv[2]
     blobs = []
-    for name in ICONS:
+    ids = []
+    for i, name in enumerate(ICONS):
         path = os.path.join(d, name + ".png")
         with open(path, "rb") as f:
             blobs.append(f.read())
+        ids.append(i)
+    for i, name in enumerate(ICONS24):
+        path = os.path.join(d, name + ".png")
+        with open(path, "rb") as f:
+            blobs.append(f.read())
+        ids.append(ICON24_ID_BASE + i)
     head = len(MAGIC) + 4 + 12 * len(blobs)
     off = head
     entries = []
     for i, b in enumerate(blobs):
-        entries.append(struct.pack("<HHII", i, 0, off, len(b)))
+        entries.append(struct.pack("<HHII", ids[i], 0, off, len(b)))
         off += len(b)
     with open(out, "wb") as f:
         f.write(MAGIC)

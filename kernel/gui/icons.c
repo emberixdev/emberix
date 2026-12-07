@@ -27,10 +27,17 @@ extern const size_t builtin_img_icons_icx_size;
 #define ICON_PACK_MAX_ICONS 32
 #define ICON_SMALL_PX (16 * 16)
 #define ICON_LARGE_PX (32 * 32)
+#define ICON_MENU_PX (24 * 24)
+/* The 24 px set rides in the same pack under ids from 100, in this order; the order matches
+ * tools/mkiconpack.py's ICONS24 list. */
+#define ICON24_ID_BASE 100u
+#define ICON24_COUNT 7
 
 static uint32_t pool_small[8][ICON_SMALL_PX];
 static uint32_t pool_mark[ICON_SMALL_PX];
 static uint32_t pool_mark_large[ICON_LARGE_PX];
+static uint32_t pool_24[ICON24_COUNT][ICON_MENU_PX];
+static struct image icons24[ICON24_COUNT];
 static struct image icons[ICON_COUNT];
 static const char *pack_from = "none";
 static const char *pack_why = "not read yet";
@@ -147,6 +154,8 @@ unsigned icons_init(void)
 	const uint8_t *pack = pack_pick(&pack_len);
 	for (unsigned i = 0; i < ICON_COUNT; i++)
 		memset(&icons[i], 0, sizeof(icons[i]));
+	for (unsigned i = 0; i < ICON24_COUNT; i++)
+		memset(&icons24[i], 0, sizeof(icons24[i]));
 	if (!pack)
 		return 0;
 	unsigned ok = 0;
@@ -158,6 +167,14 @@ unsigned icons_init(void)
 		if (img_decode(blob, len, &icons[i], slots[i].pool, slots[i].pool_px) == IMG_OK)
 			ok++;
 	}
+	for (unsigned i = 0; i < ICON24_COUNT; i++) {
+		const uint8_t *blob = NULL;
+		size_t len = 0;
+		if (!pack_find(pack, pack_len, ICON24_ID_BASE + i, &blob, &len))
+			continue;
+		if (img_decode(blob, len, &icons24[i], pool_24[i], ICON_MENU_PX) == IMG_OK)
+			ok++;
+	}
 	return ok;
 }
 
@@ -167,6 +184,21 @@ const struct image *icon_image(enum gui_icon icon)
 	if ((unsigned)icon >= (unsigned)ICON_COUNT)
 		return &empty;
 	return &icons[icon];
+}
+
+/* The icons the pack carries at 24 px, in the pack's order. */
+static const enum gui_icon icons24_map[ICON24_COUNT] = {
+	ICON_FOLDER, ICON_FILE, ICON_PICTURE, ICON_PROGRAM, ICON_LIBRARY, ICON_WARNING, ICON_MARK,
+};
+
+const struct image *icon_image_at(enum gui_icon icon, int size)
+{
+	if (size >= 20 && size <= 32) {
+		for (unsigned i = 0; i < ICON24_COUNT; i++)
+			if (icons24_map[i] == icon && icons24[i].px)
+				return &icons24[i];
+	}
+	return icon_image(icon);
 }
 
 const char *icons_source(void)
