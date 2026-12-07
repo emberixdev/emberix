@@ -13,8 +13,9 @@ against:
 | kernel32.dll | `core/lua/dll/kernel32.lua` | every program imports it: files, memory, processes, strings |
 | user32.dll | `core/lua/dll/user32.lua` | every program with a window imports it |
 
-gdi32 belongs here too as soon as anything draws through it; it is not written yet, and saying
-it is core while it does not exist would be a claim the tree cannot back.
+gdi32 is core and unbuilt: it is the foundation for anything that draws, not a wrapper and not a
+convenience, so it joins the table above the day it exists. Until then this doc says it is core
+rather than listing it somewhere it does not belong.
 
 Adding to this table is a decision, not a step: a DLL belongs here only when programs we let
 through import from it directly, and only when it is the floor rather than a convenience.
@@ -38,8 +39,7 @@ Proposed tier-2 list for review before anything is built:
 | comctl32.dll | controls: list views, tree views, progress bars, the common dialogs |
 | shell32.dll | shell services: file operations, known folders, the recycle bin |
 | ole32.dll | COM entry points, which most installers touch at startup |
-| advapi32.dll | registry and service APIs; needed before the registry work lands |
-| gdi32.dll | if it is not promoted to tier 1 when we implement it |
+| advapi32.dll | registry and service APIs; belongs to the registry job, not this one, because it is the face of the registry and security APIs and has nothing to stand on until the registry exists |
 
 A user is free to replace any of ours with Microsoft's real DLL. That is their choice and it
 has to work: nothing in the system may depend on ours being the copy that is loaded.

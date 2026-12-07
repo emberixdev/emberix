@@ -25,11 +25,14 @@ enum gui_icon {
 	ICON_MARK_LARGE,  /* 32x32: the desktop */
 	ICON_VOLUME,      /* 16x16: the notification area's volume */
 	ICON_NETWORK,     /* 16x16: the notification area's network */
+	ICON_MINE,        /* 24x24: Minesweeper, only drawn at menu size */
+	ICON_SNAKE,       /* 24x24: Snake */
+	ICON_LIGHT,       /* 24x24: Lights Out */
 	ICON_COUNT
 };
 
 /* The 24 px set: the same drawings, rendered at the size the menu uses them. */
-#define ICON24_COUNT 7
+#define ICON24_COUNT 10
 
 /* How many blobs a pack carries: the enum's icons, then the 24 px set the menu draws with. */
 #define ICON_PACK_ENTRIES (ICON_COUNT + ICON24_COUNT)

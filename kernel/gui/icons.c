@@ -32,7 +32,7 @@ extern const size_t builtin_img_icons_icx_size;
  * tools/mkiconpack.py's ICONS24 list. */
 #define ICON24_ID_BASE 100u
 
-static uint32_t pool_small[8][ICON_SMALL_PX];
+static uint32_t pool_small[11][ICON_SMALL_PX];
 static uint32_t pool_mark[ICON_SMALL_PX];
 static uint32_t pool_mark_large[ICON_LARGE_PX];
 static uint32_t pool_24[ICON24_COUNT][ICON_MENU_PX];
@@ -52,6 +52,8 @@ static const struct icon_slot slots[ICON_COUNT] = {
 	{ pool_small[4], ICON_SMALL_PX },  { pool_small[5], ICON_SMALL_PX },
 	{ pool_mark, ICON_SMALL_PX },      { pool_mark_large, ICON_LARGE_PX },
 	{ pool_small[6], ICON_SMALL_PX },  { pool_small[7], ICON_SMALL_PX },
+	{ pool_small[8], ICON_SMALL_PX },  { pool_small[9], ICON_SMALL_PX },
+	{ pool_small[10], ICON_SMALL_PX },
 };
 
 static uint16_t rd16(const uint8_t *p)
@@ -188,6 +190,7 @@ const struct image *icon_image(enum gui_icon icon)
 /* The icons the pack carries at 24 px, in the pack's order. */
 static const enum gui_icon icons24_map[ICON24_COUNT] = {
 	ICON_FOLDER, ICON_FILE, ICON_PICTURE, ICON_PROGRAM, ICON_LIBRARY, ICON_WARNING, ICON_MARK,
+	ICON_MINE, ICON_SNAKE, ICON_LIGHT,
 };
 
 const struct image *icon_image_at(enum gui_icon icon, int size)

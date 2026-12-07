@@ -57,9 +57,9 @@ int menu_setting(const char *name, int fallback)
 const struct menu_entry menu_entries[] = {
 	/* the left pane: our programs, most used first, then All Programs at the bottom */
 	{ "Hearth Shell", "the command line", ICON_MARK, MENU_SHELL, MENU_E_LEFT | MENU_E_TWOLINE },
-	{ "Minesweeper", NULL, ICON_PROGRAM, MENU_MINES, MENU_E_LEFT },
-	{ "Snake", NULL, ICON_PROGRAM, MENU_SNAKE, MENU_E_LEFT },
-	{ "Lights Out", NULL, ICON_PROGRAM, MENU_LIGHTS, MENU_E_LEFT },
+	{ "Minesweeper", NULL, ICON_MINE, MENU_MINES, MENU_E_LEFT },
+	{ "Snake", NULL, ICON_SNAKE, MENU_SNAKE, MENU_E_LEFT },
+	{ "Lights Out", NULL, ICON_LIGHT, MENU_LIGHTS, MENU_E_LEFT },
 	{ "All Programs", NULL, ICON_PROGRAM, MENU_ALLPROGRAMS,
 	  MENU_E_LEFT | MENU_E_BOLD | MENU_E_ARROW },
 

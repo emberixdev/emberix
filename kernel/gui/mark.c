@@ -405,3 +405,35 @@ const char *mark_word(struct surface *s, int x, int y, int scale, int max_width,
 	mark_label(s, x, y, scale, form, ink, shadow);
 	return form;
 }
+/* The spark as a shape rather than a mask: two rhombi crossed at the middle, sampled 4x4 per
+ * pixel so the points stay sharp at any size. The mask is the drawing the user chose and it
+ * stays exact at the sizes it was drawn for; this is only for the size where a 16 px mask would
+ * have to be tripled to exist. */
+void mark_draw_star(struct surface *s, int x, int y, int size, uint32_t colour)
+{
+	if (!s || size <= 0)
+		return;
+	const int half = size / 2;
+	const int thin = size / 9 > 0 ? size / 9 : 1;
+	for (int py = 0; py < size; py++) {
+		for (int px = 0; px < size; px++) {
+			unsigned hits = 0;
+			for (int sy = 0; sy < 4; sy++) {
+				for (int sx = 0; sx < 4; sx++) {
+					/* sample at the centre of the sub-cell, in half-size units */
+					int dx = (px * 4 + sx) * 2 - size * 4 + 4;
+					int dy = (py * 4 + sy) * 2 - size * 4 + 4;
+					int ax = dx < 0 ? -dx : dx;
+					int ay = dy < 0 ? -dy : dy;
+					bool tall = ax / (thin * 4 / 2 + 1) + ay / (half * 4) <= 1;
+					bool wide = ay / (thin * 4 / 2 + 1) + ax / (half * 4) <= 1;
+					if (tall || wide)
+						hits++;
+				}
+			}
+			if (hits)
+				gui_blend_rect(s, x + px, y + py, 1, 1, colour,
+					       (unsigned)(hits * 255 / 16));
+		}
+	}
+}

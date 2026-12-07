@@ -159,6 +159,47 @@ def icon_network(px):
     return img
 
 
+
+def icon_mine(px):
+    img, d = canvas(px)
+    m = px * S // 16
+    # a mine: a dark ball with eight spikes and a light catch on the upper left
+    for dx, dy in ((-7, 0), (7, 0), (0, -7), (0, 7), (-5, -5), (5, 5), (-5, 5), (5, -5)):
+        d.line([(8 * m, 8 * m), ((8 + dx) * m, (8 + dy) * m)], fill=(28, 32, 40, 255),
+               width=max(m // 2, 1))
+    d.ellipse((3 * m, 3 * m, 13 * m, 13 * m), fill=(54, 62, 76, 255),
+              outline=(18, 22, 28, 255))
+    d.ellipse((5 * m, 5 * m, 9 * m, 8 * m), fill=(150, 162, 178, 255))
+    return img
+
+
+def icon_snake(px):
+    img, d = canvas(px)
+    m = px * S // 16
+    # a coiled body: three turns of a thick line, the head at the top with an eye
+    d.arc((2 * m, 4 * m, 14 * m, 15 * m), 200, 520, fill=(74, 150, 62, 255), width=3 * m // 2)
+    d.arc((4 * m, 7 * m, 12 * m, 13 * m), 20, 340, fill=(96, 176, 78, 255), width=m)
+    d.ellipse((3 * m, 2 * m, 9 * m, 8 * m), fill=(96, 176, 78, 255),
+              outline=(52, 108, 44, 255))
+    d.ellipse((4 * m, 3 * m, 6 * m, 5 * m), fill=(250, 250, 250, 255))
+    d.ellipse((4 * m + S, 4 * m, 5 * m + S, 5 * m), fill=(24, 28, 24, 255))
+    return img
+
+
+def icon_light(px):
+    img, d = canvas(px)
+    m = px * S // 16
+    # a bulb: the glass lit, the base dark, and a glow inside the glass
+    d.ellipse((4 * m, 1 * m, 12 * m, 10 * m), fill=(250, 214, 96, 255),
+              outline=(150, 116, 24, 255))
+    d.ellipse((6 * m, 3 * m, 10 * m, 7 * m), fill=(255, 246, 200, 255))
+    rounded(d, (6 * m, 10 * m, 10 * m, 14 * m), m, fill=(176, 180, 188, 255),
+            outline=(96, 100, 108, 255))
+    d.line([(6 * m, 11 * m), (10 * m, 11 * m)], fill=(96, 100, 108, 255), width=max(S // 2, 1))
+    d.line([(6 * m, 13 * m), (10 * m, 13 * m)], fill=(96, 100, 108, 255), width=max(S // 2, 1))
+    return img
+
+
 ICONS = {
     "folder.png": (icon_folder, 16),
     "file.png": (icon_file, 16),
@@ -175,6 +216,12 @@ ICONS = {
     "library24.png": (icon_library, 24),
     "warning24.png": (icon_warning, 24),
     "mark24.png": (icon_mark, 24),
+    "mine24.png": (icon_mine, 24),
+    "snake24.png": (icon_snake, 24),
+    "light24.png": (icon_light, 24),
+    "mine.png": (icon_mine, 16),
+    "snake.png": (icon_snake, 16),
+    "light.png": (icon_light, 16),
     "volume.png": (icon_volume, 16),
     "network.png": (icon_network, 16),
 }

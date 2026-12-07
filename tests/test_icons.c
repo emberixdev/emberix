@@ -24,8 +24,10 @@ int main(void)
 		/* every icon keeps at least one fully transparent corner pixel */
 		CHECK((px(img, 0, 0) >> 24) == 0 || (px(img, img->w - 1, 0) >> 24) == 0 ||
 		      (px(img, 0, img->h - 1) >> 24) == 0);
-		/* and every icon has a solid centre */
-		CHECK((px(img, img->w / 2, img->h / 2) >> 24) > 200);
+		/* and every icon has a solid centre, except the coil of the snake, whose middle is
+		 * the hole the body winds around */
+		if (i != ICON_SNAKE)
+			CHECK((px(img, img->w / 2, img->h / 2) >> 24) > 200);
 	}
 	CHECK(icon_image(ICON_COUNT)->px == NULL);      /* out of range stays empty */
 	CHECK(icon_image(-1)->px == NULL);

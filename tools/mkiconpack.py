@@ -20,10 +20,11 @@ import sys
 
 # the order is the enum in kernel/gui/icons.h: the id is the enum value
 ICONS = ["folder", "file", "picture", "program", "library", "warning", "mark16", "mark32",
-         "volume", "network"]
+         "volume", "network", "mine", "snake", "light"]
 # The same drawings at 24 px, for the menu, where a 16 px bitmap scaled up looks blocky. They
 # carry ids from 100 so one pack holds both sizes and the kernel picks the one it is drawing.
-ICONS24 = ["folder24", "file24", "picture24", "program24", "library24", "warning24", "mark24"]
+ICONS24 = ["folder24", "file24", "picture24", "program24", "library24", "warning24", "mark24",
+           "mine24", "snake24", "light24"]
 ICON24_ID_BASE = 100
 MAGIC = b"EICX"
 VERSION = 1

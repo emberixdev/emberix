@@ -32,6 +32,9 @@ void mark_draw_wave(struct surface *s, int x, int y, int size, const struct mark
  * mask is scaled nearest-neighbour, never resampled, so 16 px is the mask exactly and a larger
  * size keeps hard edges. */
 void mark_draw_spark(struct surface *s, int x, int y, int size);
+/* The same spark as a vector: two crossed tapered diamonds, so a large size is clean instead of
+ * a 16 px mask upsampled. For the header's picture slot, not for the small sizes. */
+void mark_draw_star(struct surface *s, int x, int y, int size, uint32_t colour);
 
 /* The mark on a rounded plate of one colour, for a background the mark cannot rely on. */
 void mark_draw_badge_wave(struct surface *s, int x, int y, int size, const struct mark_ink *ink,
