@@ -75,6 +75,16 @@ static bool resolve_mac(struct netif *n, uint32_t ip, uint8_t mac[6], uint32_t w
 	return false;
 }
 
+/* Who has to answer the ARP: the destination itself when it is on our subnet, and the router when
+ * it is not. A card that ARPs for a host on the far side of the gateway waits forever - the gateway
+ * is the only machine on the wire that can answer. */
+static uint32_t next_hop(struct netif *n, uint32_t dst)
+{
+	if (n->have_ip && n->mask && (dst & n->mask) != (n->ip & n->mask))
+		return n->router ? n->router : dst;
+	return dst;
+}
+
 static void udp_send(struct netif *n, uint32_t dst, uint16_t sport, uint16_t dport,
 		     const uint8_t *payload, size_t plen)
 {
@@ -83,7 +93,7 @@ static void udp_send(struct netif *n, uint32_t dst, uint16_t sport, uint16_t dpo
 	bool bcast = dst == 0xFFFFFFFFu;
 	if (bcast) {
 		memset(dmac, 0xFF, 6);
-	} else if (!net_arp_lookup(&n->arp, dst, dmac, n->now)) {
+	} else if (!net_arp_lookup(&n->arp, next_hop(n, dst), dmac, n->now)) {
 		set_err(n, "no ARP answer for the destination");
 		return;
 	}
@@ -274,7 +284,7 @@ bool netif_get(struct netif *n, uint32_t ip, const char *host, const char *path,
 	struct http_resp hr;
 	http_reset(&hr);
 	uint8_t dmac[6];
-	if (!resolve_mac(n, ip, dmac, 500))
+	if (!resolve_mac(n, next_hop(n, ip), dmac, 500))
 		return false;
 	uint32_t iss = 0x10000u + (n->id++ & 0xFFFF);
 	tcp_connect(&n->tcp, ip, 80, 40000, iss);

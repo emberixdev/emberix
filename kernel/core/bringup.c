@@ -25,6 +25,7 @@
 #include "../drivers/net.h"
 #include "../drivers/netstack.h"
 #include "../drivers/netif.h"
+#include "../drivers/netwget.h"
 #include "../time/eclock.h"
 #include "../drivers/ata.h"
 #include "../console/fbcon.h"
@@ -1002,6 +1003,33 @@ bool bringup_drivers(void)
 				   ip4(ni.ip, a, sizeof a), ip4(ni.mask, mk, sizeof mk),
 				   ip4(ni.router, gw, sizeof gw), ip4(ni.dns, dn, sizeof dn),
 				   ip4(ni.dhcp.lease.server, sv, sizeof sv));
+				net_set_my_ip(ni.ip);
+				OK("Net: this machine's address is %s, from the lease\n",
+				   ip4(net_my_ip(), a, sizeof a));
+				/* HTTP, proved the only way that counts: the digest of what landed on
+				 * the disk, to be compared with the same page hashed on the host. */
+				char md5[33], werr[96];
+				size_t wbytes = 0;
+				if (wget_to_file(&ni, "http://example.com/", "/Home/boot-http.html",
+						 md5, &wbytes, werr, sizeof werr, net_ms() + 8000u))
+					OK("Net: HTTP GET http://example.com/ -> %u bytes on disk, md5 %s\n",
+					   (unsigned)wbytes, md5);
+				else {
+					console_set_color(COL_WARN, COL_BG);
+					kprintf("       net: HTTP GET failed: %s\n", werr);
+					console_set_color(COL_FG, COL_BG);
+				}
+				/* A name, resolved through the server the lease named, with its own
+				 * failure line: a name that will not resolve must answer, not hang. */
+				uint32_t name_ip = 0;
+				if (netif_resolve(&ni, "example.com", net_ms() + 3000u, &name_ip))
+					OK("Net: DNS example.com is %s\n", ip4(name_ip, a, sizeof a));
+				else {
+					console_set_color(COL_WARN, COL_BG);
+					kprintf("       net: DNS example.com did not resolve within"
+						" 3000 ms (%s)\n", ni.last_error);
+					console_set_color(COL_FG, COL_BG);
+				}
 			} else {
 				console_set_color(COL_WARN, COL_BG);
 				kprintf("       net: no DHCP answer within 3000 ms (%s); falling back to"

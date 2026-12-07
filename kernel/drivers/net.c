@@ -173,6 +173,19 @@ const uint8_t *net_dummy_page(void)
 #endif
 }
 
+static uint32_t net_ip = 0x0A00020Fu;    /* 10.0.2.15: the fixed address until a lease arrives */
+
+uint32_t net_my_ip(void)
+{
+	return net_ip;
+}
+
+void net_set_my_ip(uint32_t ip)
+{
+	if (ip)
+		net_ip = ip;
+}
+
 bool net_card_state(struct net_card_state *s)
 {
 	if (!s)

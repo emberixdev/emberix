@@ -1136,7 +1136,7 @@ static void cmd_ping(const char *target)
 	}
 	struct net_ping_result r;
 	static const uint8_t mymac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
-	if (net_ping(l, mymac, 0x0A00020Fu, ip, 2000, &r))
+	if (net_ping(l, mymac, net_my_ip(), ip, 2000, &r))
 		outf("ping %s: reply after %u polls", target, r.polls);
 	else
 		outf("ping %s: %s", target, r.why);

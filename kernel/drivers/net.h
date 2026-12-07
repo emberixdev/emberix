@@ -80,6 +80,11 @@ bool net_irq_switch(unsigned line, bool on);
 /* Called from the interrupt dispatcher for NET_IRQ_VECTOR. */
 void net_irq_handle(void);
 
+/* The address this machine uses: the lease once DHCP has answered, and the fixed 10.0.2.15 until
+ * then. One place, so no caller can keep using a number the lease has replaced. */
+uint32_t net_my_ip(void);
+void net_set_my_ip(uint32_t ip);
+
 /* What the last net_start() decided, in words the shell can print as it stands. */
 const char *net_note(void);
 /* What the card has actually done, for a log line that cannot hide a silent failure: link state,
