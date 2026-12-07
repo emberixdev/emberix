@@ -484,16 +484,33 @@ void startmenu_open(void)
 	}
 	menu_build();
 	const int w = menu_setting("menu.width", 380);
-	const int bar = wm_taskbar_height();
 	const int screen_h = wm_screen_height();
-	int limit = screen_h - bar;
+	const int screen_w = wm_screen_width();
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	wm_taskbar_rect(&bx, &by, &bw, &bh);
+	bool side = bw < screen_w;         /* a bar docked to the left or the right */
+	int limit = screen_h - (side ? 0 : bh);
 	int h = menu_natural_height(w);
 	if (h > limit)
 		h = limit;
 	if (h < 80)
 		return;
+	/* The menu opens away from the edge the bar is on and stays on the screen: at the bottom it
+	 * stands on the bar, at the top it hangs from it, and at a side it opens into the desktop,
+	 * bottom-aligned to the bar. */
+	int mx = 0, my = limit - h;
+	if (side) {
+		mx = (bx == 0) ? bw : bx - w;
+		my = screen_h - h;
+		if (mx < 0)
+			mx = 0;
+		if (mx + w > screen_w)
+			mx = screen_w - w;
+	} else if (by == 0) {
+		my = bh;
+	}
 	int was_focused = wm_focused() ? wm_focused()->id : 0;
-	struct wm_window *win = wm_open("Start", 0, limit - h, w, h, 0, true);
+	struct wm_window *win = wm_open("Start", mx, my, w, h, 0, true);
 	if (!win)
 		return;
 	wm_set_overlay(win, true);

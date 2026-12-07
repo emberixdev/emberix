@@ -1824,6 +1824,92 @@ static int start_button_width(void)
 	return uu(96);                  /* the target's start button, in its own units */
 }
 
+static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw);
+
+/* ---------- the bar's parts, wherever it is docked ----------
+ * The drawing and the hit tests both ask these, so moving the bar to another edge cannot leave
+ * a button behind: a rect is computed once, from the table, and used by both. */
+
+static bool tb_is_vertical(void)
+{
+	return tb.dock == TB_DOCK_LEFT || tb.dock == TB_DOCK_RIGHT;
+}
+
+/* How much of a vertical bar's length the tray and the clock take: the icons stacked, the clock
+ * under them, and the padding above and below. */
+static int tb_tray_span(void)
+{
+	unsigned n = wm_tray_count();
+	int span = 2 * uu(4);
+	if (n)
+		span += (int)n * tray_icon_w() + (int)(n - 1) * uu(2);
+	if (clock_text[0])
+		span += font_ui.line_height;
+	return span;
+}
+
+/* The start button. On a horizontal bar it is the target's pill at the bar's near end; on a
+ * vertical one it is the square at the top with the mark centred, because a bar that narrow has
+ * no room for a label. */
+static void tb_start_rect(int w, int h, int *x, int *y, int *rw, int *rh)
+{
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	tb_rect(w, h, &bx, &by, &bw, &bh);
+	if (!tb_is_vertical()) {
+		*x = bx; *y = by; *rw = start_button_width(); *rh = bh;
+		return;
+	}
+	*x = bx; *y = by; *rw = bw; *rh = bw;
+	if (*rh > bh / 3)
+		*rh = bh / 3;              /* the square never eats the bar */
+}
+
+/* Where task button `slot` is, or false when the bar has no room for it. Horizontal: a row of
+ * buttons after the start button. Vertical: a stack of them under it, above the tray. */
+static bool tb_task_rect(int w, int h, unsigned slot, int *x, int *y, int *rw, int *rh)
+{
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	tb_rect(w, h, &bx, &by, &bw, &bh);
+	if (!tb_is_vertical()) {
+		int tx = 0, tw = 0;
+		if (!task_button_rect(w, slot, &tx, &tw))
+			return false;
+		*x = tx; *y = by + uu(4); *rw = tw; *rh = uu(21);
+		return true;
+	}
+	int sx = 0, sy = 0, sw = 0, sh = 0;
+	tb_start_rect(w, h, &sx, &sy, &sw, &sh);
+	int top = sy + sh + uu(4);
+	int bottom = by + bh - tb_tray_span();
+	int row = uu(21);
+	int row_y = top;
+	unsigned s = 0;
+	for (unsigned k = 0; k < count; k++) {
+		if (windows[k].overlay)
+			continue;
+		if (s == slot) {
+			if (row_y + row > bottom)
+				return false;
+			*x = bx + uu(4); *y = row_y; *rw = bw - 2 * uu(4); *rh = row;
+			return true;
+		}
+		row_y += row + uu(3);
+		s++;
+	}
+	return false;
+}
+
+/* The tray's field on a vertical bar: the bottom of it, under the task buttons. */
+static void tb_tray_rect(int w, int h, int *x, int *y, int *rw, int *rh)
+{
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	tb_rect(w, h, &bx, &by, &bw, &bh);
+	int span = tb_tray_span();
+	if (span > bh / 2)
+		span = bh / 2;
+	*x = bx; *y = by + bh - span; *rw = bw; *rh = span;
+}
+
 /* Where the task button for window `i` is, or false when the bar has no room for it. */
 static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
 {
@@ -1884,8 +1970,114 @@ static uint32_t ramp_row(const uint32_t *r, unsigned n, int gy, int h, uint32_t 
 	return r[i];
 }
 
+/* A bar docked to the left or the right: the same parts, laid out down the screen instead of
+ * across it. The start button is the square at the top, the task buttons stack under it, the
+ * tray and the clock sit at the bottom, and the ramp runs across the bar so the lit edge faces
+ * the desktop. */
+static void draw_taskbar_vertical(struct surface *s, const struct gui_theme *t)
+{
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	tb_rect(s->w, s->h, &bx, &by, &bw, &bh);
+	bool left = tb.dock == TB_DOCK_LEFT;
+	if (left)
+		gui_shadow_full(s, bx + bw, by, 3, bh, 3, 0, 70);
+	else
+		gui_shadow_full(s, bx - 3, by, 3, bh, 3, 0, 70);
+	for (int gx = 0; gx < bw; gx++) {
+		int rx = left ? bw - 1 - gx : gx;
+		gui_blend_rect(s, bx + gx, by, 1, bh,
+			       ramp_row(t->bar_ramp, t->bar_ramp_n, rx, bw,
+					t->taskbar_top, t->taskbar_bottom), 255);
+	}
+	gui_blend_rect(s, left ? bx + bw - 1 : bx, by, 1, bh, 0x000000u, 70);
+
+	if (start_label[0]) {
+		int sx = 0, sy = 0, sw = 0, sh = 0;
+		tb_start_rect(s->w, s->h, &sx, &sy, &sw, &sh);
+		gui_round_rect(s, sx, sy, sw, sh, 6, 0x285073u, 0x042045u, 255,
+			       left ? GUI_CORNER_TR : GUI_CORNER_TL);
+		gui_round_rect(s, sx + 1, sy + 1, sw - 2, sh / 3, 5, 0x7FA6C4u, 0x3F6C8Eu, 110,
+			       left ? GUI_CORNER_TR : GUI_CORNER_TL);
+		gui_blend_rect(s, sx + 3, sy + sh - 1, sw - 6, 1, 0x000000u, 90);
+		mark_draw_spark(s, sx + (sw - 16) / 2, sy + (sh - 16) / 2, 16);
+	}
+
+	unsigned slot = 0;
+	for (unsigned i = 0; i < count; i++) {
+		if (windows[i].overlay)
+			continue;
+		int x = 0, y = 0, w = 0, h = 0;
+		if (!tb_task_rect(s->w, s->h, slot, &x, &y, &w, &h))
+			break;
+		slot++;
+		bool lit = (int)i == focus;
+		bool hov = cur_on && cur_x >= x && cur_x < x + w && cur_y >= y && cur_y < y + h;
+		uint32_t face_hi = 0x4A8BF5u, face_lo = 0x2F6BE0u;
+		if (hov && !lit) {
+			face_hi = 0x63A0F8u;
+			face_lo = 0x3C7DEFu;
+		}
+		if (lit) {
+			face_hi = 0x2B5FC8u;
+			face_lo = 0x3F79DEu;
+		}
+		gui_round_rect(s, x, y, w, h, 3, face_hi, face_lo, 255, GUI_CORNER_ALL);
+		gui_blend_rect(s, x + 2, y, w - 4, 1, lit ? 0x000000u : 0xFFFFFFu, lit ? 120u : 170u);
+		gui_blend_rect(s, x + 2, y + h - 1, w - 4, 1, lit ? 0xFFFFFFu : 0x000000u, 90);
+		const struct image *ic = windows[i].icon;
+		int ix = x + uu(4);
+		if (ic) {
+			gui_blit_image(s, ic, ix, y + (h - WM_ICON) / 2, WM_ICON, WM_ICON);
+			ix += WM_ICON + uu(4);
+		} else {
+			mark_draw_spark(s, ix, y + (h - 16) / 2, 16);
+			ix += 16 + uu(4);
+		}
+		int n = text_len(windows[i].title);
+		size_t fit = fnt_len_fit(&font_ui, windows[i].title, (size_t)n, w - (ix - x) - uu(4));
+		int ty2 = y + (h - font_ui.line_height) / 2;
+		fnt_draw(s, &font_ui, ix + 1, ty2 + 1, windows[i].title, fit, 0x123A78u);
+		fnt_draw(s, &font_ui, ix, ty2, windows[i].title, fit, 0xFFFFFFu);
+	}
+
+	int tx = 0, ty3 = 0, tw2 = 0, th2 = 0;
+	tb_tray_rect(s->w, s->h, &tx, &ty3, &tw2, &th2);
+	if (wm_tray_count() || clock_text[0]) {
+		for (int gy = 0; gy < th2; gy++)
+			gui_blend_rect(s, tx, ty3 + gy, tw2, 1,
+				       ramp_row(t->tray_ramp, t->tray_ramp_n, gy, th2,
+						t->tray, t->taskbar_bottom), 255);
+		gui_blend_rect(s, tx, ty3, tw2, 1, 0xBFD4E8u, 90);
+		int iy = ty3 + uu(4);
+		for (unsigned k = 0; k < WM_TRAY_MAX; k++) {
+			if (!tray[k].live)
+				continue;
+			int icx = tx + (tw2 - tray_icon_w()) / 2;
+			if (tray[k].icon)
+				gui_blit_image(s, tray[k].icon, icx, iy, tray_icon_w(), tray_icon_w());
+			else
+				mark_draw_spark(s, icx, iy, tray_icon_w());
+			iy += tray_icon_w() + uu(2);
+		}
+		if (clock_text[0]) {
+			int n = text_len(clock_text);
+			int tw = fnt_width(&font_ui, clock_text, (size_t)n);
+			int cx = tx + (tw2 - tw) / 2;
+			if (cx < tx + 2)
+				cx = tx + 2;
+			int cy3 = ty3 + th2 - font_ui.line_height - uu(2);
+			fnt_draw(s, &font_ui, cx + 1, cy3 + 1, clock_text, (size_t)n, 0x0A1118u);
+			fnt_draw(s, &font_ui, cx, cy3, clock_text, (size_t)n, 0xFFFFFFu);
+		}
+	}
+}
+
 static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 {
+	if (tb_is_vertical()) {
+		draw_taskbar_vertical(s, t);
+		return;
+	}
 	int bx0 = 0, by0 = 0, bw0 = s->w, bh0 = tb_h;
 	tb_rect(s->w, s->h, &bx0, &by0, &bw0, &bh0);
 	int y = by0;
@@ -2067,6 +2259,60 @@ bool wm_cursor_at(int *x, int *y)
 	if (y)
 		*y = cur_y;
 	return true;
+}
+
+/* The bar's state, as the shell and the settings will drive it. The dock is one of the four
+ * edges, the thickness is clamped to the target's own row at the floor and to half the screen at
+ * the ceiling so a drag cannot squeeze the desktop out of existence, and the lock decides whether
+ * a drag moves the bar at all. */
+void wm_taskbar_rect(int *x, int *y, int *w, int *h)
+{
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	tb_rect(screen_w, screen_h, &bx, &by, &bw, &bh);
+	if (x) *x = bx;
+	if (y) *y = by;
+	if (w) *w = bw;
+	if (h) *h = bh;
+}
+
+int wm_taskbar_dock(void)
+{
+	return (int)tb.dock;
+}
+
+void wm_taskbar_set_dock(int dock)
+{
+	if (dock < TB_DOCK_BOTTOM || dock > TB_DOCK_RIGHT)
+		return;
+	tb.dock = (unsigned)dock;
+}
+
+bool wm_taskbar_locked(void)
+{
+	return tb.locked;
+}
+
+void wm_taskbar_set_locked(bool locked)
+{
+	tb.locked = locked;
+}
+
+int wm_taskbar_thickness(void)
+{
+	return tb.thickness;
+}
+
+void wm_taskbar_set_thickness(int px)
+{
+	int floor = WM_TASKBAR_H * screen_h / 768;   /* one row of the target's bar */
+	if (floor < 21)
+		floor = 21;
+	int ceil = screen_h / 2;
+	if (px < floor)
+		px = floor;
+	if (px > ceil)
+		px = ceil;
+	tb.thickness = px;
 }
 
 bool wm_task_button_rect(unsigned i, int *x, int *w)
@@ -2252,10 +2498,13 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 		}
 	}
 
-	int bar_y = screen_h - tb_h;
-	if (y >= bar_y) {
+	int bar_x = 0, bar_y = 0, bar_w = 0, bar_h = 0;
+	tb_rect(screen_w, screen_h, &bar_x, &bar_y, &bar_w, &bar_h);
+	if (inside(x, y, bar_x, bar_y, bar_w, bar_h)) {
 		int sw = start_button_width();
-		if (sw && inside(x, y, 0, bar_y + uu(4), sw, uu(21))) {
+		int sx = 0, sy = 0, srw = 0, srh = 0;
+		tb_start_rect(screen_w, screen_h, &sx, &sy, &srw, &srh);
+		if (sw && inside(x, y, sx, sy, srw, srh)) {
 			if (start_hook)
 				start_hook();
 			return;
@@ -2264,11 +2513,11 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 		for (unsigned i = 0; i < count; i++) {
 			if (windows[i].overlay)
 				continue;
-			int bx = 0, bw = 0;
-			if (!task_button_rect(screen_w, slot, &bx, &bw))
+			int tx = 0, ty = 0, tw = 0, th = 0;
+			if (!tb_task_rect(screen_w, screen_h, slot, &tx, &ty, &tw, &th))
 				break;
 			slot++;
-			if (inside(x, y, bx, bar_y + uu(4), bw, uu(21))) {
+			if (inside(x, y, tx, ty, tw, th)) {
 				wm_raise(windows[i].id);
 				return;
 			}

@@ -93,6 +93,23 @@ int wm_sidebar_width(void);
 /* The bar's height for the current screen: Luna's 29 px of 600, scaled. */
 int wm_taskbar_height(void);
 
+/* The bar's geometry and state: where it is docked, how thick it is, whether it is locked, and
+ * the rectangle it occupies on the screen. The dock is WM_TASKBAR_BOTTOM, _TOP, _LEFT or _RIGHT;
+ * the thickness is clamped between one row of the target's bar and half the screen. */
+enum {
+	WM_TASKBAR_BOTTOM = 0,
+	WM_TASKBAR_TOP = 1,
+	WM_TASKBAR_LEFT = 2,
+	WM_TASKBAR_RIGHT = 3
+};
+void wm_taskbar_rect(int *x, int *y, int *w, int *h);
+int wm_taskbar_dock(void);
+void wm_taskbar_set_dock(int dock);
+bool wm_taskbar_locked(void);
+void wm_taskbar_set_locked(bool locked);
+int wm_taskbar_thickness(void);
+void wm_taskbar_set_thickness(int px);
+
 /* The notification area. Any program can put an icon in the tray and take it out again; the tray is
  * laid out from what it holds, so adding one widens it and removing one closes the gap rather than
  * leaving a hole. The clock is pinned to the right edge and is not one of the icons.
