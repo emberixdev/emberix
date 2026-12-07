@@ -7,6 +7,7 @@
 #include "../time/eclock.h"
 #include "../route/route.h"
 #include "cup.h"
+#include "up.h"
 #include "../fs/vfs.h"
 #include "../arch/x86_64/syscall.h"
 #include "pe.h"
@@ -89,6 +90,23 @@ bool cup_copy_out(const struct cup *c, uint64_t dst, const void *src, size_t len
 		len -= n;
 	}
 	return true;
+}
+
+/* ---- the typed program pointer (see up.h) ---- */
+
+bool up_range_ok(const struct cup *c, struct up p, size_t len, bool write)
+{
+	return c && cup_range_allows(c->range, c->ranges, p.va, len, write);
+}
+
+bool up_copy_in(const struct cup *c, void *dst, struct up src, size_t len)
+{
+	return up_range_ok(c, src, len, false) && cup_copy_in(c, dst, src.va, len);
+}
+
+bool up_copy_out(const struct cup *c, struct up dst, const void *src, size_t len)
+{
+	return up_range_ok(c, dst, len, true) && cup_copy_out(c, dst.va, src, len);
 }
 
 /* ---------------------------------------------------------------- address space */

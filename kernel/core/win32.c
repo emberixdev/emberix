@@ -28,6 +28,8 @@
 #include "pe_load.h"
 #include "dll.h"
 #include "cup.h"
+#include "up.h"
+#include "../mm/pmm.h"
 #include <emberix/spark_gui.h>
 #include "../mm/vmm.h"
 #include "../mm/heap.h"
@@ -524,10 +526,38 @@ static uint8_t *img_at(uint64_t va)
 	return img_at_n(va, 80);
 }
 
+/* A page of the gate's own, for a range that spans a page boundary and so cannot be handed back
+ * as one window. The gate is single-threaded: one call at a time is being served. */
+#ifndef HOST_TEST
+static uint8_t gate_bounce[512];
+#endif
+
 static uint8_t *img_at_n(uint64_t va, uint64_t n)
 {
-	if (gate_ok)
-		return gate_ok(va, n) ? (uint8_t *)(uintptr_t)va : NULL;
+	if (gate_ok) {
+		/* A program's address is not an address here: the call runs on the kernel's tables.
+		 * The bytes are reached through that Cup's own tables and the kernel's window on the
+		 * frame - never by following the program's pointer, which is what this used to do and
+		 * what faulted the moment the call stopped running on the program's tables. */
+		if (!gate_ok(va, n))
+			return NULL;
+#ifdef HOST_TEST
+		/* The host test runs everything in one address space, so there is nothing to
+		 * translate: the program's address is the test's own memory. */
+		return (uint8_t *)(uintptr_t)va;
+#else
+		struct cup *c = cup_current();
+		if (!c)
+			return NULL;
+		uint64_t pa = 0, fl = 0;
+		if ((va & (PAGE_SIZE - 1)) + n <= PAGE_SIZE &&
+		    vmm_translate(&c->space, va, &pa, &fl))
+			return (uint8_t *)(uintptr_t)pmm_p2v(pa) + (va & (PAGE_SIZE - 1));
+		if (n > sizeof gate_bounce)
+			return NULL;
+		return cup_copy_in(c, gate_bounce, va, n) ? gate_bounce : NULL;
+#endif
+	}
 	if (loaded_image && va >= loaded_base) {
 		uint64_t off = va - loaded_base;
 		if (off < loaded_size)
@@ -1302,32 +1332,90 @@ static uint64_t __attribute__((ms_abi)) host_create_file_w(uint64_t path, uint64
 }
 
 /* ReadFile(handle, buffer, want, *got, overlap): from the handle's position, which moves. */
-static uint64_t __attribute__((ms_abi)) host_read_file(uint64_t h, uint64_t buf, uint64_t want,
-						       uint64_t got, uint64_t ovl)
+static uint64_t __attribute__((ms_abi)) host_read_file(uint64_t h, uint64_t buf_va, uint64_t want,
+						       uint64_t got_va, uint64_t ovl)
 {
 	(void)ovl;
 	struct win32_file *f = file_slot(h);
 	if (!f)
 		return 0;
-	size_t n = vfs_read(f->node, f->pos, (void *)(uintptr_t)buf, (size_t)want);
+#ifdef HOST_TEST
+	size_t n = vfs_read(f->node, f->pos, (void *)(uintptr_t)buf_va, (size_t)want);
 	f->pos += n;
-	if (got)
-		*(uint32_t *)(uintptr_t)got = (uint32_t)n;
+	if (got_va)
+		*(uint32_t *)(uintptr_t)got_va = (uint32_t)n;
 	return 1;
+#else
+	struct cup *c = cup_current();
+	if (!c)
+		return 0;
+	struct up buf = up_make(buf_va);
+	/* The file is read into kernel memory a piece at a time and copied out to the program's
+	 * buffer, because the program's buffer is a number here, not an address. */
+	uint8_t tmp[512];
+	size_t done = 0;
+	while (done < (size_t)want) {
+		size_t n = (size_t)want - done;
+		if (n > sizeof tmp)
+			n = sizeof tmp;
+		size_t r = vfs_read(f->node, f->pos + done, tmp, n);
+		if (!r)
+			break;
+		if (!up_copy_out(c, up_add(buf, done), tmp, r))
+			return 0;
+		done += r;
+		if (r < n)
+			break;
+	}
+	f->pos += done;
+	if (got_va) {
+		uint32_t n32 = (uint32_t)done;
+		if (!up_copy_out(c, up_make(got_va), &n32, sizeof n32))
+			return 0;
+	}
+	return 1;
+#endif
 }
 
-static uint64_t __attribute__((ms_abi)) host_write_file(uint64_t h, uint64_t buf, uint64_t want,
-							uint64_t wrote, uint64_t ovl)
+static uint64_t __attribute__((ms_abi)) host_write_file(uint64_t h, uint64_t buf_va, uint64_t want,
+							uint64_t wrote_va, uint64_t ovl)
 {
 	(void)ovl;
 	struct win32_file *f = file_slot(h);
 	if (!f)
 		return 0;
-	size_t n = vfs_write(f->node, f->pos, (const void *)(uintptr_t)buf, (size_t)want);
+#ifdef HOST_TEST
+	size_t n = vfs_write(f->node, f->pos, (const void *)(uintptr_t)buf_va, (size_t)want);
 	f->pos += n;
-	if (wrote)
-		*(uint32_t *)(uintptr_t)wrote = (uint32_t)n;
+	if (wrote_va)
+		*(uint32_t *)(uintptr_t)wrote_va = (uint32_t)n;
 	return 1;
+#else
+	struct cup *c = cup_current();
+	if (!c)
+		return 0;
+	struct up buf = up_make(buf_va);
+	uint8_t tmp[512];
+	size_t done = 0;
+	while (done < (size_t)want) {
+		size_t n = (size_t)want - done;
+		if (n > sizeof tmp)
+			n = sizeof tmp;
+		if (!up_copy_in(c, tmp, up_add(buf, done), n))
+			return 0;
+		size_t w = vfs_write(f->node, f->pos + done, tmp, n);
+		done += w;
+		if (w < n)
+			break;
+	}
+	f->pos += done;
+	if (wrote_va) {
+		uint32_t n32 = (uint32_t)done;
+		if (!up_copy_out(c, up_make(wrote_va), &n32, sizeof n32))
+			return 0;
+	}
+	return 1;
+#endif
 }
 
 /* SetFilePointer(handle, low, *high, method): 0 from the start, 1 from here, 2 from the end. */
