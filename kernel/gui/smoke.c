@@ -662,14 +662,14 @@ static void check_storage(struct smoke_report *r)
 /* A hash of what is actually on the screen. A test that only asks the console whether it thinks
  * it painted cannot see a console that painted nothing, which is how a band sat over a desktop
  * with every check passing. This one compares the pixels. */
-static uint64_t screen_hash(void)
+static uint64_t screen_hash_rows(int skip_bottom)
 {
 	int w = 0, h = 0, pitch = 0;
 	uint32_t *px = fbcon_framebuffer(&w, &h, &pitch);
 	if (!px || w <= 0 || h <= 0)
 		return 0;
 	uint64_t v = 0xCBF29CE484222325ULL;
-	for (int y = 0; y < h; y++) {
+	for (int y = 0; y < h - skip_bottom; y++) {
 		const uint32_t *row = px + (size_t)y * (size_t)(pitch / 4);
 		for (int x = 0; x < w; x++) {
 			v ^= row[x] & 0xFFFFFFu;
@@ -678,6 +678,8 @@ static uint64_t screen_hash(void)
 	}
 	return v;
 }
+
+static uint64_t screen_hash(void) { return screen_hash_rows(0); }
 #endif
 
 static void check_console(struct smoke_report *r)
@@ -700,6 +702,7 @@ static void check_console(struct smoke_report *r)
 	struct fbcon_saved saved;
 	bool saved_ok = fbcon_save(&saved);
 	uint64_t before = screen_hash();
+	uint64_t before_nobar = screen_hash_rows(32);
 	int64_t h = g->console(900, 0, 0, desc);           /* a Cup id no real Cup has */
 	uint64_t after = screen_hash();
 	bool one = h > 0 && sparkgui_console_owner() == 900;
@@ -717,6 +720,10 @@ static void check_console(struct smoke_report *r)
 		    fbcon_top() == top_before && fbcon_rows() == rows_before;
 	/* Hand the console back exactly as it was found, and prove it by the pixels. */
 	bool clean = saved_ok && fbcon_restore(&saved) && screen_hash() == before;
+	/* When the whole screen is not identical afterwards, say where it moved: the taskbar is
+	 * live (the clock repaints at a minute boundary), so a check that only knows "changed" can
+	 * not tell a real leak from a clock. */
+	bool clean_nobar = screen_hash_rows(32) == before_nobar;
 	if (one && refused && wrote && keyed && band && painted && back && clean)
 		add(r, "console", SMOKE_PASS,
 		    "one owner, a second Cup refused, the band drawn above the grid, the screen "
@@ -742,7 +749,8 @@ static void check_console(struct smoke_report *r)
 		NOTE(back, "no release");
 		NOTE(clean, "the screen changed afterwards");
 #undef NOTE
-		add(r, "console", SMOKE_FAIL, "console rules failed: %s", why);
+		add(r, "console", SMOKE_FAIL, "console rules failed: %s%s", why,
+		    clean ? "" : (clean_nobar ? " (the bar only)" : " (above the bar too)"));
 	}
 #endif
 }
