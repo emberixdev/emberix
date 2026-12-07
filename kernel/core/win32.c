@@ -113,16 +113,22 @@ static unsigned walk_imports(const uint8_t *image, size_t size, const struct pe_
 		char dll[32];
 		read_name(image, size, img, name_rva, dll, sizeof(dll));
 		uint32_t thunk_rva = int_rva ? int_rva : iat_rva;
+		/* The stride and the entry width are the image's, not the kernel's: a PE32's thunk
+		 * table holds four-byte entries, and reading it eight bytes at a time would see every
+		 * second import and call the odd ones padding. */
+		unsigned tw = img->pe32 ? 4u : 8u;
 		for (unsigned s = 0; s < 64 && n < max; s++) {
-			uint32_t off = pe_rva_to_off(img, thunk_rva + s * 8, 8);
-			if (off == PE_OFF_NONE || off + 8 > size)
+			uint32_t off = pe_rva_to_off(img, thunk_rva + s * tw, tw);
+			if (off == PE_OFF_NONE || off + tw > size)
 				break;
 			uint64_t e = 0;
-			for (int k = 7; k >= 0; k--)
+			for (int k = (int)tw - 1; k >= 0; k--)
 				e = (e << 8) | image[off + (unsigned)k];
 			if (!e)
 				break;
-			if (e & 0x8000000000000000ull) {
+			bool by_ordinal = tw == 4 ? (e & 0x80000000ull) != 0
+						  : (e & 0x8000000000000000ull) != 0;
+			if (by_ordinal) {
 				list[n].dll[0] = '\0';   /* an import by ordinal */
 				list[n].name[0] = '\0';
 			} else {
@@ -142,7 +148,7 @@ static unsigned walk_imports(const uint8_t *image, size_t size, const struct pe_
 				dl++;
 			}
 			list[n].dll[dl] = '\0';
-			list[n].iat_rva = iat_rva + s * 8;
+			list[n].iat_rva = iat_rva + s * tw;
 			list[n].slot = s;
 			n++;
 		}
@@ -3549,7 +3555,9 @@ bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
 			dbg_bindings[b].iat_rva = list[i].iat_rva;
 			dbg_bindings[b].thunk = thunk;
 		}
-		if (!thunk || list[i].iat_rva + 8 > span) {
+		unsigned sw = img.pe32 ? 4u : 8u;
+		if (!thunk || list[i].iat_rva + sw > span ||
+		    (sw == 4 && (thunk >> 32) != 0)) {
 			out->denied++;
 			/* A name that is in the table but has no thunk is not a missing API: in the test
 			 * bed it means the stub page had no slot left, so the message says which it is
@@ -3561,7 +3569,7 @@ bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
 			exec_free(mem, span);
 			return false;
 		}
-		for (unsigned k = 0; k < 8; k++)
+		for (unsigned k = 0; k < sw; k++)
 			mem[list[i].iat_rva + k] = (uint8_t)((thunk >> (8 * k)) & 0xFF);
 	}
 

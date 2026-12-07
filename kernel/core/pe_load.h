@@ -42,7 +42,8 @@ enum pe_load_err {
 	PE_LOAD_E_MEMORY,    /* out of physical pages */
 	PE_LOAD_E_MAP,       /* the page tables refused a mapping */
 	PE_LOAD_E_WX,        /* a section is writable and executable at once */
-	PE_LOAD_E_RELOC,     /* malformed relocation, or an image that cannot be moved */
+	PE_LOAD_E_RELOC,     /* malformed relocation, an image that cannot be moved, or a
+			      * relocation type this loader does not apply */
 	PE_LOAD_E_IMPORT,    /* an import names a library this system does not have */
 	PE_LOAD_E_PROC,      /* an import names an export the library does not have */
 	PE_LOAD_E_THUNKS,    /* more imports than the thunk page holds */
@@ -51,6 +52,10 @@ enum pe_load_err {
 const char *pe_load_err_str(enum pe_load_err e);
 /* The number the program would see from LoadLibrary for this failure. */
 uint32_t pe_load_win_error(enum pe_load_err e);
+
+/* The relocation type the last load refused, or 0 when the refusal was not a type (a malformed
+ * block, or an image with no relocation directory asked to load off its base). */
+unsigned pe_load_last_reloc_type(void);
 
 struct pe_loaded {
 	uint64_t base;

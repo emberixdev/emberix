@@ -190,6 +190,12 @@ static struct page_perm page_perm(const struct pe_image *img, uint32_t rva, uint
 }
 
 /* ---------- relocations ---------- */
+/* The last relocation type the loader refused, so a caller can name the number instead of saying
+ * only "the relocation pass failed". A type nobody applies is an address that would be wrong
+ * later, in a program that has no way to say so. */
+static unsigned last_reloc_type;
+unsigned pe_load_last_reloc_type(void) { return last_reloc_type; }
+
 static enum pe_load_err apply_relocs(struct vmm_space *space, const struct pe_image *img,
                                      uint64_t base, uint32_t *count)
 {
@@ -223,16 +229,33 @@ static enum pe_load_err apply_relocs(struct vmm_space *space, const struct pe_im
 			uint32_t target = page_rva + (e & 0xFFF);
 			if (type == 0)
 				continue;                  /* ABSOLUTE: padding */
-			if (type != 10)
-				return PE_LOAD_E_RELOC;    /* x86-64 images use DIR64 only */
+			/* The width is the image's, not the kernel's: a PE32 fixes up a 32-bit field
+			 * with HIGHLOW and a PE32+ fixes up a 64-bit one with DIR64. A type that
+			 * belongs to the other width is refused like any other, because applying it
+			 * here would write the wrong number of bytes over a program's data. */
 			uint64_t va = base + target;
-			uint64_t v = 0;
-			if (!get_bytes(space, va, &v, 8))
-				return PE_LOAD_E_RELOC;
-			v = v + (uint64_t)delta;   /* unsigned: a wrapping add is the defined meaning, signed overflow is not */
-			if (!put_bytes(space, va, &v, 8))
-				return PE_LOAD_E_RELOC;
-			(*count)++;
+			if (type == 3 && img->pe32) {
+				uint32_t v32 = 0;
+				if (!get_bytes(space, va, &v32, 4))
+					return PE_LOAD_E_RELOC;
+				v32 = (uint32_t)(v32 + (uint32_t)delta);
+				if (!put_bytes(space, va, &v32, 4))
+					return PE_LOAD_E_RELOC;
+				(*count)++;
+				continue;
+			}
+			if (type == 10 && !img->pe32) {
+				uint64_t v = 0;
+				if (!get_bytes(space, va, &v, 8))
+					return PE_LOAD_E_RELOC;
+				v = v + (uint64_t)delta;   /* unsigned: a wrapping add is the defined meaning, signed overflow is not */
+				if (!put_bytes(space, va, &v, 8))
+					return PE_LOAD_E_RELOC;
+				(*count)++;
+				continue;
+			}
+			last_reloc_type = type;
+			return PE_LOAD_E_RELOC;
 		}
 		used += block;
 	}
@@ -299,6 +322,21 @@ static enum pe_load_err add_thunk(struct import_ctx *c, const struct apimap_resu
 	return PE_LOAD_OK;
 }
 
+/* One IAT slot, at the image's width. A 32-bit slot that cannot hold the address is a refusal,
+ * not a truncation: a truncated pointer is a call through the wrong address later, in a program
+ * that cannot say so. */
+static enum pe_load_err put_slot(struct import_ctx *c, uint32_t rva, uint64_t value)
+{
+	if (c->img->pe32) {
+		if ((value >> 32) != 0)
+			return PE_LOAD_E_THUNKS;
+		uint32_t v32 = (uint32_t)value;
+		return put_bytes(c->space, c->out->base + rva, &v32, 4) ? PE_LOAD_OK
+								       : PE_LOAD_E_MAP;
+	}
+	return put_bytes(c->space, c->out->base + rva, &value, 8) ? PE_LOAD_OK : PE_LOAD_E_MAP;
+}
+
 static enum pe_load_err do_imports(struct import_ctx *c)
 {
 	uint32_t sz = 0;
@@ -330,16 +368,19 @@ static enum pe_load_err do_imports(struct import_ctx *c)
 			return PE_LOAD_E_IMAGE;
 
 		uint32_t lookup = oft ? oft : ft;
+		/* The stride and the entry width are the image's: a PE32's thunk table holds
+		 * four-byte entries, and reading it eight bytes at a time would take two imports
+		 * for one and lose the second. */
+		unsigned iw = c->img->pe32 ? 4u : 8u;
 		for (uint32_t i = 0;; i++) {
 			uint8_t th[8];
-			uint32_t toff = pe_rva_to_off(c->img, lookup + i * 8, 8);
+			uint32_t toff = pe_rva_to_off(c->img, lookup + i * iw, iw);
 			if (toff == PE_OFF_NONE)
 				return PE_LOAD_E_IMAGE;
-			memcpy(th, c->img->data + toff, 8);
-			uint64_t entry = (uint64_t)th[0] | ((uint64_t)th[1] << 8) |
-					 ((uint64_t)th[2] << 16) | ((uint64_t)th[3] << 24) |
-					 ((uint64_t)th[4] << 32) | ((uint64_t)th[5] << 40) |
-					 ((uint64_t)th[6] << 48) | ((uint64_t)th[7] << 56);
+			memcpy(th, c->img->data + toff, iw);
+			uint64_t entry = 0;
+			for (unsigned k = 0; k < iw; k++)
+				entry |= (uint64_t)th[k] << (8 * k);
 			if (entry == 0)
 				break;
 			struct apimap_result r;
@@ -347,7 +388,7 @@ static enum pe_load_err do_imports(struct import_ctx *c)
 			const char *fname = NULL;
 			size_t fname_len = 0;
 			char ordinal_name[16];
-			if (entry & (1ULL << 63)) {
+			if (entry & (iw == 4 ? 0x80000000ull : 0x8000000000000000ull)) {
 				/*
 				 * Imported by ordinal. A Lua module is a table of names, not an
 				 * ordinal space, so this is refused by name rather than guessed at:
@@ -384,8 +425,10 @@ static enum pe_load_err do_imports(struct import_ctx *c)
 				if (pe_gate_hook) {
 					uint64_t gva = pe_gate_hook(module, mod_len, fname, fname_len);
 					if (gva) {
-						if (!put_bytes(c->space, c->out->base + ft + i * 8, &gva, 8))
-							return PE_LOAD_E_MAP;
+						enum pe_load_err ge =
+							put_slot(c, ft + i * iw, gva);
+						if (ge != PE_LOAD_OK)
+							return ge;
 						c->out->thunks++;
 						c->out->imports++;
 						continue;
@@ -405,8 +448,10 @@ static enum pe_load_err do_imports(struct import_ctx *c)
 							return PE_LOAD_E_MAP;
 						c->thunk_used += (uint32_t)n;
 						c->out->thunks++;
-						if (!put_bytes(c->space, c->out->base + ft + i * 8, &thunk, 8))
-							return PE_LOAD_E_MAP;
+						enum pe_load_err se =
+							put_slot(c, ft + i * iw, thunk);
+						if (se != PE_LOAD_OK)
+							return se;
 						c->out->imports++;
 						continue;
 					}
@@ -432,8 +477,9 @@ static enum pe_load_err do_imports(struct import_ctx *c)
 			enum pe_load_err e = add_thunk(c, &r, module, fname, fname_len, &thunk);
 			if (e != PE_LOAD_OK)
 				return e;
-			if (!put_bytes(c->space, c->out->base + ft + i * 8, &thunk, 8))
-				return PE_LOAD_E_MAP;
+			enum pe_load_err we = put_slot(c, ft + i * iw, thunk);
+			if (we != PE_LOAD_OK)
+				return we;
 			c->out->imports++;
 		}
 	}
@@ -468,15 +514,17 @@ enum pe_load_err pe_load(struct vmm_space *space, const struct pe_image *img, ui
 		base = img->image_base;
 	/*
 	 * An image with no base relocation directory cannot be moved: its absolute addresses are the
-	 * ones it was linked with. Loading it anywhere else is not a relocation failure to report, it
-	 * is a load that has to happen where the image was built for. A caller that asked for a
-	 * different base gets the image's own, and the mapping either succeeds there or fails as a
-	 * mapping error.
+	 * ones it was linked with. Loading it anywhere else is refused rather than quietly moved to
+	 * the base it was built for, because a caller that asked for one address and got another has
+	 * been told nothing, and the failure that follows lands in the program rather than the loader.
+	 * Asking for the image's own base is the load that works, and the caller can see that.
 	 */
 	{
 		uint32_t rsz = 0;
-		if (base != img->image_base && pe_dir_off(img, PE_DIR_BASERELOC, &rsz) == PE_OFF_NONE)
-			base = img->image_base;
+		if (base != img->image_base && pe_dir_off(img, PE_DIR_BASERELOC, &rsz) == PE_OFF_NONE) {
+			last_reloc_type = 0;
+			return PE_LOAD_E_RELOC;
+		}
 	}
 	/* Windows allocates at 64 KiB granularity; an unaligned base is a caller bug */
 	if ((base & 0xFFFF) != 0)

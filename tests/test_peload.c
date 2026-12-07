@@ -113,6 +113,79 @@ static uint8_t *dll_copy(void)
 	return b;
 }
 
+/* A PE32 image built by hand: two sections, no imports, and one absolute address in .text that a
+ * HIGHLOW relocation has to fix up. It is built here rather than generated because the generator
+ * produces one image for the 64-bit path, and the width is the whole point of this one. */
+static void w16(uint8_t *b, uint32_t off, uint16_t v)
+{
+	b[off] = (uint8_t)(v & 0xFF);
+	b[off + 1] = (uint8_t)((v >> 8) & 0xFF);
+}
+
+static uint8_t *pe32_image(size_t *out_size, unsigned reloc_type, bool with_relocs)
+{
+	size_t sz = 0x600;
+	uint8_t *b = calloc(1, sz);
+	if (!b)
+		return NULL;
+	b[0] = 'M'; b[1] = 'Z';
+	w32(b, 0x3C, 0x40);                       /* e_lfanew */
+	memcpy(b + 0x40, "PE\0\0", 4);
+	w16(b, 0x44, 0x014C);                     /* machine: i386 */
+	w16(b, 0x46, 2);                          /* two sections */
+	w16(b, 0x54, 0xE0);                       /* size of the PE32 optional header */
+	w16(b, 0x56, 0x0102);                     /* executable image, 32-bit */
+	uint32_t o = 0x58;                        /* the optional header */
+	w16(b, o + 0, 0x010B);                    /* PE32 */
+	w32(b, o + 4, 0x200);                     /* size of code */
+	w32(b, o + 8, 0x200);                     /* size of initialised data */
+	w32(b, o + 16, 0x1000);                   /* entry point */
+	w32(b, o + 20, 0x1000);                   /* base of code */
+	w32(b, o + 24, 0x2000);                   /* base of data */
+	w32(b, o + 28, 0x00400000);               /* image base: deliberately not the load base */
+	w32(b, o + 32, 0x1000);                   /* section alignment */
+	w32(b, o + 36, 0x200);                    /* file alignment */
+	w16(b, o + 40, 4);                        /* OS version */
+	w16(b, o + 48, 4);                        /* subsystem version */
+	w32(b, o + 56, 0x3000);                   /* size of image */
+	w32(b, o + 60, 0x200);                    /* size of headers */
+	w16(b, o + 68, 3);                        /* console */
+	w32(b, o + 72, 0x100000);                 /* stack reserve */
+	w32(b, o + 76, 0x1000);
+	w32(b, o + 80, 0x100000);
+	w32(b, o + 84, 0x1000);
+	w32(b, o + 92, 16);                       /* data directories */
+	uint32_t d = o + 96;                      /* the directory table */
+	if (with_relocs) {
+		w32(b, d + 5 * 8, 0x2000);        /* base relocations */
+		w32(b, d + 5 * 8 + 4, 12);
+	}
+	/* .text: rva 0x1000, raw 0x200 */
+	memcpy(b + 0x138, ".text\0\0\0", 8);
+	w32(b, 0x138 + 8, 0x200);
+	w32(b, 0x138 + 12, 0x1000);
+	w32(b, 0x138 + 16, 0x200);
+	w32(b, 0x138 + 20, 0x200);
+	w32(b, 0x138 + 36, 0x60000020);           /* code, execute, read */
+	/* .reloc: rva 0x2000, raw 0x400 */
+	memcpy(b + 0x160, ".reloc\0\0", 8);
+	w32(b, 0x160 + 8, 0x200);
+	w32(b, 0x160 + 12, 0x2000);
+	w32(b, 0x160 + 16, 0x200);
+	w32(b, 0x160 + 20, 0x400);
+	w32(b, 0x160 + 36, 0x42000040);           /* initialised data, read, discardable */
+	/* the absolute address inside .text that a relocation has to fix up */
+	w32(b, 0x200 + 0x10, 0x00400020);
+	if (with_relocs) {
+		w32(b, 0x400, 0x1000);            /* the page the entries are on */
+		w32(b, 0x404, 12);                /* block size: header plus two entries */
+		w16(b, 0x408, (uint16_t)((reloc_type << 12) | 0x10));
+		w16(b, 0x40A, 0);                 /* ABSOLUTE padding */
+	}
+	*out_size = sz;
+	return b;
+}
+
 /* A fresh space for one load attempt, so nothing carries over between checks. */
 static bool fresh_space(struct vmm_space *s)
 {
@@ -324,14 +397,56 @@ int main(void)
 	w32(b, 0xC8 + 5 * 8, 0);                   /* clear the base-relocation directory */
 	w32(b, 0xC8 + 5 * 8 + 4, 0);
 	CHECK(pe_parse(&img2, b, builtin_testdll_size) == PE_OK);
-	/* it loads where it was linked, whatever base the caller asked for */
-	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_OK);
+	/* asked to load off its base it is refused, rather than quietly moved there: a caller
+	 * that asked for one address and got another has been told nothing, and the failure that
+	 * follows would land in the program instead of the loader */
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
+	CHECK(!mapped(&space, LOAD_BASE));
+	CHECK(!mapped(&space, img2.image_base));
+	/* asking for its own base is the load that works */
+	CHECK(pe_load(&space, &img2, 0, &reg, true, &l) == PE_LOAD_OK);
 	CHECK(l.base == img2.image_base);
 	pe_unload(&space, &l);
-	CHECK(!mapped(&space, LOAD_BASE));
-	/* and asking for its own base is the same load */
-	CHECK(pe_load(&space, &img2, 0, &reg, true, &l) == PE_LOAD_OK);
+	free(b);
+
+	/* ---------- a PE32 image: the width of the field, and the types refused ---------- */
+	size_t psz = 0;
+	b = pe32_image(&psz, 3, true);             /* HIGHLOW */
+	CHECK(b != NULL);
+	CHECK(pe_parse(&img2, b, psz) == PE_OK);
+	CHECK(img2.pe32);
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_OK);
+	CHECK(l.base == LOAD_BASE);
+	CHECK(l.relocations == 1);
+	{
+		uint32_t v = 0;
+		CHECK(peek(&space, LOAD_BASE + 0x1010, &v, 4));
+		/* the 32-bit field holds the address it was linked with, plus the delta */
+		CHECK(v == (uint32_t)(0x00400020u + (uint32_t)(LOAD_BASE - 0x400000u)));
+	}
 	pe_unload(&space, &l);
+	free(b);
+
+	/* a type this loader does not apply is refused and named, not skipped */
+	b = pe32_image(&psz, 5, true);             /* 5 is not a type anything applies */
+	CHECK(pe_parse(&img2, b, psz) == PE_OK);
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
+	CHECK(pe_load_last_reloc_type() == 5);
+	CHECK(!mapped(&space, LOAD_BASE));
+	free(b);
+
+	/* DIR64 in a PE32 image is the other width's type: refused, and named */
+	b = pe32_image(&psz, 10, true);
+	CHECK(pe_parse(&img2, b, psz) == PE_OK);
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
+	CHECK(pe_load_last_reloc_type() == 10);
+	free(b);
+
+	/* a PE32 image with no relocation directory, asked to load off its base: refused */
+	b = pe32_image(&psz, 3, false);
+	CHECK(pe_parse(&img2, b, psz) == PE_OK);
+	CHECK(pe_load(&space, &img2, LOAD_BASE, &reg, true, &l) == PE_LOAD_E_RELOC);
+	CHECK(pe_load_last_reloc_type() == 0);
 	free(b);
 
 	/* ---------- a section that wants to be writable and executable ---------- */
