@@ -81,6 +81,11 @@ enum pe_load_err pe_load(struct vmm_space *space, const struct pe_image *img, ui
 
 /* When set, asked first for every named import: return the number of code bytes written to `code`
  * to bind the import to that stub, or 0 to fall through to the DLL registry. The Win32 gate uses it. */
+/* The Win32 gate's entry page: returns the address of the fixed-stride slot for this import, or 0
+ * when the gate does not serve it. The loader writes that address into the IAT, so a program's
+ * gate call is a call to code the kernel wrote at an address the kernel knows. */
+extern uint64_t (*pe_gate_hook)(const char *module, size_t mod_len, const char *fn, size_t fn_len);
+
 extern size_t (*pe_stub_hook)(const char *module, size_t mod_len, const char *fn, size_t fn_len,
 			      uint8_t *code, size_t cap);
 

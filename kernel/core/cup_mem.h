@@ -28,6 +28,17 @@
 #define CUP_HEAP_MAGIC      0x48454150u              /* "HEAP" */
 #define CUP_HEAP_BLOCK_MAGIC 0x424C4B21u             /* "BLK!" */
 
+/*
+ * The Win32 gate's entry page, in the program's own space.
+ *
+ * One fixed-stride slot per import, read-only and executable: the gate takes the call number from
+ * the RIP the syscall came from, so what it acts on is the code the kernel wrote, not a register
+ * the program controls. Three pages hold 192 slots; an image that imports more gate bindings than
+ * that refuses to load rather than falling back to something unchecked.
+ */
+#define CUP_GATE_SLOTS  192
+#define CUP_GATE_STRIDE 64
+
 struct cup_heap_block {
 	uint32_t off;              /* offset from the heap's base */
 	uint32_t size;             /* usable bytes */

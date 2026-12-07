@@ -25,6 +25,7 @@
  */
 	.text
 	.globl syscall_entry
+	.globl g_syscall_rip
 	.type syscall_entry, @function
 syscall_entry:
 	/* The first thing, before any state: one raw byte to COM1 ('G' = gate reached) and the
@@ -45,6 +46,10 @@ syscall_entry:
 	outb %al, %dx
 	popq %rdx
 	popq %rax
+	/* Where the syscall came from: the CPU puts the return address in rcx, and the Win32
+	 * gate takes the call number from that RIP rather than from a register the program
+	 * owns. Saved before the stack switch, because the C side runs with rcx reused. */
+	movq %rcx, g_syscall_rip(%rip)
 	movq %rsp, g_user_rsp(%rip)
 	movq g_kernel_rsp(%rip), %rsp
 	pushq g_user_rsp(%rip)     /* the user stack pointer comes back at the end */
@@ -90,3 +95,7 @@ syscall_entry:
 	movq (%rsp), %rsp          /* back to the user stack */
 	sysretq
 	.size syscall_entry, . - syscall_entry
+
+	.data
+	.align 8
+g_syscall_rip:	.quad 0

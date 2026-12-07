@@ -103,6 +103,16 @@ const char *win32_binding_note(unsigned i);
 size_t w32_stub_hook(const char *module, size_t mod_len, const char *fn, size_t fn_len,
 		     uint8_t *code, size_t cap);
 void win32_gate_begin(bool (*ok)(uint64_t va, uint64_t len), void (*exit_fn)(int code));
+
+#ifndef HOST_TEST
+struct cup;
+/* The gate's entry page: the loader asks for a slot per import and writes the address it is given
+ * into the IAT; the gate takes the call number from the RIP a syscall came from. */
+void win32_gate_cup(struct cup *c);
+uint64_t w32_gate_thunk(const char *module, size_t mod_len, const char *fn, size_t fn_len);
+bool w32_gate_from_rip(struct cup *c, uint64_t rip, unsigned *sel);
+bool w32_gate_selfcheck(struct cup *c, char *why, size_t cap);
+#endif
 void win32_gate_end(void);
 bool win32_gate_active(void);
 /* The page in the program's own space glGetString writes into; 0 when it has none. */

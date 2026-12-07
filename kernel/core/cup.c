@@ -320,6 +320,35 @@ static bool map_stack(struct cup *c, const char **err)
 	c->heap_base = heap_bottom;
 	c->heap_size = CUP_HEAP_PAGES * PAGE_SIZE;
 
+	/* The Win32 gate's entries: one fixed-stride slot per import, read-only and executable in the
+	 * program's space, written by the kernel and never by the program. The gate takes the call
+	 * number from the RIP a syscall came from, so this page is the thing a program cannot forge:
+	 * an entry it did not import has no slot, and a number in a register buys nothing. */
+	uint64_t gate_pages = ((uint64_t)CUP_GATE_SLOTS * CUP_GATE_STRIDE + PAGE_SIZE - 1) / PAGE_SIZE;
+	uint64_t gate_top = heap_bottom;
+	uint64_t gate_bottom = gate_top - gate_pages * PAGE_SIZE;
+	for (uint64_t va = gate_bottom; va < gate_top; va += PAGE_SIZE) {
+		uint64_t gp = pmm_alloc_zero(0);
+		if (!gp) {
+			*err = "out of memory for the gate's entries";
+			return false;
+		}
+		if (!vmm_map(&c->space, va, gp, VM_P | VM_U)) {   /* no VM_NX: entries are code */
+			*err = "cannot map a gate page";
+			return false;
+		}
+	}
+	if (c->ranges == CUP_MAX_RANGES) {
+		*err = "too many ranges for this Cup";
+		return false;
+	}
+	c->range[c->ranges].start = gate_bottom;
+	c->range[c->ranges].end = gate_top;
+	c->range[c->ranges].flags = VM_P | VM_U;
+	c->ranges++;
+	c->gate_va = gate_bottom;
+	c->gate_slots = CUP_GATE_SLOTS;
+
 	struct cup_heap *h = vmm_window(&c->space, meta_page, NULL);
 	if (!h) {
 		*err = "cannot reach the heap's bookkeeping page";
@@ -427,6 +456,11 @@ bool cup_load_pe(struct cup *c, const void *blob, size_t size, const char **err)
 		*err = "too many ranges for this Cup";
 		return false;
 	}
+	/* The stack, the scratch page, the heap and the gate's entry page are mapped before the
+	 * image, not after: the loader asks the gate for a slot per import while it loads, and a
+	 * gate with no page yet would hand back nothing and every import would fail to bind. */
+	if (!map_stack(c, err))
+		return false;
 	struct pe_loaded l;
 	enum pe_load_err le = pe_load(&c->space, &img, USER_BASE, reg, true, &l);
 	if (le != PE_LOAD_OK) {
@@ -437,8 +471,7 @@ bool cup_load_pe(struct cup *c, const void *blob, size_t size, const char **err)
 	c->range[c->ranges].end = l.base + l.image_size;
 	c->range[c->ranges].flags = VM_P | VM_U;
 	c->ranges++;
-	if (!map_stack(c, err))
-		return false;
+	c->image_base = l.base;
 	c->entry = l.base + img.entry_rva;
 	c->stack_top = USER_STACK_TOP - 8;
 	return true;

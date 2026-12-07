@@ -88,6 +88,8 @@ static uint64_t align_up(uint64_t v, uint64_t a)
 size_t (*pe_stub_hook)(const char *module, size_t mod_len, const char *fn, size_t fn_len,
 		       uint8_t *code, size_t cap);
 
+uint64_t (*pe_gate_hook)(const char *module, size_t mod_len, const char *fn, size_t fn_len);
+
 /* ---------- thunks ---------- */
 static void put32(uint8_t *b, uint32_t v)
 {
@@ -376,8 +378,21 @@ static enum pe_load_err do_imports(struct import_ctx *c)
 				while (hoff + 2 + fname_len < c->img->size && fname_len < 512 &&
 				       fname[fname_len])
 					fname_len++;
-				/* a program's own stub for this import (the Win32 gate) wins over the
-				 * registry: the code bytes go in the thunk page like any other thunk */
+				/* the Win32 gate's own entry for this import wins over the registry:
+				 * the IAT gets the address of a fixed-stride slot in the gate's page,
+				 * which the kernel wrote and the program cannot write */
+				if (pe_gate_hook) {
+					uint64_t gva = pe_gate_hook(module, mod_len, fname, fname_len);
+					if (gva) {
+						if (!put_bytes(c->space, c->out->base + ft + i * 8, &gva, 8))
+							return PE_LOAD_E_MAP;
+						c->out->thunks++;
+						c->out->imports++;
+						continue;
+					}
+				}
+				/* a program's own stub for this import: the code bytes go in the thunk
+				 * page like any other thunk */
 				if (pe_stub_hook) {
 					uint8_t code[128];
 					size_t n = pe_stub_hook(module, mod_len, fname, fname_len, code,

@@ -1394,6 +1394,17 @@ static const char *const gate_site_names[GS_COUNT] = {
 };
 #endif
 
+#ifndef HOST_TEST
+/* The gate's entry page (built by w32_gate_thunk below): what each slot dispatches to, and how
+ * many calls the gate refused because they did not come from an entry the kernel wrote. */
+static struct cup *gate_cup;
+static uint32_t gate_slot_sel[CUP_GATE_SLOTS];
+static bool gate_slot_disp[CUP_GATE_SLOTS];
+static unsigned gate_slot_count;
+static unsigned gate_refused_page;
+static unsigned gate_refused_bytes;
+#endif
+
 void win32_gate_sites_print(void)
 {
 #ifndef HOST_TEST
@@ -1402,6 +1413,9 @@ void win32_gate_sites_print(void)
 	kprintf("       gate: ");
 	for (int i = 0; i < GS_COUNT; i++)
 		kprintf("%s %u%s", gate_site_names[i], gate_sites[i], i + 1 < GS_COUNT ? ", " : "\n");
+	kprintf("       gate: %u entries, %u calls refused from outside the entry page, "
+		"%u from inside a slot but not at its syscall\n",
+		gate_slot_count, gate_refused_page, gate_refused_bytes);
 #endif
 }
 
@@ -3587,6 +3601,185 @@ static unsigned gate_index(const char *dll, const char *name)
 }
 
 /* The pe_load stub hook: bytes for one import, or 0 when the table has no such name. */
+#ifndef HOST_TEST
+/* ---- the gate's entry page ---------------------------------------------------------------- */
+
+/*
+ * A program's import is a slot in one page of its own address space: fixed stride, read-only,
+ * executable, written when the image is loaded and never afterwards. The entry carries its own
+ * number in its own code, but the number the gate acts on comes from the RIP the syscall was made
+ * at, checked against the bytes in that slot. So a register the program owns cannot choose a
+ * binding: only an entry the kernel wrote can, and only for an import this image actually has.
+ */
+#define GATE_STRIDE CUP_GATE_STRIDE
+
+void win32_gate_cup(struct cup *c)
+{
+	gate_cup = c;
+	gate_slot_count = 0;
+	gate_refused_page = 0;
+	gate_refused_bytes = 0;
+	memset(gate_slot_sel, 0, sizeof gate_slot_sel);
+	memset(gate_slot_disp, 0, sizeof gate_slot_disp);
+}
+
+/* The bytes of one entry: the stub the gate has always used, with its own number in its own
+ * immediate. Returns the length, or 0 when the template does not fit a slot. */
+static size_t gate_entry_bytes(uint32_t sel, bool disp, uint8_t *code, size_t cap)
+{
+	const uint8_t *a = disp ? w32_disp_start : w32_stub_start;
+	size_t n = (size_t)((disp ? w32_disp_end : w32_stub_end) - a);
+	size_t imm = (size_t)((disp ? w32_disp_imm : w32_stub_imm) - a);
+	if (n == 0 || n > cap)
+		return 0;
+	memcpy(code, a, n);
+	code[imm] = (uint8_t)sel;
+	code[imm + 1] = (uint8_t)(sel >> 8);
+	code[imm + 2] = (uint8_t)(sel >> 16);
+	code[imm + 3] = (uint8_t)(sel >> 24);
+	return n;
+}
+
+/* Where the syscall instruction sits inside an entry of this form. The same for every entry of
+ * the same kind, because every entry of a kind is the same bytes. */
+static size_t gate_entry_syscall(const uint8_t *code, size_t n)
+{
+	for (size_t i = 0; i + 1 < n; i++)
+		if (code[i] == 0x0F && code[i + 1] == 0x05)
+			return i;
+	return (size_t)-1;
+}
+
+uint64_t w32_gate_thunk(const char *module, size_t mod_len, const char *fn, size_t fn_len)
+{
+	char d[32], f[48];
+	if (!gate_cup || !gate_cup->gate_va || gate_slot_count >= gate_cup->gate_slots)
+		return 0;
+	if (mod_len == 0 || mod_len >= sizeof(d) || fn_len == 0 || fn_len >= sizeof(f))
+		return 0;
+	for (size_t i = 0; i < mod_len; i++)
+		d[i] = (module[i] >= 'A' && module[i] <= 'Z') ? (char)(module[i] + 32) : module[i];
+	d[mod_len] = '\0';
+	memcpy(f, fn, fn_len);
+	f[fn_len] = '\0';
+	unsigned idx = gate_index(d, f);
+	if (!idx)
+		return 0;
+	bool disp = !strcmp(d, "user32.dll") && !strcmp(f, "DispatchMessageW");
+	uint32_t dsel = disp ? (uint32_t)BINDING_COUNT + 1u : idx;   /* what w32_gate_call acts on */
+	uint8_t code[GATE_STRIDE];
+	memset(code, 0x90, sizeof code);   /* the rest of the slot is nop, so its bytes are known */
+	if (!gate_entry_bytes(W32_SEL_BASE + dsel, disp, code, sizeof code))
+		return 0;
+	unsigned slot = gate_slot_count;
+	uint64_t va = gate_cup->gate_va + (uint64_t)slot * GATE_STRIDE;
+	uint8_t *p = vmm_window(&gate_cup->space, va, NULL);
+	if (!p)
+		return 0;
+	memcpy(p, code, sizeof code);
+	gate_slot_sel[slot] = dsel;
+	gate_slot_disp[slot] = disp;
+	gate_slot_count++;
+	return va;
+}
+
+/* A check of the check, run on the machine rather than argued about: the entry's own RIP is
+ * accepted, a RIP one byte off it is refused, a RIP outside the page is refused, and a slot whose
+ * bytes the kernel has altered - which a program cannot do, but the kernel can - is refused until
+ * it is put back. Every refusal here is counted and then discounted, so the counters a boot prints
+ * are the program's calls and not this. */
+bool w32_gate_selfcheck(struct cup *c, char *why, size_t cap)
+{
+	unsigned saved_page = gate_refused_page, saved_bytes = gate_refused_bytes;
+	bool ok = true;
+	unsigned sel = 0;
+	if (!c || !c->gate_va || !gate_slot_count) {
+		ksnprintf(why, cap, "no entries to check");
+		return false;
+	}
+	uint64_t va = c->gate_va;
+	uint8_t want[GATE_STRIDE];
+	memset(want, 0x90, sizeof want);
+	size_t n = gate_entry_bytes(W32_SEL_BASE + gate_slot_sel[0], gate_slot_disp[0], want,
+				    sizeof want);
+	size_t sys = n ? gate_entry_syscall(want, n) : (size_t)-1;
+	if (sys == (size_t)-1) {
+		ksnprintf(why, cap, "the first entry has no syscall in it");
+		return false;
+	}
+	if (!w32_gate_from_rip(c, va + sys + 2, &sel)) {
+		ksnprintf(why, cap, "the entry's own RIP was refused");
+		ok = false;
+	}
+	if (w32_gate_from_rip(c, va + sys + 3, &sel)) {
+		ksnprintf(why, cap, "a RIP one byte past the syscall was accepted");
+		ok = false;
+	}
+	if (w32_gate_from_rip(c, c->gate_va + 0x100000, &sel)) {
+		ksnprintf(why, cap, "a RIP outside the page was accepted");
+		ok = false;
+	}
+	uint8_t *p = vmm_window(&c->space, va, NULL);
+	if (!p) {
+		ksnprintf(why, cap, "the entry page is not reachable from the kernel");
+		return false;
+	}
+	uint8_t keep = p[0];
+	p[0] = (uint8_t)(keep ^ 0xFF);
+	bool altered_refused = !w32_gate_from_rip(c, va + sys + 2, &sel);
+	p[0] = keep;
+	if (!altered_refused) {
+		ksnprintf(why, cap, "an entry whose bytes were altered was accepted");
+		ok = false;
+	}
+	if (!w32_gate_from_rip(c, va + sys + 2, &sel)) {
+		ksnprintf(why, cap, "the entry was refused after its bytes were put back");
+		ok = false;
+	}
+	gate_refused_page = saved_page;
+	gate_refused_bytes = saved_bytes;
+	if (ok)
+		ksnprintf(why, cap, "right RIP accepted, one byte off refused, outside refused, "
+			  "altered bytes refused");
+	return ok;
+}
+
+/* The number to act on, taken from the code the syscall came from. False means the call did not
+ * come from an entry the kernel wrote, and the caller must refuse it. */
+bool w32_gate_from_rip(struct cup *c, uint64_t rip, unsigned *sel)
+{
+	if (!c || !c->gate_va || rip < c->gate_va ||
+	    rip - c->gate_va >= (uint64_t)c->gate_slots * GATE_STRIDE) {
+		gate_refused_page++;
+		return false;
+	}
+	unsigned slot = (unsigned)((rip - c->gate_va) / GATE_STRIDE);
+	if (slot >= gate_slot_count) {
+		gate_refused_page++;               /* inside the page, in a slot nothing filled */
+		return false;
+	}
+	uint64_t va = c->gate_va + (uint64_t)slot * GATE_STRIDE;
+	uint8_t want[GATE_STRIDE], have[GATE_STRIDE];
+	memset(want, 0x90, sizeof want);
+	size_t n = gate_entry_bytes(W32_SEL_BASE + gate_slot_sel[slot], gate_slot_disp[slot],
+				    want, sizeof want);
+	if (!n || !cup_copy_in(c, have, va, sizeof have) || memcmp(have, want, sizeof have)) {
+		gate_refused_bytes++;              /* the slot does not hold the entry it should */
+		return false;
+	}
+	/* And the syscall has to be the one in this entry, not merely somewhere in the slot.
+	 * SYSCALL puts the *next* instruction's address in rcx, so the RIP we see is the two
+	 * bytes after the syscall instruction itself. */
+	size_t sys = gate_entry_syscall(want, n);
+	if (sys == (size_t)-1 || rip != va + sys + 2) {
+		gate_refused_bytes++;
+		return false;
+	}
+	*sel = gate_slot_sel[slot];
+	return true;
+}
+#endif
+
 size_t w32_stub_hook(const char *module, size_t mod_len, const char *fn, size_t fn_len,
 		     uint8_t *code, size_t cap)
 {

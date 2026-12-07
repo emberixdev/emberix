@@ -66,6 +66,9 @@ struct cup {
 	uint64_t cmdline_a, cmdline_w;        /* the process's own command lines, once built */
 	uint64_t heap_meta, heap_base;        /* the heap's bookkeeping page and its blocks */
 	uint32_t heap_size;
+	uint64_t image_base;                  /* where a PE image was mapped, for the boot log */
+	uint64_t gate_va;                     /* the Win32 gate's entry page, read-only and executable */
+	uint32_t gate_slots;                  /* fixed-stride entries it holds, one per import */
 };
 
 /* Makes an empty Cup with its own page tables (the kernel mapping is shared, read-only to apps). */

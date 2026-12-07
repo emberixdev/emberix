@@ -635,18 +635,28 @@ bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t why
 		return false;
 	}
 	const char *err = NULL;
-	/* the program's imports become stubs into the Win32 gate, not registry thunks */
-	pe_stub_hook = w32_stub_hook;
+	/* the program's imports become entries in the gate's own page: fixed stride, read-only,
+	 * executable, so the gate takes the call number from the code it ran */
+	win32_gate_cup(&exe_cup);
+	pe_gate_hook = w32_gate_thunk;
 	bool loaded = cup_load_pe(&exe_cup, image, size, &err);
-	pe_stub_hook = NULL;
+	pe_gate_hook = NULL;
 	if (!loaded) {
 		ksnprintf(why, whycap, "%s", err ? err : "the image did not load");
 		return false;
 	}
+	/* The gate's own check, on the image just loaded, before the program runs. */
+	{
+		char gwhy[128] = "";
+		if (w32_gate_selfcheck(&exe_cup, gwhy, sizeof gwhy))
+			kprintf("[ ok ] gate: entry check: %s\n", gwhy);
+		else
+			kprintf("[fail] gate: entry check: %s\n", gwhy);
+	}
 	win32_gate_begin(gate_user_ok, gate_exit);
 	win32_gate_scratch(cup_scratch(&exe_cup));
 	kprintf("exe: PE mapped at %#llx, entry %#llx, %u user ranges, capabilities %#x\n",
-		(unsigned long long)exe_cup.range[0].start, (unsigned long long)exe_cup.entry,
+		(unsigned long long)exe_cup.image_base, (unsigned long long)exe_cup.entry,
 		exe_cup.ranges, caps);
 	exe_used = true;
 	exe_reported = false;
@@ -662,6 +672,8 @@ extern const uint8_t builtin_testapi2[] __attribute__((weak));
 extern const size_t builtin_testapi2_size __attribute__((weak));
 extern const uint8_t builtin_testapi3[] __attribute__((weak));
 extern const size_t builtin_testapi3_size __attribute__((weak));
+extern const uint8_t builtin_testapi4[] __attribute__((weak));
+extern const size_t builtin_testapi4_size __attribute__((weak));
 
 /* The gate's test programs need the tree: api3 checks the current directory against the mounted
  * volume. So this runs after bringup_fs(), not with the Cup demo. */
@@ -676,13 +688,16 @@ static void gate_sites_probe(void)
 		const uint8_t *img;
 		const size_t *size;
 		const char *name;
-	} progs[2] = {
+	} progs[3] = {
 		{ builtin_testapi2, &builtin_testapi2_size, "api2.exe" },
 		{ builtin_testapi3, &builtin_testapi3_size, "api3.exe" },
+		{ builtin_testapi4, &builtin_testapi4_size, "api4.exe" },
 	};
 	if (!builtin_testapi2 || !builtin_testapi3)
 		return;
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < 3; i++) {
+		if (!progs[i].img)
+			continue;
 		char why[96] = "";
 		if (!win32_start_in_cup(progs[i].img, *progs[i].size, why, sizeof why)) {
 			console_set_color(COL_WARN, COL_BG);

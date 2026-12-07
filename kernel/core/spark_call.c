@@ -502,6 +502,11 @@ struct spark_ret spark_dispatch(struct cup *c, unsigned id, uint64_t a0, uint64_
 extern uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
 			      uint64_t sp) __attribute__((weak));
 extern bool win32_gate_active(void) __attribute__((weak));
+/* The gate's entry page: which binding a call came from, taken from the RIP the syscall was made
+ * at rather than from the selector the program put in a register. */
+extern bool w32_gate_from_rip(struct cup *c, uint64_t rip, unsigned *sel) __attribute__((weak));
+/* The user's RIP at the syscall instruction, saved by the entry stub before anything else. */
+extern uint64_t g_syscall_rip;
 
 /* The body of a Spark call. It runs on the kernel's own address space, always: the wrapper below
  * switches before it is entered. Everything it needs from the program arrives as numbers in
@@ -550,10 +555,18 @@ static struct spark_ret dispatch_body(uint64_t sel, uint64_t a0, uint64_t a1, ui
 		}
 	}
 	if (sel >= 0x10000u && sel < 0x11000u) {
-		/* a Win32 import stub: only a Cup the Win32 gate started may use it */
-		if (!w32_gate_call || !win32_gate_active || !win32_gate_active())
+		/* A Win32 import stub. Only a Cup the Win32 gate started may use one, and the number
+		 * the gate acts on comes from the entry the syscall was made at - not from %rax,
+		 * which the program owns. A hand-made call from anywhere else is refused, and the
+		 * refusal is counted, so a regression shows up as a number in the boot log rather
+		 * than as silence. */
+		if (!w32_gate_call || !w32_gate_from_rip || !win32_gate_active ||
+		    !win32_gate_active())
 			return ret(SPARK_E_PROHIBITED, 0);
-		return ret((int64_t)w32_gate_call((unsigned)(sel - 0x10000u), a0, a1, a2, a3, a4), 0);
+		unsigned gsel = 0;
+		if (!w32_gate_from_rip(c, g_syscall_rip, &gsel))
+			return ret(SPARK_E_PROHIBITED, 0);
+		return ret((int64_t)w32_gate_call(gsel, a0, a1, a2, a3, a4), 0);
 	}
 	return spark_dispatch(c, (unsigned)sel, a0, a1, a2, a3, a4);
 }
