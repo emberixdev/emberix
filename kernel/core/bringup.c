@@ -2191,7 +2191,7 @@ bool bringup_drivers(void)
 									   " through its own IAT: %u imports,"
 									   " exit 0, and the mark page says 0\n",
 									   gl.imports);
-								else
+								else {
 									/* Not green yet, and the cause is named rather than
 									 * hidden: the program runs, writes its sentinel, and
 									 * malloc answers 0 through the gate. The heap is set up
@@ -2212,6 +2212,7 @@ bool bringup_drivers(void)
 										mok ? "yes" : "no",
 										(unsigned long long)ga.heap_base,
 										hint32);
+								}
 								pe_unload(&ga.space, &gl);
 							}
 						}
