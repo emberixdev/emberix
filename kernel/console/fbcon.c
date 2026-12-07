@@ -81,6 +81,47 @@ void fbcon_store_release(void)
 
 size_t fbcon_store_bytes(void) { return (size_t)cells_cap * sizeof(uint16_t); }
 
+/* A snapshot of everything the console owns, so a check can borrow the console and hand it back
+ * with the screen exactly as it was. The grid is state a person is looking at; a self-test that
+ * wipes it is destroying the thing it is meant to be inspecting. */
+bool fbcon_save(struct fbcon_saved *s)
+{
+	if (!s)
+		return false;
+	s->cells = NULL;
+	s->bytes = fbcon_store_bytes();
+	if (s->bytes) {
+		s->cells = kmalloc(s->bytes);
+		if (!s->cells)
+			return false;
+		memcpy(s->cells, cells, s->bytes);
+	}
+	s->cx = fb.cx;
+	s->cy = fb.cy;
+	s->top = fb.top;
+	s->rows = fb.rows;
+	return true;
+}
+
+bool fbcon_restore(struct fbcon_saved *s)
+{
+	if (!s)
+		return false;
+	fb.top = s->top;
+	fb.rows = s->rows;
+	fb.cx = s->cx;
+	fb.cy = s->cy;
+	if (s->cells) {
+		(void)cells_reserve(fb.cols, fb.rows);
+		if (cells && cells_cap * sizeof(uint16_t) >= s->bytes)
+			memcpy(cells, s->cells, s->bytes);
+		kfree(s->cells);
+		s->cells = NULL;
+	}
+	fbcon_paint();
+	return true;
+}
+
 /* The colour id for the colours the console is drawing with now, added to the palette the first
  * time it is seen. A cell stores the id, so a repaint needs no colour state of its own. */
 static unsigned pal_use(void)

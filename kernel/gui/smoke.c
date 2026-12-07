@@ -642,7 +642,11 @@ static void check_console(struct smoke_report *r)
 	static const char desc[] = "title=Console smoke\nsummary=the band is drawn above the grid\n"
 				   "rule=1\n";
 	/* The frame that is on the screen before the console takes it, so the handover can be
-	 * judged by what a person would see change. */
+	 * judged by what a person would see change. The check borrows the console, so it saves what
+	 * the console owns first: a check that leaves the screen different from how it found it is
+	 * destroying the thing it was asked to look at. */
+	struct fbcon_saved saved;
+	bool saved_ok = fbcon_save(&saved);
 	uint64_t before = screen_hash();
 	int64_t h = g->console(900, 0, 0, desc);           /* a Cup id no real Cup has */
 	uint64_t after = screen_hash();
@@ -659,19 +663,21 @@ static void check_console(struct smoke_report *r)
 		     v == 'A' && g->console_key(h, 0, &v) == 0;
 	bool back = keyed && g->console_release(h) && !sparkgui_console_owned() &&
 		    fbcon_top() == top_before && fbcon_rows() == rows_before;
-	if (one && refused && wrote && keyed && band && painted && back)
+	/* Hand the console back exactly as it was found, and prove it by the pixels. */
+	bool clean = saved_ok && fbcon_restore(&saved) && screen_hash() == before;
+	if (one && refused && wrote && keyed && band && painted && back && clean)
 		add(r, "console", SMOKE_PASS,
 		    "one owner, a second Cup refused, the band drawn above the grid, the screen "
 		    "changed when the console painted, text written, a key in and out, whole screen "
-		    "given back");
+		    "given back, screen unchanged afterwards");
 	else
 		add(r, "console", SMOKE_FAIL,
 		    "console rules: owner %u, second %s, band %s, screen changed %s, write %s, "
-		    "key %s, release %s",
+		    "key %s, release %s, screen clean %s",
 		    sparkgui_console_owner(), refused ? "refused" : "ALLOWED",
 		    band ? "ok" : "MISSING", painted ? "ok" : "NO CHANGE IN THE PIXELS",
 		    wrote ? "ok" : "failed", keyed ? "ok" : "failed",
-		    back ? "ok" : "failed");
+		    back ? "ok" : "failed", clean ? "ok" : "CHANGED");
 #endif
 }
 
@@ -689,6 +695,9 @@ static void check_console_store(struct smoke_report *r)
 		return;
 	}
 	static const char desc[] = "title=Console cycle\nsummary=one cell store, taken and given back\n";
+	struct fbcon_saved saved;
+	bool saved_ok = fbcon_save(&saved);
+	uint64_t before = screen_hash();
 	size_t bytes = fbcon_store_bytes();
 	struct heap_stats a, b;
 	heap_get_stats(&a);                        /* the baseline is with the store in hand */
@@ -706,27 +715,29 @@ static void check_console_store(struct smoke_report *r)
 	bool freed = fbcon_store_bytes() == 0;
 	fbcon_paint();                              /* the console takes it again by painting */
 	size_t after = fbcon_store_bytes();
+	/* And the screen goes back exactly as the check found it. */
+	bool clean = saved_ok && fbcon_restore(&saved) && screen_hash() == before;
 	/* One allocation, so the pages it costs are the pages the whole run costs: allocs minus
 	 * frees is the live count, and it has to be the same before and after the cycles. */
 	bool same_pages = a.large_pages == b.large_pages && a.slab_pages == b.slab_pages;
 	bool same_live = (b.allocs - b.frees) == (a.allocs - a.frees);
 	bool steady = freed && cycles == 100 && after == bytes && bytes != 0 && same_pages &&
-		      same_live && heap_check();
+		      same_live && heap_check() && clean;
 	if (steady)
 		add(r, "cell-store", SMOKE_PASS,
 		    "%u B store, freed and retaken, 100 cycles, heap unchanged: large %llu slab "
-		    "%llu live %llu",
+		    "%llu live %llu, screen clean",
 		    (unsigned)after, (unsigned long long)b.large_pages,
 		    (unsigned long long)b.slab_pages, (unsigned long long)(b.allocs - b.frees));
 	else
 		add(r, "cell-store", SMOKE_FAIL,
 		    "store %u -> %u bytes, freed %s, %u cycles, large %llu -> %llu, slab %llu -> %llu, "
-		    "live %lld -> %lld, heap %s",
+		    "live %lld -> %lld, heap %s, screen clean %s",
 		    (unsigned)bytes, (unsigned)after, freed ? "ok" : "NOT FREED", cycles,
 		    (unsigned long long)a.large_pages, (unsigned long long)b.large_pages,
 		    (unsigned long long)a.slab_pages, (unsigned long long)b.slab_pages,
 		    (long long)(a.allocs - a.frees), (long long)(b.allocs - b.frees),
-		    heap_check() ? "ok" : "BROKEN");
+		    heap_check() ? "ok" : "BROKEN", clean ? "ok" : "CHANGED");
 #endif
 }
 

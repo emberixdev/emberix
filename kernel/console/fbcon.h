@@ -18,6 +18,15 @@ void fbcon_paint(void);
  * this is the only thing that gives it back. */
 void fbcon_store_release(void);
 size_t fbcon_store_bytes(void);
+/* Everything the console owns, for a check that has to borrow it: save before, restore after, and
+ * the screen is exactly as it was. */
+struct fbcon_saved {
+	uint16_t *cells;
+	size_t bytes;
+	uint32_t cx, cy, top, rows;
+};
+bool fbcon_save(struct fbcon_saved *s);
+bool fbcon_restore(struct fbcon_saved *s);
 /* Keep the top `px` pixels for a band the system draws; the grid starts below it. Returns the
  * rows left. 0 restores the whole screen. */
 unsigned fbcon_set_top(unsigned px);
