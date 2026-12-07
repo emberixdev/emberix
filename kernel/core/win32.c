@@ -521,6 +521,27 @@ static void reset_run_state(void)
 }
 
 static uint8_t *img_at_n(uint64_t va, uint64_t n);
+/* Writing into a program's memory: the same rule as reading it. The address is a number, the
+ * range is checked writable, and the bytes are copied out through that Cup's own tables - the
+ * kernel's window on a frame, or page by page for a range that spans one. */
+static bool img_put_n(uint64_t va, const void *src, uint64_t n)
+{
+#ifdef HOST_TEST
+	if (!gate_ok || !gate_ok(va, n))
+		return false;
+	memcpy((void *)(uintptr_t)va, src, (size_t)n);
+	return true;
+#else
+	struct cup *c = cup_current();
+	if (!gate_ok || !c)
+		return false;
+	struct up p = up_make(va);
+	if (!up_range_ok(c, p, (size_t)n, true))
+		return false;
+	return up_copy_out(c, p, src, (size_t)n);
+#endif
+}
+
 static uint8_t *img_at(uint64_t va)
 {
 	return img_at_n(va, 80);
@@ -820,20 +841,20 @@ static uint64_t __attribute__((ms_abi)) host_get_message(uint64_t msgp, uint64_t
 	if (sw && msgq_pop(&sw->q, &m)) {
 		if (m.id == 0x000F)
 			sw->paint_queued = false;
-		uint8_t *p = img_at(msgp);
-		if (!p) {
+		uint8_t msg[48];
+		memset(msg, 0, sizeof msg);
+		memcpy(msg + 0, &m.hwnd, 8);
+		memcpy(msg + 8, &m.id, 4);
+		memcpy(msg + 16, &m.wparam, 8);
+		memcpy(msg + 24, &m.lparam, 8);
+		uint32_t t = tick_ms;
+		memcpy(msg + 32, &t, 4);
+		if (!img_put_n(msgp, msg, sizeof msg)) {
 			snprintf(current->failed, sizeof(current->failed),
 				 "GetMessageW: bad MSG pointer");
 			current->queue_ended = true;
 			return 0;
 		}
-		memset(p, 0, 48);
-		memcpy(p + 0, &m.hwnd, 8);
-		memcpy(p + 8, &m.id, 4);
-		memcpy(p + 16, &m.wparam, 8);
-		memcpy(p + 24, &m.lparam, 8);
-		uint32_t t = tick_ms;
-		memcpy(p + 32, &t, 4);
 		current->messages++;
 		return 1;
 	}
@@ -2137,11 +2158,14 @@ static uint64_t __attribute__((ms_abi)) host_begin_paint(uint64_t hwnd, uint64_t
 	}
 	if (!p || !paint_in)
 		return 0;
-	memset(p, 0, 72);                        /* PAINTSTRUCT */
+	uint8_t ps_out[72];                      /* PAINTSTRUCT */
+	memset(ps_out, 0, sizeof ps_out);
 	uint64_t hdc = 1;
-	memcpy(p + 0, &hdc, 8);                  /* hdc */
+	memcpy(ps_out + 0, &hdc, 8);             /* hdc */
 	int32_t rc[4] = { 0, 0, paint_w, paint_h };
-	memcpy(p + 40, rc, sizeof(rc));          /* rcPaint, in client coordinates */
+	memcpy(ps_out + 40, rc, sizeof(rc));     /* rcPaint, in client coordinates */
+	if (!img_put_n(ps, ps_out, sizeof ps_out))
+		return 0;
 	return hdc;
 }
 
@@ -2163,7 +2187,8 @@ static uint64_t __attribute__((ms_abi)) host_get_client_rect(uint64_t hwnd, uint
 	if (!p)
 		return 0;
 	int32_t r[4] = { 0, 0, paint_w, paint_h };
-	memcpy(p, r, sizeof(r));
+	if (!img_put_n(rc, r, sizeof(r)))
+		return 0;
 	return 1;
 }
 
