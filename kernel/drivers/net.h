@@ -97,6 +97,8 @@ struct net_card_state {
 	uint8_t rxb0[16];
 };
 bool net_card_state(struct net_card_state *s);
+/* The scratch page armed as a receive ring before the real one, for the latch probe. */
+const uint8_t *net_dummy_page(void);
 
 /* The name of the card that started ("e1000", "rtl8139"), or "none" when no card is up. */
 const char *net_card_name(void);

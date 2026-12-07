@@ -96,6 +96,7 @@ const struct net_io *net_hardware_io(void)
  * by physical address, so it is static, aligned, and never moved. Receive is polled - the
  * interrupt vector is a later step - and a ping's poll loop drains it. */
 static uint8_t net_ring_block[E1000_RING_BYTES] __attribute__((aligned(16)));
+static uint8_t net_dummy_ring[512] __attribute__((aligned(16)));
 static struct e1000_ring net_ring;
 static struct net_link net_link_hw;
 static bool net_link_ready;
@@ -161,6 +162,11 @@ const char *net_note(void)
 #else
 	return "no network card: a host build has no card behind the driver";
 #endif
+}
+
+const uint8_t *net_dummy_page(void)
+{
+	return net_dummy_ring;
 }
 
 bool net_card_state(struct net_card_state *s)
@@ -263,6 +269,18 @@ bool net_start(struct net_device *n)
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDBAH, 0);
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDLEN, E1000_RING_SLOTS * 16u);
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDH, 0);
+	/* Probe: arm a dummy page first, then the real ring. If the model keeps the first base it ever
+	 * saw, the post lands in the dummy page and its 0xA5 fill changes. */
+	{
+		uint8_t *dummy = net_dummy_ring;
+		for (unsigned i = 0; i < 512; i++)
+			dummy[i] = 0xA5;
+		net_e1000_io.out32(net_e1000_io.ctx, E1000_RDLEN, E1000_RING_SLOTS * 16u);
+		net_e1000_io.out32(net_e1000_io.ctx, E1000_RDBAL,
+				   (uint32_t)(uintptr_t)net_dummy_ring);
+		net_e1000_io.out32(net_e1000_io.ctx, E1000_RDBAH, 0);
+		net_e1000_io.out32(net_e1000_io.ctx, E1000_RDT, E1000_RING_SLOTS - 1);
+	}
 	/* The receive ring is armed last, and only now that the card can reach memory: a ring armed
 	 * before the bus-master bit is set is a ring the card has never seen. RDLEN, RDBA, RDT. */
 	net_e1000_io.out32(net_e1000_io.ctx, E1000_RDLEN, E1000_RING_SLOTS * 16u);

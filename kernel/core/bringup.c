@@ -943,6 +943,13 @@ bool bringup_drivers(void)
 				if (!hits)
 					kprintf("       net: no completed rx descriptor in the 2 MiB"
 						" around the ring\n");
+				const uint8_t *dummy = net_dummy_page();
+				unsigned changed = 0;
+				for (unsigned i = 0; i < 512; i++)
+					if (dummy[i] != 0xA5)
+						changed++;
+				kprintf("       net: the dummy ring page armed before the real one:"
+					" %u of 512 bytes changed\n", changed);
 			}
 			if (net_card_state(&w))
 				kprintf("       net: rxd0 %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
