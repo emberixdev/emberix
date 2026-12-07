@@ -178,6 +178,25 @@ int logon_run(void)
 	height = h;
 	kbd_state_init(&ks);
 	mouse_init(&ms, w, h);
+	/* The controller is opened here, not left to the desktop: a logon screen that only works
+	 * after the desktop has started is a logon screen with an ordering bug in it. */
+	{
+		bool irq = i8042_irq_init();
+		/* Enable the aux port and its data reporting, with the controller's own handshake. */
+		for (unsigned i = 0; i < 10000 && (inb(0x64) & 0x02); i++)
+			;
+		outb(0x64, 0xA8);
+		for (unsigned i = 0; i < 10000 && (inb(0x64) & 0x02); i++)
+			;
+		outb(0x64, 0xD4);
+		for (unsigned i = 0; i < 10000 && (inb(0x64) & 0x02); i++)
+			;
+		outb(0x60, 0xF4);
+		for (unsigned i = 0; i < 10000 && (inb(0x64) & 0x01); i++)
+			(void)inb(0x60);
+		kprintf("[ ok ] Logon: the mouse is live before the chooser draws (irq %s)\n",
+			irq ? "yes" : "no, polling");
+	}
 	sel = (int)eb_profile_current();
 	if (sel < 0 || sel >= (int)eb_profile_count())
 		sel = 0;
