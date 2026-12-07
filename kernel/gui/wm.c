@@ -27,6 +27,14 @@ static int next_id = 1;
 static int screen_w, screen_h;
 static int focus = -1;                             /* index into windows */
 static int tb_h = WM_TASKBAR_H;   /* this frame's bar height: a proportion of the screen */
+/* One unit of the target's bar: its bar is 29 px and everything on it is measured in those
+ * pixels - the start button 96 of them wide, a task button 21 high sitting 4 up from the bottom,
+ * 3 between buttons. At 800x600 the unit is 1 and the numbers are the target's exactly; on a
+ * bigger screen everything grows together instead of the bar growing alone. */
+static int uu(int n)
+{
+	return (tb_h * n + 14) / 29;
+}
 static void (*overlay_dismiss)(void);               /* the shell's menu-dismiss hook */
 static char status_text[80];
 static char banner[80];
@@ -1717,16 +1725,17 @@ static int start_button_width(void)
 	/* the flag, the gap after it, the label and the padding after that: the Luna button is a
 	 * band flush with the screen's left edge, rounded on its right, and drawing uses these same
 	 * four numbers so a click lands where the button is drawn */
-	return 6 + 16 + 6 + fnt_width(&font_bold_italic, start_label, (size_t)n) + 14;
+	(void)n;
+	return uu(96);                  /* the target's start button, in its own units */
 }
 
 /* Where the task button for window `i` is, or false when the bar has no room for it. */
 static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
 {
-	int x = WM_PAD;
+	int x = uu(8);
 	int sw = start_button_width();
 	if (sw)
-		x += sw + WM_PAD;
+		x += sw + uu(6);
 	int tray_w = clock_text[0]
 			     ? fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) + 3 * WM_PAD
 			     : 0;
@@ -1736,18 +1745,18 @@ static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
 			continue;              /* a menu owned by the bar is not a button */
 		int n = text_len(windows[k].title);
 		bool has_icon = windows[k].icon || title_icon;
-		int w = 2 * WM_PAD + (has_icon ? WM_ICON + 6 : 0) +
+		int w = 2 * uu(8) + (has_icon ? uu(16) + uu(6) : 0) +
 			fnt_width(&font_ui, windows[k].title, (size_t)n);
-		if (w > 190)
-			w = 190;
-		if (x + w > bar_w - WM_PAD - tray_w - WM_PAD)
+		if (w > uu(190))
+			w = uu(190);
+		if (x + w > bar_w - uu(8) - tray_w - uu(8))
 			return false;
 		if (slot == i) {
 			*bx = x;
 			*bw = w;
 			return true;
 		}
-		x += w + 2;
+		x += w + uu(3);
 		slot++;
 	}
 	return false;
@@ -1799,7 +1808,7 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 			       ramp_row(t->bar_ramp, t->bar_ramp_n, gy, tb_h,
 					t->taskbar_top, t->taskbar_bottom), 255);
 
-	int ty = y + 3, th = tb_h - 6;
+	int ty = y + uu(4), th = uu(21);   /* the target's: 21 units high, 4 up */
 	int x = WM_PAD;
 
 	/* the start orb: a glossy blue ball, brighter at the top, with the label beside it */
@@ -2136,7 +2145,7 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 	int bar_y = screen_h - tb_h;
 	if (y >= bar_y) {
 		int sw = start_button_width();
-		if (sw && inside(x, y, WM_PAD, bar_y + 3, sw, tb_h - 6)) {
+		if (sw && inside(x, y, 0, bar_y + uu(4), sw, uu(21))) {
 			if (start_hook)
 				start_hook();
 			return;
@@ -2149,7 +2158,7 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 			if (!task_button_rect(screen_w, slot, &bx, &bw))
 				break;
 			slot++;
-			if (inside(x, y, bx, bar_y + 3, bw, tb_h - 6)) {
+			if (inside(x, y, bx, bar_y + uu(4), bw, uu(21))) {
 				wm_raise(windows[i].id);
 				return;
 			}
