@@ -41,7 +41,7 @@ struct tb_layout {
 	int thickness;
 	bool locked;
 };
-static struct tb_layout tb = { TB_DOCK_BOTTOM, WM_TASKBAR_H, true };
+static struct tb_layout tb = { TB_DOCK_LEFT, WM_TASKBAR_H, true };
 
 /* Where the bar sits on a screen of w by h. Every other rect on the bar is measured from this. */
 static void tb_rect(int w, int h, int *bx, int *by, int *bw, int *bh)
@@ -1849,7 +1849,9 @@ static int tb_tray_span(void)
 	if (n)
 		span += (int)n * tray_icon_w() + (int)(n - 1) * uu(2);
 	if (clock_text[0])
-		span += font_ui.line_height;
+		/* the clock is turned, so the room it needs is the length of its text, not the
+		 * height of a line */
+		span += fnt_width(&font_ui, clock_text, (size_t)text_len(clock_text)) + uu(2);
 	return span;
 }
 
@@ -2065,14 +2067,15 @@ static void draw_taskbar_vertical(struct surface *s, const struct gui_theme *t)
 			iy += tray_icon_w() + uu(2);
 		}
 		if (clock_text[0]) {
+			/* turned a quarter turn and read bottom to top: a 29 px bar has no room for
+			 * the clock across it, and shortening the text would throw the zone away */
 			int n = text_len(clock_text);
-			int tw = fnt_width(&font_ui, clock_text, (size_t)n);
-			int cx = tx + (tw2 - tw) / 2;
-			if (cx < tx + 2)
-				cx = tx + 2;
-			int cy3 = ty3 + th2 - font_ui.line_height - uu(2);
-			fnt_draw(s, &font_ui, cx + 1, cy3 + 1, clock_text, (size_t)n, 0x0A1118u);
-			fnt_draw(s, &font_ui, cx, cy3, clock_text, (size_t)n, 0xFFFFFFu);
+			int run = th2 - 2 * uu(4);
+			size_t fit = fnt_len_fit(&font_ui, clock_text, (size_t)n, run);
+			int cx = tx + (tw2 - font_ui.line_height) / 2 + font_ui.ascent;
+			int cbot = ty3 + th2 - uu(4);
+			fnt_draw_up(s, &font_ui, cx + 1, cbot + 1, clock_text, fit, 0x0A1118u);
+			fnt_draw_up(s, &font_ui, cx, cbot, clock_text, fit, 0xFFFFFFu);
 		}
 	}
 }

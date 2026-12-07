@@ -26,5 +26,9 @@ int fnt_width(const struct font_ui *f, const char *t, size_t len);
 size_t fnt_len_fit(const struct font_ui *f, const char *t, size_t len, int width);
 int fnt_draw(struct surface *s, const struct font_ui *f, int x, int y, const char *t,
 	     size_t len, uint32_t rgb);
+/* The same text turned a quarter turn counter-clockwise, reading bottom to top, starting at
+ * y_bottom and walking up. Used by the taskbar when it is docked to a side. */
+int fnt_draw_up(struct surface *s, const struct font_ui *f, int x, int y_bottom, const char *t,
+		size_t len, uint32_t rgb);
 
 #endif

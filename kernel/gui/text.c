@@ -99,3 +99,38 @@ int fnt_draw(struct surface *s, const struct font_ui *f, int x, int y, const cha
 	}
 	return pen;
 }
+
+/* The same text turned a quarter turn counter-clockwise, reading bottom to top: the pen walks up
+ * the screen and each glyph's rows become columns. A vertical taskbar has no room for a clock
+ * laid out across it, and truncating the text would throw away the zone, so the clock is turned
+ * instead. Returns the pen's y after the last glyph. */
+int fnt_draw_up(struct surface *s, const struct font_ui *f, int x, int y_bottom,
+		const char *t, size_t len, uint32_t rgb)
+{
+	if (!s || !t)
+		return y_bottom;
+	int pen = y_bottom;
+	for (size_t i = 0; i < len && t[i]; i++) {
+		uint32_t code = (uint8_t)t[i];
+		if (code < f->first || code >= f->first + f->count)
+			continue;
+		const struct font_ui_glyph *g = &f->glyphs[code - f->first];
+		if (g->width) {
+			/* the ink box (width by height) becomes (height by width) */
+			int gx = x + g->top;
+			int gy = pen - (int)g->width - g->left;
+			for (int row = 0; row < g->height; row++) {
+				const uint8_t *src = f->coverage + g->offset + (size_t)row * g->width;
+				for (int col = 0; col < g->width; col++) {
+					uint8_t a = src[col];
+					if (!a)
+						continue;
+					gui_paint_rect(s, gx + row, gy + (int)g->width - 1 - col, 1, 1,
+						       rgb, a);
+				}
+			}
+		}
+		pen -= g->advance;
+	}
+	return pen;
+}
