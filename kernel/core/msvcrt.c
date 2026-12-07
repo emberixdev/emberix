@@ -168,9 +168,32 @@ static uint64_t __attribute__((ms_abi)) crt_malloc(uint64_t n)
 	return 0;
 #else
 	struct cup *c = cup_current();
-	if (!c || n == 0)
+	if (!c || n == 0) {
+		/* A zero here is the kind of answer that costs a boot to explain, so it explains
+		 * itself: which of the two, and what the Cup's heap looked like. */
+		static bool said;
+		if (!said) {
+			said = true;
+			kprintf("[warn] msvcrt: malloc(%llu) refused: %s, heap %#llx size %#x\n",
+				(unsigned long long)n, c ? "size 0" : "no Cup",
+				(unsigned long long)(c ? c->heap_meta : 0),
+				(unsigned)(c ? c->heap_size : 0));
+		}
 		return 0;
-	return cup_heap_alloc(c, (size_t)n, false);
+	}
+	uint64_t got = cup_heap_alloc(c, (size_t)n, false);
+	if (!got) {
+		static bool said2;
+		if (!said2) {
+			said2 = true;
+			kprintf("[warn] msvcrt: malloc(%llu) refused by the heap: heap %#llx"
+				" size %#x base %#llx, %u refused before\n",
+				(unsigned long long)n, (unsigned long long)c->heap_meta,
+				(unsigned)c->heap_size, (unsigned long long)c->heap_base,
+				cup_heap_refused(c));
+		}
+	}
+	return got;
 #endif
 }
 

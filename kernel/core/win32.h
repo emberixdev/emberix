@@ -93,6 +93,11 @@ void win32_gate_sites_print(void);
 struct compat_frame;
 uint64_t w32_gate_compat(struct compat_frame *f);
 void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes);
+struct cup;
+bool w32_gate_compat_selfcheck(struct cup *c, char *why, size_t cap);
+/* The same for the 32-bit entry, plus the slots refused because the kernel never wrote a selector
+ * into them. */
+void w32_gate_compat_counts32(unsigned *accepted, unsigned *page, unsigned *bytes, unsigned *sel);
 /* Why the last 32-bit entry was refused: see the codes in win32.c. 0 means it was accepted. */
 unsigned w32_gate_compat_why(void);
 /* The same reason as words, so a boot log names the check instead of printing a number nobody

@@ -583,6 +583,12 @@ void bringup_cup(void)
 	/* Which of the gate's converted pointer sites this boot actually reached. A site at zero
 	 * has not been exercised, whatever the code says. */
 	win32_gate_sites_print();
+	{
+		unsigned a32=0, p32=0, b32=0, s32=0;
+		w32_gate_compat_counts32(&a32, &p32, &b32, &s32);
+		if (a32 || p32 || b32 || s32)
+			kprintf("       gate: 32-bit %u accepted, %u refused (page), %u (bytes), %u (a slot with no selector)\n", a32, p32, b32, s32);
+	}
 	/* And the C runtime's table: what the gate serves, and what it refuses with the reason.
 	 * Printed on every boot, not only when a program imports it, because a refusal is a
 	 * statement about this system and not about one program. */
@@ -634,6 +640,12 @@ static void gate_exit(int code)
 	win32_gate_end();
 	/* The .exe Cup's sites, printed when it finishes rather than when it starts. */
 	win32_gate_sites_print();
+	{
+		unsigned a32=0, p32=0, b32=0, s32=0;
+		w32_gate_compat_counts32(&a32, &p32, &b32, &s32);
+		if (a32 || p32 || b32 || s32)
+			kprintf("       gate: 32-bit %u accepted, %u refused (page), %u (bytes), %u (a slot with no selector)\n", a32, p32, b32, s32);
+	}
 	cup_exit((int64_t)code);
 }
 
@@ -801,6 +813,12 @@ static void gate_sites_probe(void)
 			kprintf("[ ok ] gate probe: %s exited 0\n", progs[i].name);
 	}
 	win32_gate_sites_print();
+	{
+		unsigned a32=0, p32=0, b32=0, s32=0;
+		w32_gate_compat_counts32(&a32, &p32, &b32, &s32);
+		if (a32 || p32 || b32 || s32)
+			kprintf("       gate: 32-bit %u accepted, %u refused (page), %u (bytes), %u (a slot with no selector)\n", a32, p32, b32, s32);
+	}
 }
 
 bool win32_exe_finished(int *exit_code, bool *faulted)
@@ -2063,6 +2081,12 @@ bool bringup_drivers(void)
 				/* A converted pointer site that nothing called is not a tested site: this line
 		 * says which of them ran on this boot. */
 		win32_gate_sites_print();
+		{
+			unsigned a32=0, p32=0, b32=0, s32=0;
+			w32_gate_compat_counts32(&a32, &p32, &b32, &s32);
+			if (a32 || p32 || b32 || s32)
+				kprintf("       gate: 32-bit %u accepted, %u refused (page), %u (bytes), %u (a slot with no selector)\n", a32, p32, b32, s32);
+		}
 		kprintf("       net: tcp state %u, sent %u recd %u retx %u ooo %u/%u"
 					" bad %u, snd_una %#x snd_nxt %#x rcv_nxt %#x wnd %u rx %u\n",
 					(unsigned)ni.tcp.state, ni.tcp.sent, ni.tcp.recd,
@@ -2147,7 +2171,7 @@ bool bringup_drivers(void)
 									pe_load_err_str(ge2));
 							} else {
 								ga.entry = 0x00401000;
-								ga.stack_top = 0x00502000 - 16;
+								ga.stack_top = 0x00503000 - 16;   /* the top of the stack page, not the mark page below it */
 								ga.user32 = true;
 								ga.range[0].start = 0x00400000;
 								ga.range[0].end = 0x00404000;
@@ -2158,6 +2182,16 @@ bool bringup_drivers(void)
 								ga.ranges = 2;
 								gate32_probe_cup = &ga;
 								win32_gate_begin(gate32_probe_ok, gate_exit);
+								{
+									char cwhy[128] = "";
+									if (w32_gate_compat_selfcheck(&ga, cwhy,
+												      sizeof cwhy))
+										kprintf("[ ok ] gate: 32-bit"
+											" entry check: %s\n", cwhy);
+									else
+										kprintf("[fail] gate: 32-bit"
+											" entry check: %s\n", cwhy);
+								}
 								cup_start(&ga);
 								uint64_t adue = net_ms() + 3000u;
 								while (cup_running(&ga) && net_ms() < adue)
@@ -2185,12 +2219,15 @@ bool bringup_drivers(void)
 										" reached its own code: sentinel %#x\n",
 										extra);
 								else if (!cup_running(&ga) && ga.exited && mok &&
-									 mark == 0)
+									 mark == 0 && ga.exit_code == 42)
 									OK("Exe: the 32-bit api6 ran from a file"
 									   " and called five msvcrt functions"
 									   " through its own IAT: %u imports,"
-									   " exit 0, and the mark page says 0\n",
-									   gl.imports);
+									   " the mark page says 0, and the exit code"
+									   " the kernel recorded is %lld - the"
+									   " program's own 42, passed on its stack"
+									   " through the gate\n",
+									   gl.imports, (long long)ga.exit_code);
 								else {
 									/* Not green yet, and the cause is named rather than
 									 * hidden: the program runs, writes its sentinel, and
@@ -2200,11 +2237,12 @@ bool bringup_drivers(void)
 									kprintf("[skip] Exe: the 32-bit api6 ran from a file"
 										" but malloc answered 0 through the gate:"
 										" mark %#x, sentinel %#x, heap %#llx size %#x,"
-										" refused %u, %u imports\n",
+										" refused %u, exit code %lld,"
+										" %u imports\n",
 										mark, extra,
 										(unsigned long long)ga.heap_meta,
 										ga.heap_size, cup_heap_refused(&ga),
-										gl.imports);
+										(long long)ga.exit_code, gl.imports);
 									kprintf("       exe: the 32-bit api6, for the"
 										" record: running %s, read %s, base %#llx,"
 										" malloc said %#x\n",

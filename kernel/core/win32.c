@@ -1411,6 +1411,10 @@ static bool gate_slot_disp[CUP_GATE_SLOTS];
 static unsigned gate_slot_count;
 static unsigned gate_refused_page;
 static unsigned gate_refused_bytes;
+static unsigned gate32_accepted, gate32_refused_page, gate32_refused_bytes;
+/* A slot whose selector the kernel never wrote is a call the kernel cannot name, so it is refused
+ * and counted here rather than dispatched as selector 0 and answered with a zero. */
+static unsigned gate32_refused_sel;
 #endif
 
 void win32_gate_sites_print(void)
@@ -3721,6 +3725,10 @@ void win32_gate_cup(struct cup *c)
 	gate_slot_count = 0;
 	gate_refused_page = 0;
 	gate_refused_bytes = 0;
+	gate32_accepted = 0;
+	gate32_refused_page = 0;
+	gate32_refused_bytes = 0;
+	gate32_refused_sel = 0;
 	memset(gate_slot_sel, 0, sizeof gate_slot_sel);
 	memset(gate_slot_disp, 0, sizeof gate_slot_disp);
 }
@@ -3812,7 +3820,6 @@ struct compat_frame {
 	uint64_t eip, cs, eflags, esp, ss;
 };
 
-static unsigned gate32_accepted, gate32_refused_page, gate32_refused_bytes;
 /* Which check refused the last 32-bit entry: a refusal has to name itself, or the count is a
  * number with no cause. 1 no Cup, 2 not the gate's Cup, 3 not user32, 4 no gate page,
  * 5 the frame is not 32-bit, 6 the EIP is not after an int 0x80 in the page, 7 no window,
@@ -3840,6 +3847,8 @@ const char *w32_gate_compat_why_name(unsigned why)
 	case 6: return "the EIP is not after an int 0x80 in the page";
 	case 7: return "the gate page has no kernel window";
 	case 8: return "the bytes are not the kernel's";
+	case 9: return "the slot has no selector: nothing was dispatched";
+	case 10: return "an argument could not be read from the program's stack";
 	default: return "?";
 	}
 }
@@ -4106,11 +4115,8 @@ void w32_callback_print(void)
 
 extern uint64_t w32_compat_rax;
 
-uint64_t w32_gate_compat(struct compat_frame *f)
+static uint64_t gate_compat_dispatch(struct cup *c, struct compat_frame *f)
 {
-	struct cup *c = cup_current();
-	gate32_last = *f;
-	gate32_last_seen = true;
 	if (!c) {
 		gate32_why = 1;
 		gate32_refused_page++;
@@ -4204,11 +4210,98 @@ uint64_t w32_gate_compat(struct compat_frame *f)
 	uint64_t a[4] = { 0, 0, 0, 0 };
 	for (unsigned k = 0; k < 4; k++) {
 		uint32_t v = 0;
-		if (!cup_copy_in(c, &v, (uint64_t)(uint32_t)f->esp + 4u + 4u * k, sizeof v))
-			break;
+		if (!cup_copy_in(c, &v, (uint64_t)(uint32_t)f->esp + 4u + 4u * k, sizeof v)) {
+			/* An argument the kernel cannot read is not a zero argument. Dispatching with
+			 * a[0] still 0 is how ExitProcess(1) became "exited (code 0)": the frame's
+			 * stack was outside the Cup's ranges, the read failed, and the call went out
+			 * with a number nobody gave it. Refused and named instead. */
+			gate32_why = 10;
+			gate32_refused_bytes++;
+			return 0;
+		}
 		a[k] = v;
 	}
+	/* A slot with no selector is a call nothing can answer. Dispatching it as selector 0 would
+	 * return a zero that looks like the function's own answer, which is the stub-that-lies shape
+	 * this gate exists to rule out; so it is refused, counted, and named. */
+	if (gate_slot_sel[slot] == 0) {
+		gate32_why = 9;
+		gate32_refused_sel++;
+		return 0;
+	}
 	return w32_gate_call(gate_slot_sel[slot], a[0], a[1], a[2], a[3], 0);
+}
+
+uint64_t w32_gate_compat(struct compat_frame *f)
+{
+	gate32_last = *f;
+	gate32_last_seen = true;
+	return gate_compat_dispatch(cup_current(), f);
+}
+
+/* The zero-selector refusal, shown rather than argued. The state it guards cannot be reached by a
+ * well-formed image - every slot the loader writes has a selector - so no boot would ever print
+ * it, and a guard nothing exercises is a claim. This puts a slot's selector to zero, hands the
+ * gate a frame it would otherwise accept, and expects the refusal; then it puts the slot back and
+ * discounts its own refusal, so the counters a boot prints stay the program's calls. */
+bool w32_gate_compat_selfcheck(struct cup *c, char *why, size_t cap)
+{
+	unsigned sa = gate32_accepted, sp = gate32_refused_page, sb = gate32_refused_bytes,
+		 ss = gate32_refused_sel, swhy = gate32_why;
+	struct compat_frame slast = gate32_last;
+	bool slast_seen = gate32_last_seen;
+	bool ok = true;
+	if (!c || !c->gate_va || !gate_slot_count || !c->stack_top) {
+		ksnprintf(why, cap, "no 32-bit entry to check");
+		return false;
+	}
+	struct compat_frame f;
+	memset(&f, 0, sizeof f);
+	f.cs = SEL_USER_CS32_3;
+	f.ss = SEL_USER_DS3;
+	f.eflags = 0x202;
+	f.eip = (uint32_t)(c->gate_va + 2);      /* the byte after the entry's int 0x80 */
+	f.esp = (uint32_t)(c->stack_top - 32);   /* readable: the frame's arguments are read */
+	unsigned keep = gate_slot_sel[0];
+	gate_slot_sel[0] = 0;
+	uint64_t v = gate_compat_dispatch(c, &f);
+	if (gate32_why != 9) {
+		ksnprintf(why, cap, "a slot with no selector was not refused: reason %u (%s)",
+			  gate32_why, w32_gate_compat_why_name(gate32_why));
+		ok = false;
+	} else if (gate32_refused_sel != ss + 1) {
+		ksnprintf(why, cap, "the refusal was not counted");
+		ok = false;
+	} else if (v != 0) {
+		ksnprintf(why, cap, "the refusal answered %#llx instead of zero", (unsigned long long)v);
+		ok = false;
+	}
+	gate_slot_sel[0] = keep;
+	gate32_accepted = sa;
+	gate32_refused_page = sp;
+	gate32_refused_bytes = sb;
+	gate32_refused_sel = ss;
+	gate32_why = swhy;
+	gate32_last = slast;
+	gate32_last_seen = slast_seen;
+	if (ok)
+		ksnprintf(why, cap, "a slot with no selector was refused and counted, and the "
+			  "slot was put back");
+	return ok;
+}
+
+/* The 32-bit entry's own counters, for the boot's line: a reader who sees only the 64-bit ones
+ * reads "0 refused" while a 32-bit program is being refused. */
+void w32_gate_compat_counts32(unsigned *accepted, unsigned *page, unsigned *bytes, unsigned *sel)
+{
+	if (accepted)
+		*accepted = gate32_accepted;
+	if (page)
+		*page = gate32_refused_page;
+	if (bytes)
+		*bytes = gate32_refused_bytes;
+	if (sel)
+		*sel = gate32_refused_sel;
 }
 
 void w32_gate_compat_counts(unsigned *accepted, unsigned *page, unsigned *bytes)

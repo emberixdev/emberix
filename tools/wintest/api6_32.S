@@ -72,8 +72,11 @@ _start:
 	addl	$4, %esp
 
 	movl	$0, 0x501000
-	pushl	$0
-	call	*iat2+0				/* ExitProcess(0) */
+	/* The exit code is 42, not 0, and that is the point: a program that only ever exits 0
+	 * cannot tell a kernel that carries its code through from one that answers with a zero it
+	 * made up. The kernel reads both the mark page and this number. */
+	pushl	$42
+	call	*iat2+0				/* ExitProcess(42) */
 
 bad1:	movl	$1, 0x501000
 	pushl	$1
