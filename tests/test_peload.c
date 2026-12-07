@@ -179,6 +179,45 @@ int main(void)
 	CHECK(l.pages == 5);                       /* 0x4000 of image plus the thunk page */
 	CHECK(l.thunk_va == LOAD_BASE + 0x4000);
 
+	/*
+	 * ---------- the loader's partial first page, against the file it came from ----------
+	 *
+	 * Every section of this image has a PointerToRawData that is not a multiple of the page size
+	 * (0x400, 0x600, 0x800). That is what a real linker produces - the Firefox installer's
+	 * sections are at 0x400, 0x12e00 and 0x16800 - and it is the only case that exercises the
+	 * loader's partial-page copy. Loaded at the preferred base so nothing is relocated, every
+	 * file-backed byte must equal the file's byte, except the import address table, which the
+	 * loader fills with the thunks it generated.
+	 */
+	{
+		struct vmm_space s2;
+		CHECK(fresh_space(&s2));
+		struct pe_loaded l2;
+		CHECK(pe_load(&s2, &img, img.image_base, &reg, true, &l2) == PE_LOAD_OK);
+		size_t compared = 0, wrong = 0;
+		unsigned unaligned = 0;
+		for (unsigned i = 0; i < img.section_count; i++) {
+			const struct pe_section *sec = &img.sec[i];
+			if (sec->raw_off % PAGE_SIZE != 0)
+				unaligned++;
+			for (size_t n = 0; n < sec->raw_size; n++) {
+				uint32_t rva = sec->rva + (uint32_t)n;
+				if (rva >= DLL_IAT_RVA && rva < DLL_IAT_RVA + 8 * l2.imports)
+					continue;      /* the loader's thunk addresses belong here */
+				uint8_t got = 0;
+				CHECK(peek(&s2, img.image_base + rva, &got, 1));
+				if (got != builtin_testdll[sec->raw_off + n])
+					wrong++;
+				compared++;
+			}
+		}
+		CHECK(unaligned == img.section_count);
+		CHECK(compared == builtin_testdll_size - img.headers_size - 8 * l2.imports);
+		CHECK(wrong == 0);
+		printf("  loader: %zu file bytes compared across %u sections with unaligned raw offsets,"
+		       " %zu wrong\n", compared, unaligned, wrong);
+	}
+
 	/* access: .text executes, .rdata and the headers do not, .data writes and does not execute */
 	uint64_t f = flags_of(&space, LOAD_BASE + 0x1000);
 	CHECK((f & VM_NX) == 0);                   /* .text is executable */
