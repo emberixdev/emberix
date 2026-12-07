@@ -1051,10 +1051,16 @@ void win32_pending_clicks(const int *xy, unsigned count)
  * in when it has one to give. */
 static uint16_t cmdline_w[] = { 0 };
 
-/* kernel32!GetCommandLineW() -> a pointer to the wide command line */
+/* kernel32!GetCommandLineW() -> a pointer to the wide command line, in the program's own space.
+ * A pointer out of the kernel would be unreadable at ring 3, which is what this used to return. */
 static uint64_t __attribute__((ms_abi)) host_get_command_line(void)
 {
-	return (uint64_t)(uintptr_t)cmdline_w;
+	struct cup *c = cup_current();
+	if (!c)
+		return 0;
+	if (!c->cmdline_w)
+		c->cmdline_w = cup_scratch_put(c, cmdline_w, sizeof cmdline_w, 2);
+	return c->cmdline_w;
 }
 
 /* kernel32!GetTickCount() -> milliseconds since the program started.
@@ -2174,7 +2180,16 @@ static uint64_t __attribute__((ms_abi)) host_get_windows_directory(uint64_t buf,
  * loader has one to give. An empty string is the truth here, not a made-up program name. */
 static uint64_t __attribute__((ms_abi)) host_get_command_line_a(void)
 {
-	return (uint64_t)(uintptr_t)win32_cmdline;
+	struct cup *c = cup_current();
+	if (!c)
+		return 0;
+	if (!c->cmdline_a) {
+		size_t n = 0;
+		while (win32_cmdline[n])
+			n++;
+		c->cmdline_a = cup_scratch_put(c, win32_cmdline, n + 1, 1);
+	}
+	return c->cmdline_a;
 }
 
 /* kernel32!GetVersion(): the same table, packed the way Windows packs it, so a program that

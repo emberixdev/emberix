@@ -62,6 +62,8 @@ struct cup {
 	/* One page of the program's own memory it did not ask for, for values the kernel has to hand
 	 * back as a pointer: glGetString's strings are the first user (see kernel/gpu/glapi.c). */
 	uint64_t scratch;
+	uint32_t scratch_used;                /* bytes of the scratch page already handed out */
+	uint64_t cmdline_a, cmdline_w;        /* the process's own command lines, once built */
 };
 
 /* Makes an empty Cup with its own page tables (the kernel mapping is shared, read-only to apps). */
@@ -88,6 +90,7 @@ bool cup_map_file_range_low(struct cup *c, int node, uint64_t va, size_t len, co
 void cup_start(struct cup *c);
 /* True while the Cup's thread is alive (it has neither exited nor faulted). */
 bool cup_running(const struct cup *c);
+uint64_t cup_scratch_put(struct cup *c, const void *src, size_t len, size_t align);
 /* Creates the thread and enters ring 3 on it. Does not return until the Cup exits. */
 void cup_run(struct cup *c);
 void cup_wait(struct cup *c);

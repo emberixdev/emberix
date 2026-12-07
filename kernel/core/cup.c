@@ -521,6 +521,32 @@ bool cup_running(const struct cup *c)
 	return c && c->thread != NULL;
 }
 
+/*
+ * Put bytes into the Cup's own scratch page and return the address the program can use.
+ *
+ * This is the only way a gate call may hand a program a pointer: the value has to be an address in
+ * that Cup's space, because ring 3 cannot read kernel memory. Windows keeps such values - the
+ * command line, the environment block, the startup info - for the life of the process, so they are
+ * handed out from a page that lives exactly that long rather than from a buffer per call.
+ */
+uint64_t cup_scratch_put(struct cup *c, const void *src, size_t len, size_t align)
+{
+	if (!c || !c->scratch || !src || len == 0 || len > PAGE_SIZE)
+		return 0;
+	if (align < 1)
+		align = 1;
+	size_t off = (size_t)((c->scratch_used + align - 1) / align) * align;
+	if (off + len > PAGE_SIZE)
+		return 0;
+	size_t avail = 0;
+	void *w = vmm_window(&c->space, c->scratch + off, &avail);
+	if (!w || avail < len)
+		return 0;
+	memcpy(w, src, len);
+	c->scratch_used = (uint32_t)(off + len);
+	return c->scratch + off;
+}
+
 /* Wait for a Cup somebody else started. cup_run() is start-and-wait; this is the wait half on its
  * own, for a caller that started the Cup through another path (the .exe loader does). Without the
  * boot_waiter registration the caller blocks with nothing left to wake it: the Cup exits, and the
