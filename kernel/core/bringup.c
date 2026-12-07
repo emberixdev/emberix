@@ -655,6 +655,12 @@ static void pe32_put16(uint8_t *b, uint32_t off, uint16_t v)
 	b[off + 1] = (uint8_t)((v >> 8) & 0xFF);
 }
 
+static void pe32_put64(uint8_t *b, uint32_t off, uint64_t v)
+{
+	for (unsigned i = 0; i < 8; i++)
+		b[off + i] = (uint8_t)((v >> (8 * i)) & 0xFF);
+}
+
 static bool gate32_probe_ok(uint64_t va, uint64_t len)
 {
 	return gate32_probe_cup && cup_user_ok(gate32_probe_cup, va, len);
@@ -1956,6 +1962,103 @@ bool bringup_drivers(void)
 				}
 				}
 					win32_gate_cup(NULL);
+				}
+				/* Step 6f: a 64-bit image loaded off its preferred base. The pointer in
+				 * its .text is an absolute address, so it is only right if the DIR64
+				 * relocation was applied; the delta is not zero here, which is the whole
+				 * point - every 64-bit image loaded so far has loaded where it was linked. */
+				{
+					struct cup gc;
+					static uint8_t rb[0x600];
+					memset(rb, 0, sizeof rb);
+					rb[0] = 'M';
+					rb[1] = 'Z';
+					pe32_put16(rb, 0x3C, 0x40);
+					memcpy(rb + 0x40, "PE\0\0", 4);
+					pe32_put16(rb, 0x44, 0x8664);        /* x86-64 */
+					pe32_put16(rb, 0x46, 2);
+					pe32_put16(rb, 0x54, 0xF0);          /* PE32+ optional header */
+					pe32_put16(rb, 0x56, 0x0022);        /* executable, large address aware */
+					pe32_put16(rb, 0x58 + 0, 0x020B);    /* PE32+ */
+					pe32_put32(rb, 0x58 + 4, 0x200);
+					pe32_put32(rb, 0x58 + 8, 0x200);
+					pe32_put32(rb, 0x58 + 16, 0x1000);
+					pe32_put32(rb, 0x58 + 20, 0x1000);
+					pe32_put64(rb, 0x58 + 24, 0x0000000140000000ULL); /* preferred base */
+					pe32_put32(rb, 0x58 + 32, 0x1000);
+					pe32_put32(rb, 0x58 + 36, 0x200);
+					pe32_put16(rb, 0x58 + 40, 4);
+					pe32_put16(rb, 0x58 + 48, 4);
+					pe32_put32(rb, 0x58 + 56, 0x3000);
+					pe32_put32(rb, 0x58 + 60, 0x200);
+					pe32_put16(rb, 0x58 + 68, 3);
+					pe32_put64(rb, 0x58 + 72, 0x100000);
+					pe32_put64(rb, 0x58 + 80, 0x1000);
+					pe32_put64(rb, 0x58 + 88, 0x100000);
+					pe32_put64(rb, 0x58 + 96, 0x1000);
+					pe32_put32(rb, 0x58 + 108, 16);
+					uint32_t rdir = 0x58 + 112;
+					pe32_put32(rb, rdir + 5 * 8, 0x2000);
+					pe32_put32(rb, rdir + 5 * 8 + 4, 12);
+					memcpy(rb + 0x148, ".text\0\0\0", 8);
+					pe32_put32(rb, 0x148 + 8, 0x200);
+					pe32_put32(rb, 0x148 + 12, 0x1000);
+					pe32_put32(rb, 0x148 + 16, 0x200);
+					pe32_put32(rb, 0x148 + 20, 0x200);
+					pe32_put32(rb, 0x148 + 36, 0x60000020);
+					memcpy(rb + 0x170, ".reloc\0\0", 8);
+					pe32_put32(rb, 0x170 + 8, 0x400);
+					pe32_put32(rb, 0x170 + 12, 0x2000);
+					pe32_put32(rb, 0x170 + 16, 0x200);
+					pe32_put32(rb, 0x170 + 20, 0x400);
+					pe32_put32(rb, 0x170 + 36, 0x42000040);
+					pe32_put64(rb, 0x210, 0x0000000140000020ULL);   /* the absolute pointer */
+					pe32_put32(rb, 0x400, 0x1000);
+					pe32_put32(rb, 0x404, 12);
+					pe32_put16(rb, 0x408, 0xA010);       /* DIR64 at +0x10 */
+					pe32_put16(rb, 0x40A, 0);
+					struct pe_image rim;
+					struct pe_loaded rl;
+					uint64_t loadat = USER_BASE + 0x00100000ULL;   /* not the preferred base */
+					if (!cup_create(&gc, "compat-rel", NULL, NULL, 0)) {
+						kprintf("       exe: the relocation probe could not make a Cup\n");
+					} else if (pe_parse(&rim, rb, sizeof rb) != PE_OK) {
+						kprintf("       exe: the relocation probe's image did not"
+							" parse: %s, directory %d\n",
+							pe_err_str(pe_parse(&rim, rb, sizeof rb)),
+							pe_last_bad_dir());
+					} else {
+						enum pe_load_err re = pe_load(&gc.space, &rim, loadat,
+									      dll_global(), true, &rl);
+						uint64_t want = 0x0000000140000020ULL + (loadat - 0x140000000ULL);
+						uint64_t got = 0;
+						bool rok64 = false;
+						if (re == PE_LOAD_OK) {
+							uint64_t rpa = 0, rfl = 0;
+							rok64 = vmm_translate(&gc.space, loadat + 0x1010,
+									      &rpa, &rfl) &&
+								(memcpy(&got, (const void *)pmm_p2v(rpa), 8),
+								 true);
+						}
+						if (rok64 && rl.relocations == 1 && got == want)
+							OK("Exe: a 64-bit image loaded off its preferred"
+							   " base had its DIR64 pointer fixed up: loaded"
+							   " at %#llx, the pointer reads %#llx, and it was"
+							   " linked as %#llx\n",
+							   (unsigned long long)loadat,
+							   (unsigned long long)got,
+							   (unsigned long long)0x140000020ULL);
+						else
+							kprintf("       exe: the 64-bit relocation is wrong:"
+								" load %d (%s), %u relocations, pointer %#llx,"
+								" wanted %#llx, read %s\n",
+								(int)re, pe_load_err_str(re), rl.relocations,
+								(unsigned long long)got,
+								(unsigned long long)want,
+								rok64 ? "yes" : "no");
+						if (re == PE_LOAD_OK)
+							pe_unload(&gc.space, &rl);
+					}
 				}
 				/* A converted pointer site that nothing called is not a tested site: this line
 		 * says which of them ran on this boot. */
