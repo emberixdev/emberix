@@ -1380,16 +1380,16 @@ static void content_rect_at(const struct wm_window *w, int x, int y, int ww, int
 			    int *cy, int *cw, int *ch)
 {
 	if (w->chromeless) {
-		/* a menu has no title bar: its content is the whole pane, less a thin margin and a
-		 * footer strip at the bottom */
+		/* a menu has no title bar and no frame: its content is the whole rectangle, so the
+		 * menu lays itself out against one number instead of guessing at two */
 		if (cx)
-			*cx = x + 4;
+			*cx = x;
 		if (cy)
-			*cy = y + 4;
+			*cy = y;
 		if (cw)
-			*cw = ww - 8;
+			*cw = ww;
 		if (ch)
-			*ch = wh - 8 - WM_MENU_FOOT;
+			*ch = wh;
 		return;
 	}
 	if (cx)
@@ -1418,15 +1418,9 @@ static void draw_window(struct surface *s, struct wm_window *w, bool focused,
 		int cx, cy, cw, ch;
 		content_rect_at(w, x, y, ww, wh, &cx, &cy, &cw, &ch);
 		int k0 = s->cx0, k1 = s->cy0, k2 = s->cx1, k3 = s->cy1;
-		surf_clip_push_intersect(s, cx, cy, cw, ch + WM_MENU_FOOT);
+		surf_clip_push_intersect(s, cx, cy, cw, ch);
 		if (w->paint)
 			w->paint(s, w->paint_ctx, cx, cy, cw, ch);
-		/* the footer: what this desktop is, in the small print at the bottom of the menu */
-		if (banner[0]) {
-			int n = text_len(banner);
-			fnt_draw(s, &font_small, cx + 4, y + wh - WM_MENU_FOOT + 2, banner,
-				 (size_t)n, 0xB9C6D4u);
-		}
 		surf_clip_restore(s, k0, k1, k2, k3);
 		return;
 	}

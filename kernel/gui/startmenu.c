@@ -277,10 +277,16 @@ static void menu_place(int w, int h)
 			row_box[i] = (struct menu_box){ fx, h - footer_h + 6, tw, rh };
 			fx -= 16;
 		} else if (r->flags & MENU_E_LEFT) {
-			if (r->action == MENU_ALLPROGRAMS && !all_programs)
-				yl += sep;
 			rh = (r->flags & MENU_E_TWOLINE) ? menu_setting("menu.item.two_line", 50)
 							 : menu_setting("menu.item.left.height", 40);
+			/* All Programs sits on the floor of the pane, as in the reference */
+			if (r->action == MENU_ALLPROGRAMS && !all_programs && h > 0) {
+				int floor_y = h - footer_h - pad - rh;
+				if (floor_y > yl + sep)
+					yl = floor_y;
+				else
+					yl += sep;
+			}
 			row_box[i] = (struct menu_box){ 0, yl, split, rh };
 			yl += rh;
 		} else {
@@ -297,11 +303,11 @@ static void menu_place(int w, int h)
 static int menu_natural_height(int w)
 {
 	menu_place(w, 0);
-	int bottom = menu_setting("menu.header.height", 60);
+	int bottom = menu_setting("menu.header.height", 60) + menu_setting("menu.pane.height", 371);
 	for (unsigned i = 0; i < nrows; i++)
-		if (row_shown[i] && row_box[i].y + row_box[i].h > bottom)
-			bottom = row_box[i].y + row_box[i].h;
-	return bottom + menu_setting("menu.pad", 8) + menu_setting("menu.footer.height", 41);
+		if (row_shown[i] && row_box[i].y + row_box[i].h + 2 > bottom)
+			bottom = row_box[i].y + row_box[i].h + 2;
+	return bottom + menu_setting("menu.footer.height", 41);
 }
 
 static void menu_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
@@ -489,8 +495,11 @@ void startmenu_open(void)
 		}
 	wm_set_paint(win, menu_paint, NULL);
 	wm_set_click(win, menu_click_hook, NULL);
-	/* The menu sits above whatever had the focus: restoring the focus must not bury it. */
+	/* The menu sits above whatever had the focus; raising it must not take the keyboard with it,
+	 * so the window that had the focus gets it back afterwards. */
 	wm_raise(win->id);
+	if (was_focused && wm_focused() && wm_focused()->id != was_focused)
+		wm_focus_window(was_focused);
 }
 
 /* A key in the menu: the arrows move, Enter runs, Escape closes. */

@@ -36,6 +36,9 @@ const struct menu_setting menu_settings[] = {
 	{ "menu.pad", 8 },              /* the inset from a pane's edge to its icons */
 	{ "menu.header.picture", 48 },
 	{ "menu.pane.top", 10 },        /* from the header's bottom edge to the first icon */  /* the picture at the left of the header */
+	/* the pane height, measured off the capture: the left rows do not fill it, and the
+	 * All Programs row sits on its floor */
+	{"menu.pane.height", 371},
 };
 const unsigned menu_setting_count = sizeof(menu_settings) / sizeof(menu_settings[0]);
 
