@@ -1698,6 +1698,128 @@ bool bringup_drivers(void)
 							}
 						}
 					}
+				/* Step 6d: the exit list. The program registers two handlers through
+				 * _onexit, then calls exit(). Both must run, newest first, through the
+				 * same callback path, and the program must not come back from exit. Each
+				 * handler writes its own mark and then the same sequence byte, so the
+				 * byte left behind says which handler ran last. */
+				{
+					struct cup gon;
+					unsigned oa = 0, orr = 0;
+					const char *owhy = "";
+					if (!cup_create(&gon, "compat-on", NULL, NULL, 0)) {
+						kprintf("       exe: the exit-list probe could not make a Cup\n");
+					} else {
+						uint64_t opa = pmm_alloc_zero(0), osp = pmm_alloc_zero(0);
+						bool ocm = opa && osp &&
+							vmm_map_private(&gon.space, 0x00500000, opa,
+									VM_P | VM_U | VM_W) &&
+							vmm_map_private(&gon.space, 0x00501000, osp,
+									VM_P | VM_U | VM_W);
+						if (!ocm) {
+							kprintf("       exe: the exit-list probe could not map its"
+								" pages\n");
+						} else {
+							uint8_t *ocp = (uint8_t *)pmm_p2v(opa);
+							const char *oerr = "";
+							if (!cup_place_gate32(&gon, &oerr))
+								kprintf("       exe: the exit-list probe's gate page:"
+									" %s\n", oerr);
+							win32_gate_cup(&gon);
+							uint64_t ot = w32_gate_thunk32("msvcrt.dll", 10,
+										       "_onexit", 7);
+							uint64_t xt = w32_gate_thunk32("msvcrt.dll", 10,
+										       "exit", 4);
+							if (!ot || !xt) {
+								kprintf("       exe: no entry for _onexit or exit\n");
+							} else {
+								/* handler 1: mark 1 at 0x501004, then 1 in the
+								 * sequence byte at 0x501010 */
+								uint8_t *h1 = ocp + 0x200;
+								h1[0] = 0xC7;
+								h1[1] = 0x05;
+								memcpy(h1 + 2, "\x04\x10\x50\x00", 4);
+								memcpy(h1 + 6, "\x01\x00\x00\x00", 4);
+								h1[10] = 0xC6;
+								h1[11] = 0x05;
+								memcpy(h1 + 12, "\x10\x10\x50\x00", 4);
+								h1[16] = 0x01;
+								h1[17] = 0xC3;
+								/* handler 2: mark 2 at 0x501008, then 2 in the
+								 * same sequence byte */
+								uint8_t *h2 = ocp + 0x220;
+								h2[0] = 0xC7;
+								h2[1] = 0x05;
+								memcpy(h2 + 2, "\x08\x10\x50\x00", 4);
+								memcpy(h2 + 6, "\x02\x00\x00\x00", 4);
+								h2[10] = 0xC6;
+								h2[11] = 0x05;
+								memcpy(h2 + 12, "\x10\x10\x50\x00", 4);
+								h2[16] = 0x02;
+								h2[17] = 0xC3;
+								uint8_t *opc = ocp;
+								opc[0] = 0x68;      /* push 0x500200 */
+								memcpy(opc + 1, "\x00\x02\x50\x00", 4);
+								opc[5] = 0xE8;      /* call _onexit */
+								int32_t o1 = (int32_t)(ot - (0x00500000u + 10u));
+								memcpy(opc + 6, &o1, 4);
+								opc[10] = 0x83;     /* add esp, 4 */
+								opc[11] = 0xC4;
+								opc[12] = 0x04;
+								opc[13] = 0x68;     /* push 0x500220 */
+								memcpy(opc + 14, "\x20\x02\x50\x00", 4);
+								opc[18] = 0xE8;     /* call _onexit */
+								int32_t o2 = (int32_t)(ot - (0x00500000u + 23u));
+								memcpy(opc + 19, &o2, 4);
+								opc[23] = 0x83;     /* add esp, 4 */
+								opc[24] = 0xC4;
+								opc[25] = 0x04;
+								opc[26] = 0x68;     /* push 7 */
+								memcpy(opc + 27, "\x07\x00\x00\x00", 4);
+								opc[31] = 0xE8;     /* call exit */
+								int32_t o3 = (int32_t)(xt - (0x00500000u + 36u));
+								memcpy(opc + 32, &o3, 4);
+								opc[36] = 0xEB;     /* jmp $: exit must not return */
+								opc[37] = 0xFE;
+								gon.entry = 0x00500000;
+								gon.stack_top = 0x00501000 + PAGE_SIZE - 16;
+								gon.user32 = true;
+								gon.range[0].start = 0x00500000;
+								gon.range[0].end = 0x00501000 + PAGE_SIZE;
+								gon.range[0].flags = VM_P | VM_U | VM_W;
+								gon.ranges = 1;
+								gate32_probe_cup = &gon;
+								win32_gate_begin(gate32_probe_ok, gate_exit);
+								cup_start(&gon);
+								uint64_t odue = net_ms() + 2000u;
+								while (cup_running(&gon) && net_ms() < odue)
+									;
+								win32_gate_end();
+								gate32_probe_cup = NULL;
+								uint32_t om1 = 0, om2 = 0, ord = 0;
+								const uint8_t *osp2 = (const uint8_t *)pmm_p2v(osp);
+								memcpy(&om1, osp2 + 4, sizeof om1);
+								memcpy(&om2, osp2 + 8, sizeof om2);
+								memcpy(&ord, osp2 + 16, sizeof ord);
+								w32_callback_counts(&oa, &orr, &owhy);
+								if (!cup_running(&gon) && om1 == 1 && om2 == 2 &&
+								    ord == 1)
+									OK("Exe: exit ran both handlers the program"
+									   " registered, newest first, through the"
+									   " callback path: marks %u and %u, the last one"
+									   " to run wrote %u, %u taken, %u refused, and"
+									   " exit did not return to the program\n",
+									   om1, om2, ord, oa, orr);
+								else
+									kprintf("       exe: the exit list is wrong:"
+										" running %s, marks %u and %u, last"
+										" writer %u, %u taken, %u refused (%s)\n",
+										cup_running(&gon) ? "still" : "no",
+										om1, om2, ord, oa, orr, owhy);
+							}
+						}
+					}
+				}
 					win32_gate_cup(NULL);
 				}
 				/* A converted pointer site that nothing called is not a tested site: this line
