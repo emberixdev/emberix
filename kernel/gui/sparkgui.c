@@ -22,6 +22,7 @@
  * build of this file has none and the hooks are weak. */
 extern void conband_show(const char *header) __attribute__((weak));
 extern void conband_hide(void) __attribute__((weak));
+extern void console_paint(const char *header) __attribute__((weak));
 
 #define SG_MAX_APPS 4
 #define SG_MAX_CMDS 64
@@ -245,8 +246,8 @@ static int64_t sg_console(uint32_t owner, int64_t cols, int64_t rows, const char
 			con.header[i] = header[i];
 		con.header[i] = '\0';
 	}
-	if (conband_show)
-		conband_show(con.header);        /* the system's band, above the program's grid */
+	if (console_paint)
+		console_paint(con.header);       /* band above the grid, both from the console's state */
 	else
 		console_clear();
 	return 1;

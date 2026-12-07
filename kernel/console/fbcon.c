@@ -6,6 +6,7 @@
  * and there is no RAM shadow buffer, so scrolling is bounded by VRAM speed.
  */
 #include <kernel.h>
+#include "../mm/heap.h"
 #include "fbcon.h"
 
 #define CW 8
@@ -21,6 +22,17 @@ static struct {
 	bool active;
 } fb;
 
+/* The console's own copy of what it drew: one entry per cell, the character in the low byte and
+ * a colour id in the high byte. Everything the console area shows comes from here, so a full
+ * repaint is a loop over this array and nothing else. The geometry is the framebuffer's width and
+ * height divided by the font's cell size - the same CW and CH every other line here uses, so
+ * there is no second place for the cell size to live. */
+#define FBCON_MAX_COLORS 8
+static uint16_t *cells;          /* (colour << 8) | character; 0 is an untouched cell */
+static uint32_t cells_cap;       /* how many cells the allocation holds */
+static uint32_t pal_fg[FBCON_MAX_COLORS], pal_bg[FBCON_MAX_COLORS];
+static unsigned pal_n;
+
 static uint32_t pack(uint32_t rgb)
 {
 	uint32_t r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
@@ -29,6 +41,46 @@ static uint32_t pack(uint32_t rgb)
 	if (fb.gs) px |= (g >> (8 - fb.gs)) << fb.gp;
 	if (fb.bs) px |= (b >> (8 - fb.bs)) << fb.bp;
 	return px;
+}
+
+/* The cell store, sized to the geometry the framebuffer and the font give. Reallocated only when
+ * the geometry grows past what is already held, so a resize does not churn the heap. */
+static bool cells_reserve(uint32_t cols, uint32_t rows)
+{
+	uint32_t want = cols * rows;
+	if (cells && want <= cells_cap)
+		return true;
+	/* The heap is not ready when the console comes up, so this is tried again on the first
+	 * write and on the first paint: a console with no cell store would draw the band and leave
+	 * the grid empty, which is exactly what a screendump would show and no check would catch. */
+	if (want < cells_cap)
+		want = cells_cap;
+	uint16_t *fresh = kmalloc((size_t)want * sizeof(uint16_t));
+	if (!fresh)
+		return false;
+	if (cells) {
+		memcpy(fresh, cells, (size_t)cells_cap * sizeof(uint16_t));
+		kfree(cells);
+	}
+	cells = fresh;
+	cells_cap = want;
+	return true;
+}
+
+/* The colour id for the colours the console is drawing with now, added to the palette the first
+ * time it is seen. A cell stores the id, so a repaint needs no colour state of its own. */
+static unsigned pal_use(void)
+{
+	for (unsigned i = 0; i < pal_n; i++)
+		if (pal_fg[i] == fb.fg && pal_bg[i] == fb.bg)
+			return i;
+	if (pal_n < FBCON_MAX_COLORS) {
+		pal_fg[pal_n] = fb.fg;
+		pal_bg[pal_n] = fb.bg;
+		pal_n++;
+		return pal_n - 1;
+	}
+	return 0;
 }
 
 bool fbcon_init(const struct eb_framebuffer *f)
@@ -51,6 +103,8 @@ bool fbcon_init(const struct eb_framebuffer *f)
 	fb.rows = f->height / CH;
 	fb.active = true;
 	fbcon_set_color(COL_FG, COL_BG);
+	pal_n = 0;
+	(void)cells_reserve(fb.cols, fb.rows);
 	fbcon_clear();
 	return true;
 }
@@ -95,6 +149,8 @@ void fbcon_clear(void)
 	if (!fb.active)
 		return;
 	fill_rows(fb.top, fb.height, fb.bg);
+	if (cells)
+		memset(cells, 0, (size_t)fb.cols * fb.rows * sizeof(uint16_t));
 	fb.cx = fb.cy = 0;
 }
 
@@ -105,10 +161,15 @@ static void scroll(void)
 	uint8_t *grid = (uint8_t *)fb.base + (uint64_t)fb.top * fb.pitch;
 	memmove((void *)grid, (const void *)(grid + row_bytes), keep);
 	fill_rows(fb.top + (fb.rows - 1) * CH, fb.top + fb.rows * CH, fb.bg);
+	if (cells) {
+		memmove(cells, cells + fb.cols, (size_t)fb.cols * (fb.rows - 1) * sizeof(uint16_t));
+		memset(cells + (size_t)fb.cols * (fb.rows - 1), 0,
+		       (size_t)fb.cols * sizeof(uint16_t));
+	}
 	fb.cy = fb.rows - 1;
 }
 
-static void draw_glyph(uint32_t col, uint32_t row, char c)
+static void draw_glyph_in(uint32_t col, uint32_t row, char c, uint32_t fg, uint32_t bg)
 {
 	unsigned idx = (unsigned char)c;
 	if (idx < 32 || idx > 126)
@@ -119,8 +180,13 @@ static void draw_glyph(uint32_t col, uint32_t row, char c)
 			(uint64_t)(fb.top + row * CH + y) * fb.pitch) + col * CW;
 		uint8_t bits = g[y];
 		for (uint32_t x = 0; x < CW; x++)
-			p[x] = (bits & (0x80 >> x)) ? fb.fg : fb.bg;
+			p[x] = (bits & (0x80 >> x)) ? fg : bg;
 	}
+}
+
+static void draw_glyph(uint32_t col, uint32_t row, char c)
+{
+	draw_glyph_in(col, row, c, fb.fg, fb.bg);
 }
 
 /*
@@ -138,11 +204,41 @@ unsigned fbcon_set_top(unsigned px)
 		top = 0;
 		room = fb.height;
 	}
+	/* Asking for the top that is already reserved is not a reason to wipe the grid. The band is
+	 * redrawn on every paint, and a clear here threw away the program's text each time the
+	 * console was repainted - the screen came back with the band and an empty grid. */
+	if (top == fb.top && fb.rows == room / CH)
+		return fb.rows;
 	fb.top = top;
 	fb.rows = room / CH;
 	fb.cx = fb.cy = 0;
+	(void)cells_reserve(fb.cols, fb.rows);
 	fbcon_clear();
 	return fb.rows;
+}
+
+/* Repaint the whole console area from the cell store: the background first, then every cell that
+ * has something in it. This is the only way the console area is filled in one pass; anything that
+ * needs the console to appear takes this route, so what is on the screen is what the buffer says. */
+void fbcon_paint(void)
+{
+	if (!fb.active)
+		return;
+	(void)cells_reserve(fb.cols, fb.rows);
+	fill_rows(fb.top, fb.height, fb.bg);
+	if (!cells)
+		return;
+	for (uint32_t row = 0; row < fb.rows; row++)
+		for (uint32_t col = 0; col < fb.cols; col++) {
+			uint16_t cell = cells[(size_t)row * fb.cols + col];
+			if (!cell)
+				continue;
+			unsigned colour = (cell >> 8) & 0xFF;
+			if (colour >= pal_n)
+				colour = 0;
+			draw_glyph_in(col, row, (char)(cell & 0xFF), pal_fg[colour],
+				      pal_bg[colour]);
+		}
 }
 
 void fbcon_putc(char c)
@@ -157,6 +253,10 @@ void fbcon_putc(char c)
 	default:
 		if (fb.cx >= fb.cols) { fb.cx = 0; fb.cy++; }
 		if (fb.cy >= fb.rows) scroll();
+		(void)cells_reserve(fb.cols, fb.rows);
+		if (cells && fb.cx < fb.cols && fb.cy < fb.rows)
+			cells[(size_t)fb.cy * fb.cols + fb.cx] =
+				(uint16_t)((pal_use() << 8) | (uint8_t)c);
 		draw_glyph(fb.cx, fb.cy, c);
 		fb.cx++;
 	}

@@ -77,8 +77,24 @@ static bool draw_logo(struct surface *s, int x, int y, int size, const char *pat
 	return false;
 }
 
+/* The band's last header, so a repaint draws the same band it drew before. */
+static char band_header[384];
+
+/* One function that decides what the console looks like: the system's band and the program's grid,
+ * from the console's own state, in one pass. Everything that needs the console to appear - the
+ * handover, a redraw, the return from a program - comes through here. */
+void console_paint(const char *header)
+{
+	conband_show(header ? header : band_header);
+	fbcon_paint();
+}
+
 void conband_show(const char *header)
 {
+	if (header)
+		ksnprintf(band_header, sizeof(band_header), "%s", header);
+	else
+		band_header[0] = '\0';
 	int w = 0, h = 0, pitch = 0;
 	uint32_t *fb = fbcon_framebuffer(&w, &h, &pitch);
 	if (!fb || !w || !h)

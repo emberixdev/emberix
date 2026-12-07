@@ -5,6 +5,7 @@
 #include "../drivers/audio.h"
 #include "../drivers/net.h"
 #include "apps.h"
+#include "conband.h"
 #include "ember.h"
 #include "glapp.h"
 #include "vkapp.h"
@@ -604,6 +605,28 @@ static void check_storage(struct smoke_report *r)
  * in and back out, and the screen given back. This is the seam the text-mode shell will sit on,
  * so it is checked at every boot rather than discovered when the shell arrives.
  */
+#ifndef HOST_TEST
+/* A hash of what is actually on the screen. A test that only asks the console whether it thinks
+ * it painted cannot see a console that painted nothing, which is how a band sat over a desktop
+ * with every check passing. This one compares the pixels. */
+static uint64_t screen_hash(void)
+{
+	int w = 0, h = 0, pitch = 0;
+	uint32_t *px = fbcon_framebuffer(&w, &h, &pitch);
+	if (!px || w <= 0 || h <= 0)
+		return 0;
+	uint64_t v = 0xCBF29CE484222325ULL;
+	for (int y = 0; y < h; y++) {
+		const uint32_t *row = px + (size_t)y * (size_t)(pitch / 4);
+		for (int x = 0; x < w; x++) {
+			v ^= row[x] & 0xFFFFFFu;
+			v *= 0x100000001B3ULL;
+		}
+	}
+	return v;
+}
+#endif
+
 static void check_console(struct smoke_report *r)
 {
 #ifdef HOST_TEST
@@ -617,25 +640,36 @@ static void check_console(struct smoke_report *r)
 	unsigned rows_before = fbcon_rows(), top_before = fbcon_top();
 	static const char desc[] = "title=Console smoke\nsummary=the band is drawn above the grid\n"
 				   "rule=1\n";
+	/* The frame that is on the screen before the console takes it, so the handover can be
+	 * judged by what a person would see change. */
+	uint64_t before = screen_hash();
 	int64_t h = g->console(900, 0, 0, desc);           /* a Cup id no real Cup has */
+	uint64_t after = screen_hash();
 	bool one = h > 0 && sparkgui_console_owner() == 900;
 	bool band = one && fbcon_top() > top_before && fbcon_rows() < rows_before;
 	bool refused = g->console(901, 0, 0, NULL) == 0;   /* a second Cup is told no */
+	/* The pixels, not the console's opinion of itself: the handover must have changed what is
+	 * on the screen. A console that paints nothing leaves the last frame exactly as it was,
+	 * and every other check here would still pass. */
+	bool painted = one && before != 0 && after != 0 && before != after;
 	bool wrote = one && g->console_write(h, "console smoke: the screen is a program's\n");
 	uint64_t v = 0;
 	bool keyed = wrote && sparkgui_console_key(1, 'A') && g->console_key(h, 0, &v) == 1 &&
 		     v == 'A' && g->console_key(h, 0, &v) == 0;
 	bool back = keyed && g->console_release(h) && !sparkgui_console_owned() &&
 		    fbcon_top() == top_before && fbcon_rows() == rows_before;
-	if (one && refused && wrote && keyed && band && back)
+	if (one && refused && wrote && keyed && band && painted && back)
 		add(r, "console", SMOKE_PASS,
-		    "one owner, a second Cup refused, the band drawn above the grid, text written, "
-		    "a key in and out, whole screen given back");
+		    "one owner, a second Cup refused, the band drawn above the grid, the screen "
+		    "changed when the console painted, text written, a key in and out, whole screen "
+		    "given back");
 	else
 		add(r, "console", SMOKE_FAIL,
-		    "console rules: owner %u, second %s, band %s, write %s, key %s, release %s",
+		    "console rules: owner %u, second %s, band %s, screen changed %s, write %s, "
+		    "key %s, release %s",
 		    sparkgui_console_owner(), refused ? "refused" : "ALLOWED",
-		    band ? "ok" : "MISSING", wrote ? "ok" : "failed", keyed ? "ok" : "failed",
+		    band ? "ok" : "MISSING", painted ? "ok" : "NO CHANGE IN THE PIXELS",
+		    wrote ? "ok" : "failed", keyed ? "ok" : "failed",
 		    back ? "ok" : "failed");
 #endif
 }

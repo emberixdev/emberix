@@ -22,6 +22,8 @@
  * is a list of "key=value" lines: logo, title, machine, summary, rule. NULL or empty draws the
  * defaults, which is what a program that says nothing gets. */
 void conband_show(const char *header);
+/* Band and grid together, from the console's own state: the one way the console is painted. */
+void console_paint(const char *header);
 
 /* Give the whole screen back to the grid. */
 void conband_hide(void);

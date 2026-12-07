@@ -194,6 +194,11 @@ void desktop_render(void)
 {
 	if (!active)
 		return;
+	/* A console program owns the screen: the desktop does not draw at all, into the back buffer
+	 * or anywhere else. Without this, a machine with no back buffer would paint straight over
+	 * the console - the same hole as the present, one layer up. */
+	if (con_owned_now())
+		return;
 	desktop_wallpaper();
 	desktop_clock();
 	wm_render(back_ok ? &back : &screen);
@@ -205,6 +210,7 @@ void desktop_render(void)
 extern bool sparkgui_console_owned(void) __attribute__((weak));
 extern unsigned sparkgui_console_owner(void) __attribute__((weak));
 extern void sparkgui_console_force_release(void) __attribute__((weak));
+extern void console_paint(const char *header) __attribute__((weak));
 
 static bool con_owned_now(void)
 {
@@ -696,6 +702,9 @@ void desktop_run(void)
 				/* The system's band goes at the top and the grid starts under it: the
 				 * program gets the screen below the band and never the band. */
 				log_line("Console: screen handed over; the desktop stops drawing\n");
+				/* One paint, from the console's own state: band and grid together. */
+				if (console_paint)
+					console_paint(NULL);   /* the band the program asked for */
 			} else {
 				log_line("Console: screen returned to the desktop\n");
 				dirty = true;
