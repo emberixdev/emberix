@@ -591,7 +591,7 @@ SRC_test_pemod  := $(K)/core/pemod.c $(K)/core/pe.c $(K)/lib/format.c $(B)/gen/t
 SRC_fuzz_parsers := $(K)/core/pe.c $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c
 SRC_test_ntver  := $(K)/core/ntver.c
 SRC_test_cinder := $(K)/cinder/vm.c $(K)/cinder/builtins.c $(B)/gen/cinder_apps_builtin.c
-SRC_test_gui    := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/draw.c $(K)/gui/wm.c $(K)/gui/theme.c $(K)/gui/text.c $(K)/gui/controls.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
+SRC_test_gui    := $(K)/gui/mark.c $(K)/core/version.c $(K)/core/profile.c $(K)/gui/draw.c $(K)/gui/wm.c $(K)/gui/theme.c $(K)/gui/text.c $(K)/gui/controls.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
 SRC_test_sparkgui := $(SRC_test_gui) $(K)/gui/sparkgui.c
 # A writable file is held in frames now, so anything that links the tree needs the page
 # allocator, the heap and the memory map beside it.
@@ -602,19 +602,19 @@ SRC_test_text   := $(K)/gui/text.c $(K)/gui/draw.c $(K)/console/font8x16.c $(B)/
 SRC_test_sysgen := $(K)/core/ntver.c $(K)/fs/sysgen.c $(K)/drivers/inf.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(K)/lib/format.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
   $(B)/gen/icons_builtin.c $(B)/gen/testexe_bin.c $(K)/fs/fat.c $(K)/block/block.c
-SRC_test_theme  := $(K)/gui/theme.c
+SRC_test_theme  := $(K)/gui/theme.c $(K)/core/profile.c
 SRC_test_kbd    := $(K)/gui/kbd.c
 SRC_test_mouse  := $(K)/gui/mouse.c $(K)/gui/kbd.c
 SRC_fuzz_mouse  := $(K)/gui/mouse.c $(K)/gui/kbd.c
 SRC_fuzz_kbd    := $(K)/gui/kbd.c
 DRV_SRC := $(K)/drivers/drvmgr.c $(K)/drivers/inf.c $(K)/drivers/display.c \
   $(K)/block/block.c $(K)/drivers/ata.c $(K)/drivers/net.c $(K)/drivers/e1000.c $(K)/drivers/rtl8139.c $(K)/drivers/ac97.c $(K)/drivers/audio.c $(K)/core/pci.c
-SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/gui/controls.c $(K)/gui/smoke.c $(K)/drivers/netstack.c $(K)/drivers/pcm.c $(K)/gpu/gl.c $(K)/gpu/glapi.c $(K)/gui/glapp.c $(K)/gui/vkapp.c $(K)/gpu/vk.c $(K)/gui/apps.c $(K)/gui/shell.c $(K)/gui/wm.c $(K)/gui/draw.c \
+SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/core/profile.c $(K)/gui/controls.c $(K)/gui/smoke.c $(K)/drivers/netstack.c $(K)/drivers/pcm.c $(K)/gpu/gl.c $(K)/gpu/glapi.c $(K)/gui/glapp.c $(K)/gui/vkapp.c $(K)/gpu/vk.c $(K)/gui/apps.c $(K)/gui/shell.c $(K)/gui/wm.c $(K)/gui/draw.c \
   $(K)/gui/cinderapp.c $(K)/gui/ember.c $(K)/cinder/vm.c $(K)/cinder/builtins.c $(B)/gen/cinder_apps_builtin.c \
   $(K)/gui/mouse.c $(K)/gui/startmenu.c $(K)/gui/menuconf.c $(K)/gui/pointer.c $(K)/gui/vmmouse.c \
   $(K)/core/win32.c $(K)/core/msvcrt.c \
   $(K)/gui/games.c \
-  $(K)/gui/theme.c $(K)/gui/kbd.c $(DRV_SRC) $(K)/block/part.c \
+  $(K)/gui/theme.c $(K)/core/profile.c $(K)/gui/kbd.c $(DRV_SRC) $(K)/block/part.c \
   $(K)/console/font8x16.c $(K)/fs/vfs.c $(K)/core/ntver.c $(K)/core/pe.c $(K)/core/dll.c $(K)/core/personality.c \
   $(K)/route/apimap.c $(K)/core/spark.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
   $(K)/gui/text.c $(B)/gen/font_ui.c $(K)/gui/icons.c $(B)/gen/icons_builtin.c \
@@ -659,7 +659,7 @@ SRC_test_glapi  := $(SRC_mkshot)
 SRC_test_rtl8139 := $(K)/drivers/rtl8139.c
 SRC_test_e1000  := $(K)/drivers/e1000.c
 SRC_test_ac97   := $(K)/drivers/ac97.c
-SRC_test_games  := $(K)/gui/games.c $(K)/gui/draw.c $(K)/gui/theme.c $(K)/gui/text.c \
+SRC_test_games  := $(K)/gui/games.c $(K)/gui/draw.c $(K)/gui/theme.c $(K)/core/profile.c $(K)/gui/text.c \
                    $(K)/lib/format.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
 SRC_gamesdump   := $(SRC_test_games)
 SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c

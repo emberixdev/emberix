@@ -18,6 +18,9 @@
 #include "../drivers/i8042.h"
 #include "kbd.h"
 #include "logon.h"
+#include "surface.h"
+#include "text.h"
+#include "mark.h"
 #include "mouse.h"
 
 #define LOGON_FG 0xE8E8E8u
@@ -33,91 +36,86 @@ static int width, height;
 static unsigned first_row;          /* the grid row the first profile sits on */
 static uint32_t mbytes, mpackets;   /* what the mouse path has actually delivered */
 
-static unsigned cols_now(void)
+static struct surface scr;
+static int sw, sh;
+struct lrect { int x, y, w, h; };
+static struct lrect tile[EB_PROFILE_MAX];
+static struct lrect off_btn, rst_btn;
+static unsigned tile_count;
+
+/* One place decides where everything is, so the painter and the click arithmetic cannot
+ * disagree about it. */
+static void welcome_place(void)
 {
-	unsigned c = fbcon_cols();
-	return c ? c : 80;
+	tile_count = eb_profile_count();
+	const int tile_w = 104, tile_h = 104, gap = 40;
+	int total = (int)tile_count * tile_w + (int)(tile_count > 0 ? tile_count - 1 : 0) * gap;
+	int x = (sw - total) / 2;
+	int y = sh / 2 - tile_h / 2 - 20;
+	for (unsigned i = 0; i < tile_count; i++) {
+		tile[i].x = x + (int)i * (tile_w + gap);
+		tile[i].y = y;
+		tile[i].w = tile_w;
+		tile[i].h = tile_h;
+	}
+	const int bw = 132, bh = 34, by = sh - 56 + (56 - bh) / 2;
+	off_btn = (struct lrect){ sw - 2 * bw - 40, by, bw, bh };
+	rst_btn = (struct lrect){ sw - bw - 24, by, bw, bh };
 }
 
-/* Every line is centred on the grid, and the block starts a few rows down: the screen is the first
- * thing a person sees, and a list pinned to the top-left corner reads as unfinished. */
-static void centred(uint32_t fg, uint32_t bg, const char *s)
+static void welcome_draw(void)
 {
-	unsigned cols = cols_now();
-	unsigned len = 0;
-	while (s[len])
-		len++;
-	unsigned pad = len < cols ? (cols - len) / 2 : 0;
-	fbcon_set_color(fg, bg);
-	while (pad--)
-		fbcon_putc(' ');
-	while (*s)
-		fbcon_putc(*s++);
-	fbcon_putc('\n');
-}
+	const int band = 56;
+	/* the field: XP's welcome is a blue that deepens downward, with a bar across the top and
+	 * another along the bottom that carries what the machine can do */
+	for (int gy = 0; gy < sh; gy++)
+		gui_fill_rect(&scr, 0, gy, sw, 1,
+			      gui_mix(0x1E63C8u, 0x0A2E72u, gy * 255 / (sh > 0 ? sh : 1), 255));
+	gui_fill_rect(&scr, 0, 0, sw, band, 0x0A2E72u);
+	gui_fill_rect(&scr, 0, band, sw, 2, 0x5A97E8u);
+	fnt_draw(&scr, &font_bold, 18, (band - font_bold.line_height) / 2, "Emberix", 7,
+		 0xFFFFFFu);
+	const char *sub = "To begin, click your name";
+	fnt_draw(&scr, &font_ui, sw - 18 - (int)fnt_width(&font_ui, sub, strlen(sub)),
+		 (band - font_ui.line_height) / 2, sub, strlen(sub), 0xBBD2F2u);
+	const int bot = sh - 56;
+	gui_fill_rect(&scr, 0, bot, sw, 56, 0x0A2E72u);
+	gui_fill_rect(&scr, 0, bot - 2, sw, 2, 0x5A97E8u);
 
-static void draw(void)
-{
-	static const char title[] = "Emberix 0.5.29-m5";
-	static const char rule[] = "---------------";
-	fbcon_set_top(0);
-	fbcon_set_color(LOGON_FG, LOGON_BG);
-	fbcon_clear();
-	/* Vertically centred too: twelve lines of block, so the first line is half the slack down. */
-	unsigned rows = fbcon_rows();
-	unsigned block = 12;
-	unsigned lead = 0;
-	for (unsigned i = 0; rows > block && i < (rows - block) / 2; i++, lead++)
-		centred(LOGON_FG, LOGON_BG, "");
-	first_row = lead + 4;          /* title, rule, "Choose a profile", blank */
-	centred(LOGON_FG, LOGON_BG, title);
-	centred(LOGON_DIM, LOGON_BG, rule);        /* the same shape the band uses under its title */
-	centred(LOGON_DIM, LOGON_BG, "Choose a profile");
-	centred(LOGON_FG, LOGON_BG, "");
-	/* The list is one column, not a row of captions: every entry starts at the same edge and the
-	 * bar is the width of the longest entry. Numbers under numbers, names under names. */
-	char text[EB_PROFILE_MAX][64];
-	unsigned list_w = 0;
-	for (unsigned i = 0; i < eb_profile_count(); i++) {
+	welcome_place();
+	for (unsigned i = 0; i < tile_count; i++) {
 		const struct eb_profile *p = eb_profile_at(i);
-		ksnprintf(text[i], sizeof text[i], "%u. %s%s", i + 1, p->name,
-			  p->admin ? "   (may change settings)" : "");
-		unsigned len = 0;
-		while (text[i][len])
-			len++;
-		if (len > list_w)
-			list_w = len;
+		const int tx = tile[i].x, ty = tile[i].y;
+		const bool on = (int)i == sel;
+		/* A chosen tile is the bright one, with a white rim; the others sit back in the
+		 * field. Both plates are blue, because the mark inside is white. */
+		if (on)
+			gui_round_rect(&scr, tx - 3, ty - 3, tile[i].w + 6, tile[i].h + 6, 10, 0xFFFFFFu,
+				       0xBBD2F2u, 255, GUI_CORNER_ALL);
+		gui_round_rect(&scr, tx, ty, tile[i].w, tile[i].h, 8, on ? 0x3C86E4u : 0x1B4E9Eu,
+			       on ? 0x2F79D8u : 0x123C82u, 255, GUI_CORNER_ALL);
+		mark_draw_spark48(&scr, tx + (tile[i].w - 48) / 2, ty + 14);
+		int n = (int)strlen(p->name);
+		int nx = tx + (tile[i].w - (int)fnt_width(&font_bold, p->name, (size_t)n)) / 2;
+		fnt_draw(&scr, &font_bold, nx, ty + 70, p->name, (size_t)n,
+			 on ? 0xFFFFFFu : 0xC9DCF5u);
 	}
-	unsigned cols = cols_now();
-	unsigned left = list_w < cols ? (cols - list_w) / 2 : 0;
-	for (unsigned i = 0; i < eb_profile_count(); i++) {
-		unsigned len = 0;
-		while (text[i][len])
-			len++;
-		if ((int)i == sel) {
-			/* The margin advances the cursor in the normal colours, so the bar starts at
-			 * the column's edge: painting the margin in the bar colour is what made the
-			 * bar run from the framebuffer's left edge to the right of the column. */
-			fbcon_set_color(LOGON_FG, LOGON_BG);
-			for (unsigned k = 0; k < left; k++)
-				fbcon_putc(' ');
-			fbcon_set_color(LOGON_SEL_FG, LOGON_SEL_BG);
-			for (unsigned k = 0; k < list_w; k++)
-				fbcon_putc(k < len ? text[i][k] : ' ');
-			fbcon_putc('\n');
-		} else {
-			fbcon_set_color(LOGON_FG, LOGON_BG);
-			for (unsigned k = 0; k < left; k++)
-				fbcon_putc(' ');
-			for (const char *q = text[i]; *q; q++)
-				fbcon_putc(*q);
-			fbcon_putc('\n');
-		}
-	}
-	centred(LOGON_FG, LOGON_BG, "");
-	centred(LOGON_DIM, LOGON_BG, "Enter select  |  1-9 choose  |  Esc continue");
-	centred(LOGON_FG, LOGON_BG, "");
-	centred(LOGON_DIM, LOGON_BG, "This screen does not protect anything. It chooses a name.");
+	/* the bottom bar: what the machine can do, and only what it can do */
+	const char *off = "Turn off";
+	const char *rst = "Restart";
+	gui_round_rect(&scr, off_btn.x, off_btn.y, off_btn.w, off_btn.h, 5, 0xD8634Bu, 0x9E3520u,
+		       255, GUI_CORNER_ALL);
+	gui_round_rect(&scr, rst_btn.x, rst_btn.y, rst_btn.w, rst_btn.h, 5, 0x4E8FE0u, 0x1E4E9Au,
+		       255, GUI_CORNER_ALL);
+	fnt_draw(&scr, &font_bold, off_btn.x + (off_btn.w - (int)fnt_width(&font_bold, off, 8)) / 2,
+		 off_btn.y + (off_btn.h - font_bold.line_height) / 2, off, 8, 0xFFFFFFu);
+	fnt_draw(&scr, &font_bold, rst_btn.x + (rst_btn.w - (int)fnt_width(&font_bold, rst, 7)) / 2,
+		 rst_btn.y + (rst_btn.h - font_bold.line_height) / 2, rst, 7, 0xFFFFFFu);
+	/* the honest line, and it says what changed: a session now needs a name chosen, and that is
+	 * still not authentication */
+	const char *note = "This screen chooses a name. It is not a password and it protects nothing.";
+	fnt_draw(&scr, &font_ui, (sw - (int)fnt_width(&font_ui, note, strlen(note))) / 2,
+		 bot - 8 - font_ui.line_height, note, strlen(note), 0xBBD2F2u);
 }
 
 
@@ -127,21 +125,17 @@ static bool dirty;
 static bool on_key(const struct kbd_event *ev, void *ctx)
 {
 	(void)ctx;
-	if (ev->special == KBD_UP) {
+	if (ev->special == KBD_UP || ev->special == KBD_LEFT) {
 		if (sel > 0)
 			sel--;
 		dirty = true;
-	} else if (ev->special == KBD_DOWN) {
+	} else if (ev->special == KBD_DOWN || ev->special == KBD_RIGHT) {
 		if (sel + 1 < (int)eb_profile_count())
 			sel++;
 		dirty = true;
 	} else if (ev->special == KBD_TAB) {
 		sel = (sel + 1) % (int)eb_profile_count();
 		dirty = true;
-	} else if (ev->special == KBD_ESC) {
-		sel = 0;                     /* one scancode, no modifier, no layout */
-		done = true;
-		return false;
 	} else if (ev->special == KBD_ENTER) {
 		done = true;
 		return false;
@@ -163,19 +157,41 @@ static uint8_t lport_read(void *ctx) { (void)ctx; return inb(0x60); }
 /* A click on a row chooses it. The row it lands on is compared with the row the list was drawn
  * on, so a change to the layout cannot silently move the click target - the constant 5 that used
  * to be here was already wrong once the block was centred vertically. */
+static void power_off(void)
+{
+	kprintf("[ ok ] Logon: turn off chosen; halting the processor\n");
+	for (;;)
+		__asm__ volatile("cli; hlt");
+}
+
+static void restart(void)
+{
+	kprintf("[ ok ] Logon: restart chosen; resetting through the keyboard controller\n");
+	for (unsigned i = 0; i < 10000 && (inb(0x64) & 0x02); i++)
+		;
+	outb(0x64, 0xFE);              /* the standard reset line, and it is real */
+	power_off();
+}
+
 static void click(void)
 {
-	unsigned rows = fbcon_rows();
 	if (!ms.left)                  /* a hover is not a click */
 		return;
-	if (!rows || height <= 0)
-		return;
-	int hit = logon_row_at(ms.y, height, rows, first_row, eb_profile_count());
-	if (hit < 0)
-		return;
-	sel = hit;
-	kprintf("[ ok ] Logon: click at %d,%d -> profile %d\n", ms.x, ms.y, sel);
-	done = true;
+	for (unsigned i = 0; i < tile_count; i++) {
+		if (ms.x >= tile[i].x && ms.x < tile[i].x + tile[i].w && ms.y >= tile[i].y &&
+		    ms.y < tile[i].y + tile[i].h) {
+			sel = (int)i;
+			done = true;
+			kprintf("[ ok ] Logon: click at %d,%d -> profile %d\n", ms.x, ms.y, sel);
+			return;
+		}
+	}
+	if (ms.x >= off_btn.x && ms.x < off_btn.x + off_btn.w && ms.y >= off_btn.y &&
+	    ms.y < off_btn.y + off_btn.h)
+		power_off();
+	if (ms.x >= rst_btn.x && ms.x < rst_btn.x + rst_btn.w && ms.y >= rst_btn.y &&
+	    ms.y < rst_btn.y + rst_btn.h)
+		restart();
 }
 
 int logon_run(void)
@@ -208,11 +224,21 @@ int logon_run(void)
 	}
 	/* From here the screen is the chooser's: kernel lines go to the serial log. */
 	console_screen_handoff();
+	{
+		int fw = 0, fh = 0, fp = 0;
+		uint32_t *px = fbcon_framebuffer(&fw, &fh, &fp);
+		if (!px)
+			return -1;
+		sw = fw;
+		sh = fh;
+		surf_init(&scr, px, fw, fh, fp / 4);
+	}
 	sel = (int)eb_profile_current();
 	if (sel < 0 || sel >= (int)eb_profile_count())
 		sel = 0;
 	done = false;
-	draw();
+	welcome_place();
+	welcome_draw();
 	const struct kbd_port port = { lport_status, lport_read, NULL };
 	uint32_t seen_bytes = 0, seen_packets = 0;
 	while (!done) {
@@ -251,7 +277,7 @@ int logon_run(void)
 		}
 		if (dirty && !done) {
 			dirty = false;
-			draw();
+			welcome_draw();
 		}
 		/* The pointer line is printed when the numbers change, not on a spin count: on a spin
 		 * count it printed thousands of lines a second and painted over the screen it was

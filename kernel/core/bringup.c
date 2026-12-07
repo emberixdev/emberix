@@ -2332,6 +2332,18 @@ bool bringup_desktop(void)
 		console_set_color(COL_FG, COL_BG);
 		return false;
 	}
+	/* The gate comes first: no desktop, no shell and no window exists until a profile is
+	 * chosen. It used to run after desktop_start(), which made it a screen drawn over the very
+	 * thing it was supposed to gate. */
+	STEP("Logon: the welcome screen\n");
+	{
+		int chosen = logon_run();
+		if (chosen >= 0)
+			OK("Logon: profile %u chosen; the chooser keeps nothing secret\n",
+			   (unsigned)chosen);
+		else
+			kprintf("[skip] Logon: no framebuffer for the welcome screen\n");
+	}
 	STEP("Desktop: starting Hearth\n");
 	if (!desktop_start()) {
 		console_set_color(COL_WARN, COL_BG);
@@ -2340,14 +2352,6 @@ bool bringup_desktop(void)
 		return false;
 	}
 	OK("Desktop: running. Type in the shell, Tab switches windows, F10 comes back here\n");
-	{
-		int chosen = logon_run();
-		if (chosen >= 0)
-			kprintf("[ ok ] Logon: profile %u chosen; the chooser keeps nothing secret\n",
-				(unsigned)chosen);
-		else
-			kprintf("[skip] Logon: no framebuffer for the chooser\n");
-	}
 	desktop_run();
 	fbcon_clear();
 	OK("Desktop: left with F10, the text console is back\n");

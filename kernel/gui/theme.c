@@ -2,6 +2,7 @@
 #include <kernel.h>
 #include "theme.h"
 #include "surface.h"
+#include "../core/profile.h"
 
 /* Luna is the default: it is the Windows XP look the desktop is styled after. The other two
  * keep their own palettes through the same fields, so a theme switch is still only data. */
@@ -111,9 +112,17 @@ static const struct gui_theme themes[THEME_COUNT] = {
 
 static unsigned current;
 
+/* The theme a session starts with belongs to the profile that was chosen at logon, so a second
+ * user does not inherit the first one's desktop. Adding a third user stays a data change: a name
+ * and a theme index in the profile table. */
 void theme_init(void)
 {
-	current = 0;
+	unsigned t = 0;
+	const struct eb_profile *p = eb_profile_at(eb_profile_current());
+
+	if (p && p->theme < THEME_COUNT)
+		t = p->theme;
+	current = t;
 }
 
 unsigned theme_count(void)
