@@ -81,6 +81,31 @@ bool wget_parse_url(const char *url, char *host, size_t hcap, char *path, size_t
 	return true;
 }
 
+/* "10.0.2.100" into host order, four parts, each 0..255, nothing else. */
+static bool parse_ipv4_literal(const char *s, uint32_t *out)
+{
+	uint32_t v = 0;
+	for (unsigned part = 0; part < 4; part++) {
+		unsigned n = 0, digits = 0;
+		while (*s >= '0' && *s <= '9' && digits < 3) {
+			n = n * 10 + (unsigned)(*s++ - '0');
+			digits++;
+		}
+		if (!digits || n > 255)
+			return false;
+		v = (v << 8) | n;
+		if (part < 3) {
+			if (*s != '.')
+				return false;
+			s++;
+		}
+	}
+	if (*s)
+		return false;
+	*out = v;
+	return true;
+}
+
 /* The sink: the body goes to the file as it arrives, and a short write stops the transfer. */
 struct wget_out {
 	int node;
@@ -151,8 +176,11 @@ bool wget_to_file(struct netif *n, const char *url, const char *save_path, char 
 			return false;
 		}
 	}
+	/* A host written as four numbers is an address, not a name: no resolver is asked, and a
+	 * machine with no DNS at all can still fetch from a literal. */
 	uint32_t ip = 0;
-	if (!netif_resolve(n, host, n->now + timeout_ms, &ip)) {
+	if (!parse_ipv4_literal(host, &ip) &&
+	    !netif_resolve(n, host, n->now + timeout_ms, &ip)) {
 		err_set(err, errcap, n->last_error);
 		return false;
 	}

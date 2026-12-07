@@ -1011,12 +1011,12 @@ bool bringup_drivers(void)
 				char md5[33], werr[96];
 				size_t wbytes = 0;
 				uint32_t t0 = net_ms();
-				bool got_http = wget_to_file(&ni, "http://example.com/",
-							     "/Home/boot-http.html", md5, &wbytes,
-							     werr, sizeof werr, t0 + 10000u);
+				bool got_http = wget_to_file(&ni, "http://10.0.2.100/firefox-2.0.0.20.exe",
+							     "/Home/firefox.exe", md5, &wbytes,
+							     werr, sizeof werr, t0 + 110000u);
 				uint32_t elapsed = net_ms() - t0;
 				if (got_http)
-					OK("Net: HTTP GET http://example.com/ -> %u bytes on disk in"
+					OK("Net: HTTP GET http://10.0.2.100/firefox-2.0.0.20.exe -> %u bytes on disk in"
 					   " %u ms, md5 %s\n", (unsigned)wbytes, (unsigned)elapsed,
 					   md5);
 				else {
