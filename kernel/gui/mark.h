@@ -28,6 +28,10 @@ extern const struct mark_ink mark_ink_bright;
 void mark_draw(struct surface *s, int x, int y, int size, const struct mark_ink *ink);
 /* The same mark with the cloth mid-flutter; identical to mark_draw below MARK_WAVE_MIN. */
 void mark_draw_wave(struct surface *s, int x, int y, int size, const struct mark_ink *ink);
+/* The Hearth mark: the four-point spark the user chose, white, from its 16 x 16 alpha mask. The
+ * mask is scaled nearest-neighbour, never resampled, so 16 px is the mask exactly and a larger
+ * size keeps hard edges. */
+void mark_draw_spark(struct surface *s, int x, int y, int size);
 
 /* The mark on a rounded plate of one colour, for a background the mark cannot rely on. */
 void mark_draw_badge_wave(struct surface *s, int x, int y, int size, const struct mark_ink *ink,

@@ -46,6 +46,15 @@ struct gui_theme {
 	uint32_t start_lo;
 	uint32_t start_text;
 	uint32_t tray;             /* the recessed clock tray */
+
+	/* A bar painted scanline by scanline from a measured ramp, when a theme carries one: the
+	 * rows run top to bottom and are stretched over the bar's height. NULL falls back to the
+	 * taskbar_top/taskbar_bottom pair, which is what the other themes use. The tray has its own
+	 * ramp because the target's tray falls away faster than the bar it sits in. */
+	const uint32_t *bar_ramp;
+	unsigned bar_ramp_n;
+	const uint32_t *tray_ramp;
+	unsigned tray_ramp_n;
 	uint32_t dialog_frame;     /* a dialog's border */
 };
 

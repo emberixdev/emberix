@@ -26,6 +26,7 @@ static struct wm_window raise_scratch;   /* one window moved during a raise */
 static int next_id = 1;
 static int screen_w, screen_h;
 static int focus = -1;                             /* index into windows */
+static int tb_h = WM_TASKBAR_H;   /* this frame's bar height: a proportion of the screen */
 static void (*overlay_dismiss)(void);               /* the shell's menu-dismiss hook */
 static char status_text[80];
 static char banner[80];
@@ -36,7 +37,7 @@ static const struct image *wallpaper;
 static const struct image *start_icon;
 static const struct image *title_icon;
 static char start_label[24];
-#define START_FLAG 16   /* the flag's box on the start button */
+#define START_FLAG 16   /* the mark's box on the start button */
 static char clock_text[24];
 
 /* Glass and animation state. Both are settings, so they are switched by the desktop and the
@@ -318,7 +319,7 @@ void wm_toggle_maximize(struct wm_window *w)
 		w->x = 0;
 		w->y = 0;
 		w->w = screen_w;
-		w->h = screen_h - WM_TASKBAR_H;
+		w->h = screen_h - tb_h;
 		w->maximized = true;
 	} else {
 		/* a window whose saved rectangle is nonsense (never set, or the screen shrank) goes
@@ -1600,7 +1601,7 @@ static int draw_wrapped(struct surface *s, const struct font_ui *f, int x, int y
 static void draw_sidebar(struct surface *s, const struct gui_theme *t)
 {
 	int w = wm_sidebar_width();
-	int body = s->h - WM_TASKBAR_H;
+	int body = s->h - tb_h;
 	if (!w || body < 200 || s->w < w + 200)
 		return;
 	int x = s->w - w - 8;
@@ -1716,7 +1717,7 @@ static int start_button_width(void)
 	/* the flag, the gap after it, the label and the padding after that: the Luna button is a
 	 * band flush with the screen's left edge, rounded on its right, and drawing uses these same
 	 * four numbers so a click lands where the button is drawn */
-	return 6 + START_FLAG + 6 + fnt_width(&font_bold, start_label, (size_t)n) + WM_PAD;
+	return 6 + 16 + 6 + fnt_width(&font_bold_italic, start_label, (size_t)n) + 14;
 }
 
 /* Where the task button for window `i` is, or false when the bar has no room for it. */
@@ -1762,57 +1763,73 @@ static bool task_button_rect(int bar_w, unsigned i, int *bx, int *bw)
  * per window and the clock in its tray at the right. The bar samples the same blurred wallpaper
  * the window frames use, so it is part of the same glass, and it is dark enough that the white
  * text on it always reads. */
+/* One scanline of a measured ramp, stretched over the bar's height: the target's bar was 29
+ * rows and ours is 30, and a theme that carries no ramp gets the plain two-colour mix. */
+static uint32_t ramp_row(const uint32_t *r, unsigned n, int gy, int h, uint32_t top, uint32_t bot)
+{
+	if (!r || n < 2)
+		return h > 1 ? gui_mix(top, bot, (unsigned)gy, (unsigned)h) : top;
+	if (h <= 1)
+		return r[0];
+	long i = (long)gy * (long)(n - 1) / (long)(h - 1);
+	if (i < 0)
+		i = 0;
+	if ((unsigned long)i >= n)
+		i = (long)n - 1;
+	return r[i];
+}
+
 static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 {
-	int y = s->h - WM_TASKBAR_H;
-	gui_shadow_full(s, 0, y - 3, s->w, WM_TASKBAR_H + 6, 3, 0, 70);
+	int y = s->h - tb_h;
+	gui_shadow_full(s, 0, y - 3, s->w, tb_h + 6, 3, 0, 70);
 	/* the glass, then a dark tint so the bar reads as a bar and not as wallpaper */
-	if (backdrop_build(s, 0, y, s->w, WM_TASKBAR_H))
-		gui_upsample_bilinear(s, &bd, 0, y, s->w, WM_TASKBAR_H);
+	if (backdrop_build(s, 0, y, s->w, tb_h))
+		gui_upsample_bilinear(s, &bd, 0, y, s->w, tb_h);
 	else
-		gui_fill_rect(s, 0, y, s->w, WM_TASKBAR_H, 0x1A2431u);
+		gui_fill_rect(s, 0, y, s->w, tb_h, 0x1A2431u);
 	/* The bar is the theme's own band: Luna's blue gradient, top edge lighter than the bottom,
 	 * painted solid so it reads as a raised strip and not as wallpaper seen through glass. The
 	 * colour is data (taskbar_top/taskbar_bottom), so a theme switch moves the bar with it. */
-	for (int gy = 0; gy < WM_TASKBAR_H; gy++) {
-		uint32_t c = gui_mix(t->taskbar_top, t->taskbar_bottom, (unsigned)gy,
-				     (unsigned)WM_TASKBAR_H);
-		gui_blend_rect(s, 0, y + gy, s->w, 1, c, 255);
-	}
-	/* the thin highlight line Luna runs along the top of the band, and a soft one under it */
-	gui_blend_rect(s, 0, y, s->w, 1, 0xFFFFFFu, 150);
-	gui_blend_rect(s, 0, y + 1, s->w, 1, 0xFFFFFFu, 60);
+	/* The bar, scanline by scanline. Luna carries the target's own ramp (theme.h), so the lit
+	 * line, the slow fall and the hard step down at row 15 are all there because they were
+	 * measured, not because a gradient happens to land near them. */
+	for (int gy = 0; gy < tb_h; gy++)
+		gui_blend_rect(s, 0, y + gy, s->w, 1,
+			       ramp_row(t->bar_ramp, t->bar_ramp_n, gy, tb_h,
+					t->taskbar_top, t->taskbar_bottom), 255);
 
-	int ty = y + 3, th = WM_TASKBAR_H - 6;
+	int ty = y + 3, th = tb_h - 6;
 	int x = WM_PAD;
 
 	/* the start orb: a glossy blue ball, brighter at the top, with the label beside it */
 	if (start_label[0]) {
-		/* Luna's start button: a green band flush with the screen's left edge, rounded on the
-		 * right, the flag at its left end and the label in white beside it. The greens are the
-		 * theme's (start_hi/start_lo), the same pair the theme has carried all along. */
+		/* The target's start button: a dark navy pill flush with the screen's left edge,
+		 * rounded on its right only, with a glossy band across its upper third, the flag at
+		 * x 10 and the italic label beside it. The fill runs from (40,80,115) under the gloss
+		 * down to (4,32,69), which is what the measured column says. */
 		int sw = start_button_width();
-		/* the button fills the bar's height, as Luna's does: it is the bar's left end, not a
-		 * control sitting inside it */
-		int bh = WM_TASKBAR_H;
+		int bh = tb_h;
 		int ox = 0, oy = y;
-		gui_round_rect(s, ox, oy, sw, bh, 7, t->start_hi, t->start_lo, 255,
+		gui_round_rect(s, ox, oy, sw, bh, 8, 0x285073u, 0x042045u, 255,
 			       GUI_CORNER_TR | GUI_CORNER_BR);
-		/* the darker rim the green sits in, then the gloss over its top half */
-		gui_round_rect(s, ox, oy, sw, bh, 7, 0x1E4A18u, 0x14330Fu, 255,
-			       GUI_CORNER_TR | GUI_CORNER_BR);
-		gui_round_rect(s, ox + 1, oy + 1, sw - 2, bh - 2, 6, t->start_hi, t->start_lo, 255,
-			       GUI_CORNER_TR | GUI_CORNER_BR);
-		gui_round_rect(s, ox + 2, oy + 2, sw - 4, bh / 2 - 1, 5, 0xFFFFFFu, 0xFFFFFFu, 70,
-			       GUI_CORNER_TR | GUI_CORNER_BR);
-		gui_blend_rect(s, ox + 4, oy + 1, sw - 8, 1, 0xFFFFFFu, 170);
-		/* the flag, in the mark's own colours, standing on the green */
-		mark_draw(s, ox + 6, oy + (bh - START_FLAG) / 2, START_FLAG, &mark_ink_bright);
+		/* the gloss: the upper third, lighter, fading into the fill */
+		gui_round_rect(s, ox + 1, oy + 1, sw - 2, bh / 3, 7, 0x7FA6C4u, 0x3F6C8Eu, 110,
+			       GUI_CORNER_TR);
+		/* the light catch along its very top, and the dark line under the pill */
+		gui_blend_rect(s, ox + 4, oy + 1, sw - 10, 1, 0xCFE2F0u, 120);
+		gui_blend_rect(s, ox + 3, oy + bh - 1, sw - 8, 1, 0x000000u, 90);
+		/* its right edge, as measured: 1 px of near-black, then the bright line that runs the
+		 * button's whole height and separates it from the bar */
+		gui_blend_rect(s, ox + sw - 4, oy + 2, 1, bh - 4, 0x01234Fu, 255);
+		gui_blend_rect(s, ox + sw - 2, oy + 2, 1, bh - 4, 0x5788AAu, 255);
+		/* the Hearth mark, 16 px, six px of pill to its left and the label after it */
+		mark_draw_spark(s, ox + 6, oy + (bh - 16) / 2, 16);
 		int n = text_len(start_label);
-		int lx = ox + 6 + START_FLAG + 6;
-		int ly = y + (WM_TASKBAR_H - font_bold.line_height) / 2;
-		fnt_draw(s, &font_bold, lx + 1, ly + 1, start_label, (size_t)n, 0x1E3A12u);
-		fnt_draw(s, &font_bold, lx, ly, start_label, (size_t)n, t->start_text);
+		int lx = ox + 6 + 16 + 6;
+		int ly = y + (tb_h - font_bold_italic.line_height) / 2;
+		fnt_draw(s, &font_bold_italic, lx + 1, ly + 1, start_label, (size_t)n, 0x02101Fu);
+		fnt_draw(s, &font_bold_italic, lx, ly, start_label, (size_t)n, t->start_text);
 		x += sw + WM_PAD;
 	}
 
@@ -1834,28 +1851,39 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		bool lit = (int)i == focus;
 		bool hov = cur_on && cur_x >= bx && cur_x < bx + bw && cur_y >= ty &&
 			   cur_y < ty + th;
-		/* the button's glass: lit for the focused window, a glow under the pointer */
-		unsigned a = lit ? 96u : hov ? 70u : 40u;
-		gui_round_rect(s, bx, ty, bw, th, 4, 0xFFFFFFu, 0xFFFFFFu, a, GUI_CORNER_ALL);
-		if (lit)
-			gui_round_rect(s, bx + 1, ty + 1, bw - 2, th - 2, 3, 0xFFFFFFu, 0xFFFFFFu,
-				       40, GUI_CORNER_ALL);
-		uint32_t edge = lit ? 0xFFFFFFu : 0xBFD4E8u;
-		unsigned ea = lit ? 150u : hov ? 110u : 55u;
-		gui_blend_rect(s, bx + 4, ty, bw - 8, 1, edge, ea);
-		gui_blend_rect(s, bx + 4, ty + th - 1, bw - 8, 1, edge, ea / 2);
-		const struct image *ic = windows[i].icon ? windows[i].icon : title_icon;
+		/* Luna's task button: a blue face lifted off the bar with a light line along its top
+		 * and a dark one under it. The focused window's button is the pressed one, and that
+		 * turns the two lines over - dark on top, light at the bottom - and sinks the face. */
+		uint32_t face_hi = gui_mix(t->taskbar_top, 0xFFFFFFu, 70, 255);
+		uint32_t face_lo = gui_mix(t->taskbar_bottom, 0xFFFFFFu, 45, 255);
+		if (hov && !lit) {
+			face_hi = gui_mix(face_hi, 0xFFFFFFu, 60, 255);
+			face_lo = gui_mix(face_lo, 0xFFFFFFu, 40, 255);
+		}
+		if (lit) {
+			face_hi = gui_mix(t->taskbar_bottom, 0x000000u, 30, 255);
+			face_lo = gui_mix(t->taskbar_top, 0xFFFFFFu, 35, 255);
+		}
+		gui_round_rect(s, bx, ty, bw, th, 3, face_hi, face_lo, 255, GUI_CORNER_ALL);
+		gui_blend_rect(s, bx + 2, ty, bw - 4, 1, lit ? 0x000000u : 0xFFFFFFu, lit ? 120u : 170u);
+		gui_blend_rect(s, bx + 2, ty + th - 1, bw - 4, 1, lit ? 0xFFFFFFu : 0x000000u, 90);
+		/* The Hearth spark stands where the orange square used to: a window's own icon when it
+		 * has one, the shell's mark when it has not. */
+		const struct image *ic = windows[i].icon;
 		int tx0 = bx + WM_PAD;
 		if (ic) {
 			gui_blit_image(s, ic, tx0, ty + (th - WM_ICON) / 2, WM_ICON, WM_ICON);
 			tx0 += WM_ICON + 6;
+		} else {
+			mark_draw_spark(s, tx0, ty + (th - 16) / 2, 16);
+			tx0 += 16 + 6;
 		}
 		int n = text_len(windows[i].title);
 		size_t fit = fnt_len_fit(&font_ui, windows[i].title, (size_t)n, bw - (tx0 - bx) - 6);
 		int tty = ty + (th - font_ui.line_height) / 2;
 		fnt_draw(s, &font_ui, tx0 + 1, tty + 1, windows[i].title, fit, 0x0A1118u);
 		fnt_draw(s, &font_ui, tx0, tty, windows[i].title, fit,
-			 lit ? 0xFFFFFFu : 0xE8EFF6u);
+			 lit ? 0xFFFFFFu : t->deck_text);
 		x = bx + bw + WM_PAD;
 	}
 
@@ -1865,16 +1893,20 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 		int tw = fnt_width(&font_ui, clock_text, (size_t)n);
 		int cx = s->w - tw - WM_PAD - 4;
 		int cy2 = ty + (th - font_ui.line_height) / 2;
-		/* Luna's tray is a panel set into the bar rather than a space beside it: a darker
-		 * field with its own shadow along the top, and the clock inside it */
+		/* The tray is a darker field set into the bar, with its own ramp - it keeps the lit
+		 * line along the top and falls away faster than the bar - and a 1 px lighter divider
+		 * down its left edge. The clock sits inside it, right-aligned. */
 		int px = cx - WM_PAD;
 		int pw = s->w - px - 2;
 		if (pw > 20) {
-			gui_blend_rect(s, px, ty + 1, pw, th - 2, 0x000000u, 90);
-			gui_blend_rect(s, px, ty + 1, pw, 1, 0x000000u, 70);
-			gui_blend_rect(s, px, ty + 1, 1, th - 2, 0x000000u, 40);
+			for (int gy = 0; gy < tb_h; gy++)
+				gui_blend_rect(s, px, y + gy, pw, 1,
+					       ramp_row(t->tray_ramp, t->tray_ramp_n, gy, tb_h,
+							t->tray, t->taskbar_bottom), 255);
+			gui_blend_rect(s, px, y, 1, tb_h, 0xBFD4E8u, 90);
 		}
-		gui_blend_rect(s, cx - 10, ty + 3, 1, th - 6, 0xFFFFFFu, 60);
+		(void)ty;
+		(void)th;
 		fnt_draw(s, &font_ui, cx + 1, cy2 + 1, clock_text, (size_t)n, 0x0A1118u);
 		fnt_draw(s, &font_ui, cx, cy2, clock_text, (size_t)n, 0xFFFFFFu);
 	}
@@ -2058,8 +2090,8 @@ void wm_mouse_move(int x, int y)
 		nx = screen_w - 40;
 	if (ny < 0)
 		ny = 0;
-	if (ny > screen_h - WM_TASKBAR_H - WM_TITLE_H)
-		ny = screen_h - WM_TASKBAR_H - WM_TITLE_H;
+	if (ny > screen_h - tb_h - WM_TITLE_H)
+		ny = screen_h - tb_h - WM_TITLE_H;
 	w->x = nx;
 	w->y = ny;
 }
@@ -2101,10 +2133,10 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 		}
 	}
 
-	int bar_y = screen_h - WM_TASKBAR_H;
+	int bar_y = screen_h - tb_h;
 	if (y >= bar_y) {
 		int sw = start_button_width();
-		if (sw && inside(x, y, WM_PAD, bar_y + 3, sw, WM_TASKBAR_H - 6)) {
+		if (sw && inside(x, y, WM_PAD, bar_y + 3, sw, tb_h - 6)) {
 			if (start_hook)
 				start_hook();
 			return;
@@ -2117,7 +2149,7 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 			if (!task_button_rect(screen_w, slot, &bx, &bw))
 				break;
 			slot++;
-			if (inside(x, y, bx, bar_y + 3, bw, WM_TASKBAR_H - 6)) {
+			if (inside(x, y, bx, bar_y + 3, bw, tb_h - 6)) {
 				wm_raise(windows[i].id);
 				return;
 			}
@@ -2248,7 +2280,7 @@ static uint32_t surface_pixel(const struct surface *s, int x, int y)
 bool wm_desktop_mark_rect(int screen_w_, int screen_h_, int *x, int *y, int *size)
 {
 	int work_w = screen_w_ - (screen_w_ >= WM_SIDEBAR_MIN_SCREEN ? WM_SIDEBAR_W + 8 : 0);
-	int work_h = screen_h_ - WM_TASKBAR_H;
+	int work_h = screen_h_ - tb_h;
 	if (work_w < 240 || work_h < 240)
 		return false;                 /* a small screen keeps its wallpaper plain */
 	int s = (work_w < work_h ? work_w : work_h) / 4;
@@ -2288,13 +2320,23 @@ static void draw_desktop_mark(struct surface *s)
 	mark_draw_wave(s, x, y, size, &ink);
 }
 
+int wm_taskbar_height(void)
+{
+	int h = wm_screen_height();
+	if (h <= 0)
+		return tb_h;
+	int bh = (h * 29 + 300) / 600;          /* round(h * 29 / 600) */
+	return bh < 24 ? 24 : bh;
+}
+
 void wm_render(struct surface *screen)
 {
 	if (!screen)
 		return;
+	tb_h = wm_taskbar_height();
 	const struct gui_theme *t = theme_current();
 	gui_fill(screen, t->desktop);
-	int body_h = screen->h - WM_TASKBAR_H;
+	int body_h = screen->h - tb_h;
 	if (wallpaper && body_h > 0)
 		gui_blit_stretch(screen, wallpaper, 0, 0, screen->w, body_h);
 	draw_desktop_mark(screen);
@@ -2311,7 +2353,7 @@ void wm_render(struct surface *screen)
 		if (wm_sidebar_width() > 0)
 			right -= wm_sidebar_width() + 8;
 		int lx = right - lw;
-		int ly = screen->h - WM_TASKBAR_H - lh - 12;
+		int ly = screen->h - tb_h - lh - 12;
 		mark_draw(screen, lx - 22, ly + (lh - 16) / 2, 16, &mark_ink_dark);
 		mark_label(screen, lx, ly, scale, label, 0xFFFFFFu, 0x101820u);
 	}

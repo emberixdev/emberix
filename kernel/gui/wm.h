@@ -19,7 +19,9 @@
 #define WM_MAX_WINDOWS 8
 #define WM_TITLE_H     26   /* the title bar, inside the border: XP proportions */
 #define WM_TOP_BAR     0    /* kept for window-placement offsets: there is no top bar */
-#define WM_TASKBAR_H   30   /* the taskbar at the bottom of the screen */
+#define WM_TASKBAR_H   37   /* the taskbar at 768: round(768 * 29 / 600), the target's
+                             * 29 px of 600. wm_taskbar_height() is what drawing and hit
+                             * testing use, so another screen height moves the bar with it. */
 #define WM_STATUS_H    WM_TASKBAR_H
 #define WM_BORDER      3    /* the window frame's thickness: XP's blue edge */
 #define WM_PAD         8   /* inner padding: text never sits against the frame */
@@ -88,6 +90,8 @@ struct wm_window {
 void wm_init(int screen_w, int screen_h);
 /* The sidebar's width on this screen, 0 when the screen is too narrow for one. */
 int wm_sidebar_width(void);
+/* The bar's height for the current screen: Luna's 29 px of 600, scaled. */
+int wm_taskbar_height(void);
 int wm_screen_width(void);
 int wm_screen_height(void);
 

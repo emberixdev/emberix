@@ -53,11 +53,6 @@ static int blue_of(uint32_t c)
 	return (int)(c & 0xFF);
 }
 
-static int green_of(uint32_t c)
-{
-	return (int)((c >> 8) & 0xFF);
-}
-
 /* Pixels of exactly one colour in a rectangle: the mark a control draws, as opposed to the
  * face it draws it on. */
 static int count_colour(int x0, int y0, int w, int h, uint32_t c)
@@ -270,33 +265,27 @@ int main(void)
 	 * gradient and lit along its top edge. A glass pixel is a blur of whatever is behind it, so
 	 * the checks below are the properties that matter rather than a formula that would have to
 	 * be rewritten whenever the blur changes. */
-	uint32_t bar_mid = at(W / 2, H - WM_TASKBAR_H + 15);
+	uint32_t bar_mid = at(W / 2, H - wm_taskbar_height() + 15);
 	CHECK(bar_mid != th->desktop);                    /* the bar is not the bare desktop */
-	CHECK(luma(at(W / 2, H - WM_TASKBAR_H)) > luma(bar_mid) + 10);   /* the lit top edge */
+	CHECK(luma(at(W / 2, H - wm_taskbar_height() + 1)) > luma(bar_mid) + 10);   /* the lit line, row 1 */
 	CHECK(wm_sidebar_width() == 0);                          /* too narrow a screen for one */
-	/* The start button is Luna's, not a blue orb: a green band flush with the screen's left
-	 * edge, rounded on its right, carrying the flag and the label. The field is sampled just
-	 * inside the rim and below the gloss, where nothing else is drawn on it. */
-	uint32_t sb_field = at(2, H - WM_TASKBAR_H + 15);
-	CHECK(green_of(sb_field) > red_of(sb_field) + 30);
-	CHECK(green_of(sb_field) > blue_of(sb_field) + 30);
-	/* and the flag is on it: the mark's light squares and its dark ones, both with real area, so
-	 * the button carries a flag and not just a green field */
-	int flag_light = 0, flag_dark = 0;
-	for (int py = H - WM_TASKBAR_H + 4; py < H - 4; py++)
-		for (int px = 6; px < 6 + 16; px++) {
-			uint32_t c = at(px, py);
-			if (c == 0xFFFFFFu)
-				flag_light++;
-			if (luma(c) < 110)
-				flag_dark++;      /* the flag's dark squares: darker than the green field */
-		}
-	CHECK(flag_light > 20);
-	CHECK(flag_dark > 20);
+	/* The start button is the target's: a dark navy pill flush with the screen's left edge,
+	 * rounded on its right, carrying the Hearth spark and the italic label. The field is sampled
+	 * just inside the rim and below the gloss, where nothing else is drawn on it. */
+	uint32_t sb_field = at(2, H - wm_taskbar_height() + wm_taskbar_height() / 2);
+	CHECK(blue_of(sb_field) > red_of(sb_field) + 30);      /* navy, not the old green */
+	CHECK(luma(sb_field) < 120);
+	/* and the spark is on it: white, so its pixels are much brighter than the pill they sit on */
+	int spark_white = 0;
+	for (int py = H - wm_taskbar_height() + 4; py < H - 4; py++)
+		for (int px = 6; px < 6 + 16; px++)
+			if (luma(at(px, py)) > 200)
+				spark_white++;
+	CHECK(spark_white > 20);
 	/* the clock is drawn at the right end, in white over the bar */
 	int clock_ink = 0;
 	for (int px = W - 70; px < W - 2; px++)
-		for (int py = H - WM_TASKBAR_H + 5; py < H - 4; py++)
+		for (int py = H - wm_taskbar_height() + 5; py < H - 4; py++)
 			if (luma(at(px, py)) > luma(bar_mid) + 60)
 				clock_ink++;
 	CHECK(clock_ink > 10);
@@ -304,7 +293,7 @@ int main(void)
 	 * version in the bitmap face, both hard pixels. Counted over the band rather than one row,
 	 * because a bitmap glyph has blank rows inside its own box. */
 	int label_ink = 0, label_dark = 0;
-	for (int py = H - WM_TASKBAR_H - 50; py < H - WM_TASKBAR_H - 2; py++)
+	for (int py = H - wm_taskbar_height() - 50; py < H - wm_taskbar_height() - 2; py++)
 		for (int px = 0; px < W - 2; px++) {
 			uint32_t c = at(px, py);
 			if (c == 0xFFFFFFu)
@@ -717,7 +706,7 @@ int main(void)
 		wm_mouse_buttons(mx + mw / 2, my + mh / 2, false, false);
 		struct wm_window *mm = wm_find(mid);
 		CHECK(mm != NULL && wm_maximized(mm));
-		CHECK(mm && mm->x == 0 && mm->y == 0 && mm->w == W && mm->h == H - WM_TASKBAR_H);
+		CHECK(mm && mm->x == 0 && mm->y == 0 && mm->w == W && mm->h == H - wm_taskbar_height());
 		CHECK(wm_caption_rect(mid, 1, &mx, &my, &mw, &mh));
 		wm_mouse_buttons(mx + mw / 2, my + mh / 2, true, false);
 		wm_mouse_buttons(mx + mw / 2, my + mh / 2, false, false);
@@ -765,14 +754,14 @@ int main(void)
 			 * bottom of the desktop is left out: that is the version label, which is drawn in
 			 * the desktop's own corner and is not panel text. */
 			int outside = 0;
-			for (int py = 0; py < BH - WM_TASKBAR_H - 60; py++)
+			for (int py = 0; py < BH - wm_taskbar_height() - 60; py++)
 				for (int px = 0; px < px0 - 1; px++)
 					if (bs.px[(size_t)py * BW + px] == 0xFFFFFFu)
 						outside++;
 			CHECK(outside == 0);
 			/* and none below it */
 			int below = 0;
-			for (int py = 8 + (BH - WM_TASKBAR_H - 16); py < BH - WM_TASKBAR_H; py++)
+			for (int py = 8 + (BH - wm_taskbar_height() - 16); py < BH - wm_taskbar_height(); py++)
 				for (int px = px0; px < BW; px++)
 					if (bs.px[(size_t)py * BW + px] == 0xFFFFFFu)
 						below++;
@@ -931,14 +920,14 @@ int main(void)
 			CHECK(ms > MARK_WAVE_MIN);        /* above the threshold, so it flutters */
 			/* it is in the middle of the free desktop, not against an edge */
 			int work_w = WW - wm_sidebar_width() - 8;
-			int work_h = WH - WM_TASKBAR_H;
+			int work_h = WH - wm_taskbar_height();
 			CHECK(mx > 8 && my > 8);
 			CHECK(mx + ms < work_w - 8 && my + ms < work_h - 8);
 			CHECK(mx - (work_w - ms - mx) < 3);        /* centred, within a pixel */
 			CHECK(my - (work_h - ms - my) < 3);
 			/* clear of the version label in the bottom-right corner: the label is 32 px tall
 			 * and sits 12 px above the taskbar */
-			CHECK(my + ms < WH - WM_TASKBAR_H - 32 - 12);
+			CHECK(my + ms < WH - wm_taskbar_height() - 32 - 12);
 
 			int inside = 0;
 			for (int py = my; py < my + ms; py++)
@@ -948,14 +937,14 @@ int main(void)
 			CHECK(inside > 2000);             /* the cloth, the band and the word */
 			/* and nothing of it lands outside its box */
 			int outside = 0;
-			for (int py = 0; py < WH - WM_TASKBAR_H - 60; py++)
+			for (int py = 0; py < WH - wm_taskbar_height() - 60; py++)
 				for (int px = 0; px < work_w; px++)
 					if ((px < mx || px >= mx + ms || py < my || py >= my + ms) &&
 					    ws.px[(size_t)py * WW + px] != FLAT)
 						outside++;
 			if (outside) {
 				int fx = -1, fy = -1;
-				for (int py = 0; py < WH - WM_TASKBAR_H - 60 && fy < 0; py++)
+				for (int py = 0; py < WH - wm_taskbar_height() - 60 && fy < 0; py++)
 					for (int px = 0; px < work_w; px++)
 						if ((px < mx || px >= mx + ms || py < my || py >= my + ms) &&
 						    ws.px[(size_t)py * WW + px] != FLAT) {

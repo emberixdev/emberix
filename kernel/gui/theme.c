@@ -5,6 +5,19 @@
 
 /* Luna is the default: it is the Windows XP look the desktop is styled after. The other two
  * keep their own palettes through the same fields, so a theme switch is still only data. */
+static const uint32_t luna_bar_ramp[] = {
+	0x104372u, 0x69A2CFu, 0x5190BBu, 0x4D8CB8u, 0x538DBBu, 0x4E8CBBu, 0x4886B5u, 0x4A88B7u,
+	0x4684B3u, 0x4583B2u, 0x3E7CABu, 0x417FAEu, 0x3E7CABu, 0x3878A8u, 0x3474A4u, 0x205E8Fu,
+	0x215F90u, 0x1F5B8Du, 0x1D598Bu, 0x1E588Au, 0x1E588Au, 0x1D5382u, 0x184E7Du, 0x1B4F7Fu,
+	0x174A79u, 0x184974u, 0x15456Du, 0x194769u, 0x144263u,
+};
+static const uint32_t luna_tray_ramp[] = {
+	0x00264Fu, 0x477DA9u, 0x2C6A9Bu, 0x286498u, 0x226997u, 0x235F95u, 0x1C5B8Eu, 0x206294u,
+	0x21649Bu, 0x195E99u, 0x15588Fu, 0x1D608Bu, 0x185A7Au, 0x245381u, 0x24517Bu, 0x1E496Bu,
+	0x264E68u, 0x0E344Bu, 0x11354Du, 0x032741u, 0x052844u, 0x09253Du, 0x09273Fu, 0x06253Au,
+	0x0A293Du, 0x052234u, 0x082233u, 0x04192Cu, 0x06192Au,
+};
+
 static const struct gui_theme themes[THEME_COUNT] = {
 	{
 		.name = "Luna",
@@ -22,6 +35,12 @@ static const struct gui_theme themes[THEME_COUNT] = {
 		.button_hi = 0xF4F2EAu, .button_lo = 0xD8D2C0u, .button_text = 0x14181Cu,
 		.start_hi = 0x67A64Bu, .start_lo = 0x2C6A1Eu, .start_text = 0xFFFFFFu,
 		.tray = 0x1290E8u,
+		/* The bar and the tray, measured scanline by scanline off the target desktop (799x600,
+		 * y 571..599): the bar's lit line is its second row, then a slow fall to a hard step at
+		 * row 15, then the lower band. The tray keeps the lit line and falls away faster. */
+		.bar_ramp = luna_bar_ramp, .bar_ramp_n = sizeof luna_bar_ramp / sizeof luna_bar_ramp[0],
+		.tray_ramp = luna_tray_ramp,
+		.tray_ramp_n = sizeof luna_tray_ramp / sizeof luna_tray_ramp[0],
 		.dialog_frame = 0xC8A020u,
 	},
 	{

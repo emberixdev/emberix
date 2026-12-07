@@ -37,7 +37,8 @@ struct font_ui {
 };
 
 extern const struct font_ui font_ui;     /* DejaVu Sans: buttons, titles, the taskbar */
-extern const struct font_ui font_bold;   /* DejaVu Sans Bold: the start button, titles */
+extern const struct font_ui font_bold;   /* DejaVu Sans Bold: titles, dialogs */
+extern const struct font_ui font_bold_italic;  /* DejaVu Sans Bold Oblique: the start button */
 extern const struct font_ui font_mono;   /* DejaVu Sans Mono: window text, so columns line up */
 extern const struct font_ui font_small;  /* DejaVu Sans at 11 px: the small print, hints */
 extern const struct font_ui font_title;  /* DejaVu Sans Bold at 17 px: window and dialog titles */

@@ -6,11 +6,30 @@
 
 #include "gui/mark.h"
 #include "gui/surface.h"
+#include "gui/hearth_mark.h"
 
 /* A dark cloth with a light band, for light backgrounds and the blue start orb. */
 const struct mark_ink mark_ink_dark = { 0x0B1B2Bu, 0xFFFFFFu, 0xDCE6F1u, 0xFFFFFFu, 0x0B1B2Bu };
 /* The same mark flipped: a bright cloth with the same light band and a darker word on it. */
 const struct mark_ink mark_ink_bright = { 0x2E5C8Au, 0xFFFFFFu, 0xDCE6F1u, 0xFFFFFFu, 0x14202Eu };
+
+/* The Hearth mark, as the user chose it: a four-point spark. The mask is the artwork; drawing it
+ * is a nearest-neighbour scale of that mask, so the 16 px case is exact and a larger one has even,
+ * hard edges rather than the soft ones a resampled picture would give. */
+void mark_draw_spark(struct surface *s, int x, int y, int size)
+{
+	if (!s || size <= 0)
+		return;
+	for (int py = 0; py < size; py++) {
+		int sy = py * 16 / size;
+		for (int px = 0; px < size; px++) {
+			int sx = px * 16 / size;
+			unsigned a = hearth_mark16_alpha[sy][sx];
+			if (a)
+				gui_blend_rect(s, x + px, y + py, 1, 1, 0xFFFFFFu, a);
+		}
+	}
+}
 
 /* The flutter. The cloth is displaced by one travelling wave across its width, pinned at the pole
  * and growing toward the free end, and every column moves by a whole number of pixels, so the band

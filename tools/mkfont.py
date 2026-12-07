@@ -23,6 +23,9 @@ except ImportError:
 FONTS = [
     ("font_ui", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 13),
     ("font_bold", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 13),
+    # Luna's start button is italic; the oblique face is the same typeface, so the word
+    # on it is a real italic rather than a slanted copy of the upright bitmaps.
+    ("font_bold_italic", "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", 13),
     ("font_mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 13),
     ("font_small", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 11),
     ("font_title", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 17),
