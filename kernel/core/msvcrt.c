@@ -89,6 +89,48 @@ static uint64_t __attribute__((ms_abi)) crt_purecall(void)
 	return 0;
 }
 
+/* malloc and free are the Cup's own heap with a different name on the front, not a second
+ * allocator: the blocks live in the program's address space and the bookkeeping lives in a page
+ * the program cannot write, which is what the heap inside the Cup already is. Two allocators in
+ * one address space is a bug waiting for a program that frees what the other one handed out. */
+static uint64_t __attribute__((ms_abi)) crt_malloc(uint64_t n)
+{
+#ifdef HOST_TEST
+	(void)n;
+	return 0;
+#else
+	struct cup *c = cup_current();
+	if (!c || n == 0)
+		return 0;
+	return cup_heap_alloc(c, (size_t)n, false);
+#endif
+}
+
+static uint64_t __attribute__((ms_abi)) crt_free(uint64_t p)
+{
+#ifdef HOST_TEST
+	(void)p;
+	return 0;
+#else
+	struct cup *c = cup_current();
+	if (!c || !p)
+		return 0;
+	if (!cup_heap_free(c, p)) {
+		/* A free of an address this Cup's heap never handed out. Ignoring it silently would
+		 * hide a program bug and corrupting something would hide it worse, so it is refused
+		 * and said once: a boot log that repeats it every call is noise, and a boot log that
+		 * never mentions it is a lie. */
+		static bool said;
+		if (!said) {
+			said = true;
+			kprintf("[warn] msvcrt: free of %#llx, which this Cup's heap did not hand out;"
+				" refused\n", (unsigned long long)p);
+		}
+	}
+	return 0;
+#endif
+}
+
 static uint64_t __attribute__((ms_abi)) crt_memcpy(uint64_t dst, uint64_t src, uint64_t n)
 {
 	uint8_t buf[MSVCRT_CHUNK];
@@ -191,11 +233,12 @@ static const struct msvcrt_entry entries[] = {
 	  "a destructor with nothing to destroy: every type_info is static storage" },
 	{ "memcpy", MSABI_CAST(crt_memcpy),
 	  "real, through the Cup's tables in 256-byte chunks; a bad pointer writes nothing" },
-	{ "free", NULL,
-	  "the program's heap is the program's memory, and a Cup-side heap is not built yet: the "
-	  "kernel's heap is not the program's to free" },
-	{ "malloc", NULL,
-	  "the same heap, from the other side: a Cup-side allocator is the missing piece" },
+	{ "free", MSABI_CAST(crt_free),
+	  "the Cup's own heap: blocks in the program's space, bookkeeping in a page the program "
+	  "cannot write; a pointer the heap did not hand out is refused and said once" },
+	{ "malloc", MSABI_CAST(crt_malloc),
+	  "the same heap, from the other side: it is the Cup's allocator with another name, not a "
+	  "second allocator in the same address space" },
 	{ "memmove", MSABI_CAST(crt_memmove),
 	  "real, and it copies backwards when the ranges overlap and the destination is above" },
 	{ "memcmp", MSABI_CAST(crt_memcmp),
