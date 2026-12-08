@@ -206,5 +206,17 @@ int main(void)
 		CHECK(wm_find(sh)->first > f1);          /* and forward again */
 	}
 
+	/* A whole line with spaces in it: the space is a character, not a submit. The assertion is
+	 * the finished line and its output, not "a space was appended" - the weak form passes while
+	 * a submit still fires, which is the shape of the bug this is here to catch. */
+	tap(0x1C);                              /* Enter, to clear the line */
+	tap(0x12); tap(0x2E); tap(0x23); tap(0x18);   /* echo */
+	tap(0x39);                              /* Space */
+	tap(0x23); tap(0x12); tap(0x26); tap(0x26); tap(0x18);   /* hello */
+	tap(0x39);                              /* Space */
+	tap(0x11); tap(0x18); tap(0x13); tap(0x26); tap(0x20);   /* world */
+	tap(0x1C);                              /* Enter */
+	CHECK(win_has(sh, "hello world"));
+
 	TEST_DONE();
 }

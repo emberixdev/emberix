@@ -41,6 +41,15 @@ static enum gui_key to_gui_key(enum kbd_special k)
 
 void keyroute_dispatch(struct kbd_event ev)
 {
+	/* Space arrives as a special key, but to an app it is just a character: the shell needs it
+	 * to separate words, and the editor to type one. This is what made Space do nothing. It is
+	 * turned into a character here, before anything routes on it - a console program owns the
+	 * keyboard too, and it was getting the space as a special key because this happened below
+	 * the console branch. */
+	if (ev.special == KBD_SPACE) {
+		ev.special = KBD_NONE;
+		ev.ch = ' ';
+	}
 	/* A console program owns the screen and the keyboard, which is what a text shell is.
 	 * F10 never reaches here: the desktop takes it first and leaves, so a console can never
 	 * take the machine away from the person at it. */
@@ -65,12 +74,6 @@ void keyroute_dispatch(struct kbd_event ev)
 	if (ev.special == KBD_SUPER) {
 		startmenu_open();
 		return;
-	}
-	/* Space arrives as a special key, but to an app it is just a character: the shell needs it
-	 * to separate words, and the editor to type one. This is what made Space do nothing. */
-	if (ev.special == KBD_SPACE) {
-		ev.special = KBD_NONE;
-		ev.ch = ' ';
 	}
 	/* Tab belongs to the focused app (the shell completes a command with it). Ctrl+Tab and
 	 * Alt+Tab are the window switcher, which is what Tab used to be. */
