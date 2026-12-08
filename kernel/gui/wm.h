@@ -22,7 +22,6 @@
 #define WM_TASKBAR_H   37   /* the taskbar at 768: round(768 * 29 / 600), the target's
                              * 29 px of 600. wm_taskbar_height() is what drawing and hit
                              * testing use, so another screen height moves the bar with it. */
-#define WM_STATUS_H    WM_TASKBAR_H
 #define WM_BORDER      3    /* the window frame's thickness: XP's blue edge */
 #define WM_PAD         8   /* inner padding: text never sits against the frame */
 /* The two window messages the desktop posts to a program that owns a window. */

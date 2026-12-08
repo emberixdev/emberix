@@ -2081,7 +2081,9 @@ static void draw_taskbar_vertical(struct surface *s, const struct gui_theme *t)
 			int n = text_len(clock_text);
 			int run = th2 - 2 * uu(4);
 			size_t fit = fnt_len_fit(&font_ui, clock_text, (size_t)n, run);
-			int cx = tx + (tw2 - font_ui.line_height) / 2 + font_ui.ascent;
+			/* centred on the line box, not the ascent: adding the ascent pushed the turned
+			 * glyphs a constant 13 px toward +x, off the bar and onto the window at 29 px */
+			int cx = tx + (tw2 - font_ui.line_height) / 2;
 			int cbot = ty3 + th2 - uu(4);
 			fnt_draw_up(s, &font_ui, cx + 1, cbot + 1, clock_text, fit, 0x0A1118u);
 			fnt_draw_up(s, &font_ui, cx, cbot, clock_text, fit, 0xFFFFFFu);
