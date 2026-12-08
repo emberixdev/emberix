@@ -144,6 +144,16 @@ static const char *const ctx_labels[CTX_COUNT] = {
 	"New shell", "Next theme", "Refresh desktop", "Properties",
 };
 
+/* The bar's own menu. XP's has four items and only one of them has anything behind it here, so it
+ * carries the one: a menu built to be filled later is a menu that gets rebuilt. The machinery is
+ * the desktop menu's, a second list rather than a second mechanism. */
+static const char *const tb_labels[] = { "Lock the Taskbar" };
+#define TB_COUNT ((int)(sizeof(tb_labels) / sizeof(tb_labels[0])))
+
+static const char *const *ctx_items = ctx_labels;
+static int ctx_n = CTX_COUNT;
+static bool ctx_on_bar;
+
 static int ctx_win, ctx_sel;
 
 static void ctx_click(void *ctx, int cx, int cy);
@@ -158,13 +168,22 @@ bool startmenu_active(void)
 	return menu_win != 0 && wm_find(menu_win) != NULL;
 }
 
+/* A tick in the row's own ink, two strokes thick, the shape the checkboxes use. */
+static void ctx_tick(struct surface *s, int x, int y, uint32_t ink)
+{
+	for (int d = 0; d < 2; d++) {
+		gui_line(s, x + 3, y + 7 + d, x + 6, y + 10 + d, ink);
+		gui_line(s, x + 6, y + 10 + d, x + 11, y + 3 + d, ink);
+	}
+}
+
 static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 {
 	(void)ctx;
 	const struct gui_theme *t = theme_current();
 	int rows = h / CTX_ROW;
-	if (rows > CTX_COUNT)
-		rows = CTX_COUNT;
+	if (rows > ctx_n)
+		rows = ctx_n;
 	for (int i = 0; i < rows; i++) {
 		int ry = y + i * CTX_ROW;
 		if (i == ctx_sel)
@@ -175,13 +194,27 @@ static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 			gui_blit_image(s, ic, x + 4, ry + (CTX_ROW - 16) / 2, 16, 16);
 			tx = x + 24;
 		}
-		fnt_draw(s, &font_ui, tx, ry + (CTX_ROW - font_ui.line_height) / 2, ctx_labels[i],
-			 strlen(ctx_labels[i]), i == ctx_sel ? t->accent_text : t->window_text);
+		uint32_t ink = i == ctx_sel ? t->accent_text : t->window_text;
+		/* A tick against the state the item reports, drawn from the same call that reads it,
+		 * so the mark can never disagree with what the item would do. */
+		if (ctx_on_bar && i == 0 && wm_taskbar_locked())
+			ctx_tick(s, tx, ry, ink);
+		fnt_draw(s, &font_ui, tx, ry + (CTX_ROW - font_ui.line_height) / 2, ctx_items[i],
+			 strlen(ctx_items[i]), ink);
 	}
 }
 
 static void ctx_run(int item)
 {
+	if (ctx_on_bar) {
+		/* The one item: flip the lock, and let the bar put itself back where it belongs -
+		 * a locked bar keeps the thickness it had, an unlocked one can be changed again. */
+		wm_taskbar_set_locked(!wm_taskbar_locked());
+		wm_taskbar_reflow();
+		wm_set_status(wm_taskbar_locked() ? "taskbar locked" : "taskbar unlocked");
+		contextmenu_close();
+		return;
+	}
 	switch (item) {
 	case CTX_SHELL:
 		shell_start();
@@ -222,16 +255,27 @@ int contextmenu_window(void)
 	return ctx_win;
 }
 
-void contextmenu_open(int x, int y)
+static void ctx_open(int x, int y, bool on_bar)
 {
+	ctx_on_bar = on_bar;
+	ctx_items = on_bar ? tb_labels : ctx_labels;
+	ctx_n = on_bar ? TB_COUNT : CTX_COUNT;
 	contextmenu_close();
 	/* The window's height has to hold the title bar, the frame and the padding as well as the
 	 * rows: without them the last two rows fell off the bottom of the window and were never
 	 * drawn - which is how "About Emberix" and "Close menu" went missing. */
 	/* a menu has no title bar: its height is its rows, the pane margin and the footer */
-	int h = CTX_ROW * CTX_COUNT + 8 + WM_MENU_FOOT;
+	int h = CTX_ROW * ctx_n + 8 + WM_MENU_FOOT;
 	int wax = 0, way = 0, waw = 0, wah = 0;
 	wm_work_area(&wax, &way, &waw, &wah);
+	/* A menu opened on the bar opens away from the edge the bar is on: the work area is the
+	 * side of the screen the bar does not own, so its own edges say which way to go. */
+	if (on_bar) {
+		if (y >= way + wah - 1)      y = y - h - 2;              /* bar at the bottom */
+		else if (y < way)            y = way + 2;                /* bar at the top */
+		else if (x < wax)            x = wax + 2;                /* bar on the left */
+		else if (x >= wax + waw - 1) x = wax + waw - CTX_W - 2;  /* bar on the right */
+	}
 	if (y + h > way + wah)
 		y = way + wah - h - 2;
 	if (y < 2)
@@ -245,7 +289,7 @@ void contextmenu_open(int x, int y)
 	wm_set_chromeless(w, true);
 	int mx = 0, my = 0, mw = 0, mh = 0;
 	wm_content_rect(w, &mx, &my, &mw, &mh);
-	while ((unsigned)((mh - WM_PAD) / CTX_ROW) < CTX_COUNT &&
+	while ((unsigned)((mh - WM_PAD) / CTX_ROW) < (unsigned)ctx_n &&
 	       w->y + w->h + CTX_ROW <= way + wah) {
 		w->h += CTX_ROW;
 		w->ah = w->h;
@@ -255,6 +299,16 @@ void contextmenu_open(int x, int y)
 	ctx_sel = 0;
 	wm_set_paint(w, ctx_paint, NULL);
 	wm_set_click(w, ctx_click, NULL);
+}
+
+void contextmenu_open(int x, int y)
+{
+	ctx_open(x, y, false);
+}
+
+void contextmenu_open_taskbar(int x, int y)
+{
+	ctx_open(x, y, true);
 }
 
 /* One walk places every row that is shown and remembers where; the painter and the click

@@ -500,7 +500,14 @@ static void mouse_controller_init(void)
 /* The start button's click: the shell is the start menu for now, so it comes to the front. */
 static void desktop_context_clicked(int x, int y)
 {
-	contextmenu_open(x, y);
+	/* A right-click on the bar is the bar's menu, not the desktop's: the two act on different
+	 * things, and the bar's menu has to know which edge it is opening away from. */
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	wm_taskbar_rect(&bx, &by, &bw, &bh);
+	if (x >= bx && x < bx + bw && y >= by && y < by + bh)
+		contextmenu_open_taskbar(x, y);
+	else
+		contextmenu_open(x, y);
 }
 
 static void desktop_start_clicked(void)

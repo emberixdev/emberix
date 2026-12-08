@@ -277,6 +277,21 @@ int main(void)
 	CHECK(shell_window() != 0);
 	CHECK(wm_focused() && wm_focused()->id == shell_window());
 
+	/* ---------- the bar's own menu: one item, and it flips the lock ---------- */
+	bool lock0 = wm_taskbar_locked();
+	int sbx = 0, sby = 0, sbw = 0, sbh = 0;
+	wm_taskbar_rect(&sbx, &sby, &sbw, &sbh);
+	contextmenu_open_taskbar(sbx + sbw / 2, sby + 2);
+	CHECK(contextmenu_active());
+	struct wm_window *bm = wm_find(contextmenu_window());
+	CHECK(bm != NULL);
+	/* it opens away from the bar: above it when the bar is at the bottom */
+	CHECK(bm->y + bm->h <= sby + 1);
+	click_at(bm->x + WM_BORDER + 40, bm->y + WM_BORDER + WM_TITLE_H + 5);
+	CHECK(!contextmenu_active());
+	CHECK(wm_taskbar_locked() != lock0);
+	wm_taskbar_set_locked(lock0);                   /* leave the bar as the rest of the test found it */
+
 	/* ---------- a click in a program's window becomes a window message ---------- */
 	wm_set_message_hook(record_message);
 	struct wm_window *pw = wm_open("Program window", 40, 40, 240, 160, 7, false);

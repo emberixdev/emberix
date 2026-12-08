@@ -26,6 +26,8 @@ bool startmenu_run_row(unsigned i);
 
 /* The right-click menu: new shell, next theme, refresh, properties. */
 void contextmenu_open(int x, int y);
+/* The bar's own right-click menu, which opens away from the edge the bar is on. */
+void contextmenu_open_taskbar(int x, int y);
 void contextmenu_close(void);
 bool contextmenu_active(void);
 int contextmenu_window(void);
