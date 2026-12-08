@@ -27,7 +27,7 @@
 #include "msgq.h"
 
 #define CUP_NAME_MAX   24
-#define CUP_MAX_RANGES 10
+#define CUP_MAX_RANGES 16
 /* 512 GiB: the second PML4 slot, which the kernel identity map never touches (it stops at
  * 64 GiB). A Cup's user pages therefore hang off a PML4 entry of their own, created with U=1,
  * instead of sharing slot 0 with the identity map and inheriting its U=0. That was the

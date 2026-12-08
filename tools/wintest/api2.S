@@ -275,6 +275,9 @@ fail:
 	stosq
 	lea	0x40(%rsp), %rax
 	stosq
+	/* Slot 7 is the record's magic word: the kernel only believes this page as a record when
+	 * it finds it, so a page that happens to hold a program's text is never read as a crash. */
+	movq	$0x52454344, 24(%rdi)
 
 	/* The exit code carries both: the check number in the low byte, the low byte of the value it
 	 * saw in the next one. The kernel prints the code, so a red run says "check 1, got 0" in the

@@ -591,10 +591,40 @@ bool cup_load_pe(struct cup *c, const void *blob, size_t size, const char **err)
 		*err = pe_load_err_str(le);
 		return false;
 	}
-	c->range[c->ranges].start = l.base;
-	c->range[c->ranges].end = l.base + l.image_size;
-	c->range[c->ranges].flags = VM_P | VM_U;
-	c->ranges++;
+	/* The ranges come from the image's own section headers, not from a table written by hand:
+	 * .text is present, user and executable, .data and .bss are present, user and writable, and
+	 * .rdata is read-only. A range over the whole image with no write in it made every program's
+	 * own .data read-only to the gate, so a call that wrote a result back through a pointer
+	 * failed as FALSE and read like "no input". Neighbouring sections with the same flags are
+	 * merged, so the range list stays short. */
+	{
+		uint64_t hdr_end = l.base + (uint64_t)img.headers_size;
+		if (hdr_end > l.base)
+			cup_add_range(c, l.base, hdr_end, VM_P | VM_U | VM_NX);
+		for (uint32_t i = 0; i < img.section_count; i++) {
+			const struct pe_section *sec = &img.sec[i];
+			uint32_t mem = sec->vsize > sec->raw_size ? sec->vsize : sec->raw_size;
+			if (mem == 0)
+				continue;
+			uint64_t start = l.base + (sec->rva & ~(PAGE_SIZE - 1));
+			uint64_t end = l.base + (uint64_t)sec->rva + mem;
+			end = (end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+			uint64_t flags = VM_P | VM_U;
+			if (sec->chars & PE_SCN_MEM_WRITE)
+				flags |= VM_W;
+			if (!(sec->chars & PE_SCN_MEM_EXECUTE))
+				flags |= VM_NX;
+			if (c->ranges && c->range[c->ranges - 1].end == start &&
+			    c->range[c->ranges - 1].flags == flags) {
+				c->range[c->ranges - 1].end = end;
+				continue;
+			}
+			if (!cup_add_range(c, start, end, flags)) {
+				*err = "too many ranges for this Cup's image";
+				return false;
+			}
+		}
+	}
 	c->image_base = l.base;
 	c->entry = l.base + img.entry_rva;
 	c->stack_top = USER_STACK_TOP - 8;

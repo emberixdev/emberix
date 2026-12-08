@@ -619,6 +619,11 @@ static bool gate_user_ok(uint64_t va, uint64_t len)
 	return cup_user_ok(&exe_cup, va, len);
 }
 
+/* The record a test program leaves for the kernel is only a record when it says so:
+ * without this, an image mapped where the record is read has its own text decoded as a
+ * crash record. */
+#define CUP_RECORD_MAGIC 0x52454344ULL
+
 static void gate_exit(int code)
 {
 	/* A test program's own diagnostic, read while its Cup still exists: the check it stopped at,
@@ -629,7 +634,11 @@ static void gate_exit(int code)
 		/* Eight slots, not four: a failing check that reports one number sends the reader to
 		 * the disassembler, and the program already knows what went wrong by the time it stops. */
 		uint64_t d[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-		if (c && cup_copy_in(c, d, 0x8000002000ULL, sizeof d) && d[0])
+		bool read_ok = c && cup_copy_in(c, d, 0x8000002000ULL, sizeof d);
+		if (read_ok && d[0] && d[7] != CUP_RECORD_MAGIC && code != 0)
+			kprintf("[warn] a program left a record at 0x8000002000 without its magic "
+				"word; it is not believed\n");
+		else if (read_ok && d[0])
 			kprintf("[warn] the program stopped at check %llu, value %#llx, rsp %#llx,"
 				" data at %#llx; a %#llx b %#llx c %#llx d %#llx\n",
 				(unsigned long long)d[0], (unsigned long long)d[1],

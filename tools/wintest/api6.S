@@ -113,6 +113,7 @@ bad3:
 	movq	%r10, 16(%r15)
 	movq	%r13, 24(%r15)			/* destination */
 	movq	%r14, 32(%r15)			/* source */
+	movq	$0x52454344, 56(%r15)			/* the record's magic word */
 	mov	$3, %ecx
 die:	call	*iat2+0(%rip)			/* ExitProcess(check) */
 
