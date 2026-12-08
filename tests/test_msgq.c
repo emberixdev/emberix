@@ -87,5 +87,5 @@ int main(void)
 	msgq_init(NULL);
 
 	printf("test_msgq: order, wrap-around and a bounded queue\n");
-	return 0;
+	TEST_DONE();
 }

@@ -208,5 +208,5 @@ int main(void)
 	}
 
 	printf("test_vmmouse: absolute pointer bounded and refused safely\n");
-	return 0;
+	TEST_DONE();
 }
