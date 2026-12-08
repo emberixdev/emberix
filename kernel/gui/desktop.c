@@ -610,6 +610,9 @@ void desktop_run(void)
 	bool input_irq = i8042_irq_init();
 	const struct kbd_port *port = input_irq ? &irq_key : &polled_port;
 	const struct kbd_port *mport = input_irq ? &irq_mouse : &polled_port;
+	/* Whatever the setup itself left in the controller is not motion: drop it here, so the first
+	 * real move decodes instead of resyncing on a stray byte. */
+	(void)i8042_mouse_drain(I8042_MOUSE_RING);
 	uint64_t last = timer_ticks();
 	uint64_t last_anim = 0;
 	unsigned frames = 0;
