@@ -1693,6 +1693,7 @@ static uint64_t __attribute__((ms_abi)) host_create_file_w(uint64_t path, uint64
 		return WIN32_INVALID_HANDLE;
 	int node = vfs_find(name);
 	bool create = disposition == 1 || disposition == 2 || disposition == 4;
+	bool made = false;
 	if (node < 0) {
 		if (!create)
 			return WIN32_INVALID_HANDLE;
@@ -1712,6 +1713,7 @@ static uint64_t __attribute__((ms_abi)) host_create_file_w(uint64_t path, uint64
 		node = vfs_create(parent, name + cut + 1);
 		if (node < 0)
 			return WIN32_INVALID_HANDLE;
+		made = true;
 	} else if (disposition == 1) {
 		return WIN32_INVALID_HANDLE;      /* CREATE_NEW on something that exists */
 	}
@@ -1722,6 +1724,11 @@ static uint64_t __attribute__((ms_abi)) host_create_file_w(uint64_t path, uint64
 			win32_files[i].pos = 0;
 			return WIN32_HANDLE_BASE + (uint32_t)i;
 		}
+	/* No slot to give: the call fails, so it must not leave the file it made behind. A failed
+	 * call that changes the disk is the same fault as a cleanup that destroys what it did not
+	 * create, from the other side. */
+	if (made)
+		vfs_remove(node);
 	return WIN32_INVALID_HANDLE;
 }
 
