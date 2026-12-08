@@ -245,20 +245,12 @@ int vfs_find(const char *path)
 		size_t len = (size_t)(end - p);
 		if (len == 0 || len > VFS_NAME_MAX)
 			return -1;
-		int found = -1;
-		for (int i = 1; i < used; i++) {
-			/* a removed node keeps its name and its index; without this it stays
-			 * findable by path, which is how a deleted file went on opening */
-			if (!nodes[i].used || nodes[i].parent != cur)
-				continue;
-			size_t k = 0;
-			while (k < len && nodes[i].name[k] == p[k])
-				k++;
-			if (k == len && nodes[i].name[k] == '\0') {
-				found = i;
-				break;
-			}
-		}
+		/* One rule for one name: a path component is resolved by the same call `ls` and the
+		 * shell's own lookups use, so a volume's folder is case-insensitive here too. */
+		char name[VFS_NAME_MAX + 1];
+		memcpy(name, p, len);
+		name[len] = '\0';
+		int found = vfs_child(cur, name);
 		if (found < 0)
 			return -1;
 		cur = found;
@@ -297,7 +289,7 @@ int vfs_mkdir(const char *path)
 			}
 			fat_sfn_name(name, stored, sizeof stored);
 			if (!fat_mkdir(fs, nodes[cur].fat_first, stored)) {
-				fail("the volume would not make the folder (it is full)");
+				fail(fat_error()[0] ? fat_error() : "the volume would not make the folder");
 				return -1;
 			}
 			child = new_node(cur, stored, VFS_DIR);
@@ -351,7 +343,7 @@ int vfs_create(int dir, const char *name)
 		}
 		fat_sfn_name(name, stored, sizeof stored);
 		if (!fat_write_file(fs, nodes[dir].fat_first, stored, NULL, 0)) {
-			fail("the volume would not make the file (it is full, or the name is a folder)");
+			fail(fat_error()[0] ? fat_error() : "the volume would not make the file");
 			return -1;
 		}
 		n = new_node(dir, stored, VFS_FILE);
@@ -384,18 +376,37 @@ int vfs_create(int dir, const char *name)
 
 static void fat_load_children(int dir);
 
+/* A volume has no case: NOTE.TXT and note.txt are one file, so a lookup in a folder that is on a
+ * volume is case-insensitive too. Everything that resolves a path goes through here, which is the
+ * point - a lookup that is lenient while `ls` and the rest are not would be two rules for one
+ * name. */
+static bool same_name(const char *a, const char *b, bool fold)
+{
+	for (;; a++, b++) {
+		char x = *a, y = *b;
+		if (fold) {
+			if (x >= 'a' && x <= 'z')
+				x = (char)(x - 'a' + 'A');
+			if (y >= 'a' && y <= 'z')
+				y = (char)(y - 'a' + 'A');
+		}
+		if (x != y)
+			return false;
+		if (!x)
+			return true;
+	}
+}
+
 int vfs_child(int dir, const char *name)
 {
 	if (dir < 0 || !name)
 		return -1;
 	fat_load_children(dir);
+	bool fold = nodes[dir].used && nodes[dir].fat != NULL;
 	for (int i = 1; i < used; i++) {
 		if (!nodes[i].used || nodes[i].parent != dir)
 			continue;
-		size_t k = 0;
-		while (nodes[i].name[k] && nodes[i].name[k] == name[k])
-			k++;
-		if (nodes[i].name[k] == '\0' && name[k] == '\0')
+		if (same_name(nodes[i].name, name, fold))
 			return i;
 	}
 	return -1;
@@ -517,7 +528,7 @@ size_t vfs_write(int i, size_t off, const void *src, size_t len)
 		ok = fat_write_file(fs, dir, n->name, buf, (unsigned)total);
 		kfree(buf);
 		if (!ok) {
-			fail("the volume would not take the file (it is full, or the name is a folder)");
+			fail(fat_error()[0] ? fat_error() : "the volume would not take the file");
 			return 0;
 		}
 		{
@@ -566,7 +577,7 @@ bool vfs_remove(int i)
 			return false;
 		}
 		if (!fat_unlink(fs, dir, nodes[i].name)) {
-			fail("the volume would not give it back: a folder that is not empty, or a name that is not there");
+			fail(fat_error()[0] ? fat_error() : "the volume would not give it back");
 			return false;
 		}
 		drop_children(i);

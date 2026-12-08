@@ -75,6 +75,7 @@ static const struct shell_cmd commands[] = {
 	{ "more", "<file>", "print a text file with a scroll hint (PageUp and PageDown read it)" },
 	{ "write", "<file> <text>", "write text to a file, creating it if needed" },
 	{ "mkdir", "<path>", "make a folder, and any folders above it" },
+	{ "rm", "<path>", "delete a file, or a folder that is empty" },
 	{ "open", "<path>", "open a folder, text, image, program or library" },
 	{ "files", "[path]", "open the file manager" },
 	{ "settings", "", "open the settings window" },
@@ -122,6 +123,7 @@ static const struct shell_cmd commands[] = {
 #define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))
 
 static void usage_one(const struct shell_cmd *c);
+static bool same_ignoring_case(const char *a, const char *b);
 
 /* True when `name` starts with `prefix` (the freestanding libc has no strncmp). */
 static bool starts_with(const char *name, const char *prefix, size_t n)
@@ -837,12 +839,54 @@ static void cmd_write(const char *path_arg, const char *text)
 		char shown[96];
 		if (!vfs_path(node, shown, sizeof shown))
 			shown[0] = '\0';
-		if (created && strcmp(vfs_name(node), typed))
+		if (created && !same_ignoring_case(vfs_name(node), typed))
 			outf("wrote %u bytes to %s; this volume stores 8.3 names, so the file it made is %s",
 			     (unsigned)strlen(text), path, shown);
 		else
 			outf("wrote %u bytes to %s", (unsigned)strlen(text), shown[0] ? shown : path);
 	}
+}
+
+/* Two names that differ only in case are the same name on a volume, so the 8.3 note is for the
+ * names that really changed, not for the case the volume chose to store. */
+static bool same_ignoring_case(const char *a, const char *b)
+{
+	for (;; a++, b++) {
+		char x = *a, y = *b;
+		if (x >= 'a' && x <= 'z')
+			x = (char)(x - 'a' + 'A');
+		if (y >= 'a' && y <= 'z')
+			y = (char)(y - 'a' + 'A');
+		if (x != y)
+			return false;
+		if (!x)
+			return true;
+	}
+}
+
+static void cmd_rm(const char *path_arg)
+{
+	if (!path_arg || !path_arg[0]) {
+		problem("rm: which file or folder? usage: rm <path>");
+		return;
+	}
+	char full[96];
+	int node = resolve_path(path_arg, full, sizeof(full));
+	if (node < 0) {
+		outf("rm: %s: no such file or folder", path_arg);
+		return;
+	}
+	if (node == 0) {
+		problem("rm: the root folder does not go.");
+		return;
+	}
+	if (!vfs_remove(node)) {
+		/* the reason, as the store gave it: a folder with something in it, a volume that would
+		 * not give the entry back, a name that is not there any more */
+		outf("rm: %s was not removed: %s", full, vfs_error());
+		return;
+	}
+	outf("removed %s", full);
 }
 
 static void cmd_mkdir(const char *path_arg)
@@ -871,7 +915,7 @@ static void cmd_mkdir(const char *path_arg)
 		char shown[96];
 		if (!vfs_path(made, shown, sizeof shown))
 			shown[0] = '\0';
-		if (shown[0] && strcmp(shown, full))
+		if (shown[0] && !same_ignoring_case(shown, full))
 			outf("made %s; this volume stores 8.3 names, so the folder it made is %s", full,
 			     shown);
 		else
@@ -2402,6 +2446,8 @@ static void exec_one(const char *line)
 		}
 		text[i] = '\0';
 		cmd_write(arg[1][0] ? arg[1] : NULL, text);
+	} else if (!strcmp(cmd, "rm") || !strcmp(cmd, "del")) {
+		cmd_rm(arg[1][0] ? arg[1] : NULL);
 	} else if (!strcmp(cmd, "mkdir")) {
 		cmd_mkdir(arg[1][0] ? arg[1] : NULL);
 	} else if (!strcmp(cmd, "icons")) {

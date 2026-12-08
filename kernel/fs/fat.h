@@ -64,6 +64,9 @@ uint32_t fat_chain_next(struct fat_fs *fs, uint32_t cluster);
 /* A one-line description of the volume, for the shell. */
 void fat_describe(const struct fat_fs *fs, char *out, unsigned max);
 
+/* Why the last write, create or remove was refused, in one sentence; empty when it was not. */
+const char *fat_error(void);
+
 /* The 8.3 name the volume will store for a name, written to out (13 bytes is enough), and true
  * when that is the name it was given. False means the volume cannot hold the name as typed. */
 bool fat_sfn_name(const char *name, char *out, unsigned cap);

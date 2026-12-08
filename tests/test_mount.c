@@ -182,6 +182,22 @@ int main(void)
 			CHECK(!strcmp(vfs_name(n2), "MY_NOTES.TXT"));
 			CHECK(vfs_set_contents(n2, "notes", 5));
 
+			/* a name that has to be shortened: the entry the create makes and the entry the
+			 * write finds have to be the same entry */
+			{
+				int n5 = vfs_create(vol, "averylongname.txt");
+				CHECK(n5 > 0);
+				CHECK(!strcmp(vfs_name(n5), "AVERYLON.TXT"));
+				CHECK(vfs_set_contents(n5, "hi", 2));
+				CHECK(vfs_size(n5) == 2);
+			}
+
+			/* the volume has no case, so a name typed in another case finds the same file */
+			CHECK(vfs_child(vol, "hello.txt") > 0);
+			CHECK(vfs_child(vol, "HELLO.TXT") > 0);
+			CHECK(vfs_child(vol, "hello.txt") == vfs_child(vol, "HELLO.TXT"));
+			CHECK(vfs_find("/Vol/hello.txt") == vfs_find("/Vol/HELLO.TXT"));
+
 			/* a folder, and a file inside it */
 			int d = vfs_mkdir("/Vol/DIR1");
 			CHECK(d > 0 && vfs_is_dir(d));
@@ -200,10 +216,10 @@ int main(void)
 
 			/* a name already there is refused, and the reason is a sentence */
 			CHECK(vfs_create(vol, "HELLO.TXT") < 0);
-			CHECK(vfs_error()[0] != '\0');
-			/* a folder with a file in it does not go, and says why */
+			CHECK(strstr(vfs_error(), "already there") != NULL);
+			/* a folder with a file in it does not go, and the reason is the reason */
 			CHECK(!vfs_remove(d));
-			CHECK(vfs_error()[0] != '\0');
+			CHECK(strstr(vfs_error(), "still has something in it") != NULL);
 			CHECK(vfs_find("/Vol/DIR1") == d);
 			/* empty it and it goes */
 			CHECK(vfs_remove(vfs_child(d, "IN.TXT")));
@@ -221,7 +237,7 @@ int main(void)
 				if (blob) {
 					memset(blob, 'x', big);
 					CHECK(!vfs_set_contents(n4, blob, big));
-					CHECK(strstr(vfs_error(), "volume") != NULL);
+					CHECK(strstr(vfs_error(), "no free cluster") != NULL);
 					free(blob);
 				}
 				/* the file that could not be written is gone, in the tree and on the volume */

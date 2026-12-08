@@ -395,6 +395,21 @@ int fat_read_file(struct fat_fs *fs, const struct fat_dirent *e, void *buf, unsi
  * refused before anything is allocated, so a read-only image cannot be left half written.
  */
 
+/* Why the last write, create or remove was refused, as a fact rather than a list of guesses. A
+ * caller that prints "it is full, or the name is a folder" sends the reader looking at their disk
+ * space when the fault was something else entirely. */
+static const char *fat_err;
+
+const char *fat_error(void)
+{
+	return fat_err ? fat_err : "";
+}
+
+static void ferr(const char *why)
+{
+	fat_err = why;
+}
+
 static bool wr(struct fat_fs *fs, uint32_t lba, const uint8_t *sec)
 {
 	if (lba >= fs->dev->sectors)
@@ -728,8 +743,10 @@ static bool write_chain(struct fat_fs *fs, const uint8_t *data, unsigned len, ui
 	*first = 0;
 	while (done < len) {
 		uint32_t nc = alloc_cluster(fs);
-		if (!nc)
+		if (!nc) {
+			ferr("the volume has no free cluster left");
 			return false;
+		}
 		if (prev) {
 			if (!fat_set(fs, prev, nc))
 				return false;
@@ -806,17 +823,24 @@ bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, c
 	uint32_t first = 0;
 	int found;
 
-	if (!fs || !name || !fs->dev->writable || (!data && len))
+	if (!fs || !name || !fs->dev->writable || (!data && len)) {
+		ferr("the volume is not writable");
 		return false;
+	}
 	found = fat_find(fs, dir_cluster, name, &ex);
 	if (found < 0)
 		return false;
 	if (found == 1) {
-		if (ex.dir)
+		if (ex.dir) {
+			ferr("that name is a folder on the volume");
 			return false;
-		if (find_slot(fs, dir_cluster, name, &slot) != 1)
+		}
+		if (find_slot(fs, dir_cluster, name, &slot) != 1) {
+			ferr("the volume holds that name but its directory entry could not be found again");
 			return false;
+		}
 	} else if (!make_node(fs, dir_cluster, name, 0x20, &slot)) {
+		ferr("the volume would not make a directory entry for it");
 		return false;
 	}
 	if (!write_chain(fs, data, len, &first)) {
@@ -843,6 +867,7 @@ bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, c
 	}
 	if (!rd(fs, slot.lba, sec)) {
 		free_chain(fs, first);
+		ferr("the volume would not read the directory sector back");
 		return false;
 	}
 	/* The entry is patched where it stands: the name and the dates stay as they are. */
@@ -856,7 +881,11 @@ bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, c
 	sec[slot.off + 29] = (uint8_t)((len >> 8) & 0xFF);
 	sec[slot.off + 30] = (uint8_t)((len >> 16) & 0xFF);
 	sec[slot.off + 31] = (uint8_t)((len >> 24) & 0xFF);
-	return wr(fs, slot.lba, sec);
+	if (!wr(fs, slot.lba, sec)) {
+		ferr("the volume would not write the directory sector");
+		return false;
+	}
+	return true;
 }
 
 bool fat_mkdir(struct fat_fs *fs, uint32_t dir_cluster, const char *name)
@@ -867,11 +896,15 @@ bool fat_mkdir(struct fat_fs *fs, uint32_t dir_cluster, const char *name)
 	uint8_t sec[BLK_SECTOR];
 	uint32_t nc;
 
-	if (!make_node(fs, dir_cluster, name, 0x10, &slot))
+	if (!make_node(fs, dir_cluster, name, 0x10, &slot)) {
+		ferr("the volume would not make a directory entry for it");
 		return false;
+	}
 	nc = alloc_cluster(fs);
-	if (!nc)
+	if (!nc) {
+		ferr("the volume has no free cluster left");
 		return false;
+	}
 	/* "." and ".." are what make a directory a directory to every other reader. */
 	memset(sec, 0, sizeof sec);
 	memset(sec, ' ', 11);
@@ -932,16 +965,30 @@ bool fat_unlink(struct fat_fs *fs, uint32_t dir_cluster, const char *name)
 
 	if (!fs || !name || !fs->dev->writable)
 		return false;
-	if (fat_find(fs, dir_cluster, name, &ex) != 1)
+	if (!fs || !name || !fs->dev->writable) {
+		ferr("the volume is not writable");
 		return false;
+	}
+	if (fat_find(fs, dir_cluster, name, &ex) != 1) {
+		ferr("the volume holds no such name");
+		return false;
+	}
 	if (ex.dir) {
 		struct fat_dirent kids[2];
 		int n = fat_list(fs, ex.first, kids, 2);
-		if (n != 0)
-			return false;		/* not empty, or the directory would not read */
+		if (n < 0) {
+			ferr("the folder's own contents could not be read");
+			return false;
+		}
+		if (n != 0) {
+			ferr("the folder still has something in it");
+			return false;
+		}
 	}
-	if (find_slot(fs, dir_cluster, name, &slot) != 1)
+	if (find_slot(fs, dir_cluster, name, &slot) != 1) {
+		ferr("the volume holds that name but its directory entry could not be found again");
 		return false;
+	}
 	if (!rd(fs, slot.lba, sec))
 		return false;
 	if (!free_chain(fs, ex.first))
