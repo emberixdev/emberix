@@ -119,7 +119,6 @@ void wm_taskbar_reflow(void);
  * store at startup and puts the bar where it says, wm_apply_registry() does the putting (so a key
  * set at run time moves the bar at once), and wm_save_registry() records the bar as it stands. */
 #define WM_REG_TASKBAR "Software\\Emberix\\Taskbar"
-#define WM_REG_STORE   "/System/registry.txt"
 void wm_registry_boot(void);
 void wm_apply_registry(void);
 void wm_save_registry(void);

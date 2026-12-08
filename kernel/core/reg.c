@@ -359,6 +359,73 @@ bool reg_load(const char *file_path)
 	return true;
 }
 
+/*
+ * The store's name changed, and a disk that already carries the old name must not lose what is in
+ * it: the old file is read once and written under the new name. The old file is left where it is -
+ * a stale file is a smaller problem than a lost one, and a build from before the rename still
+ * reads it.
+ */
+bool reg_migrate_file(const char *old_path, const char *new_path)
+{
+	ok();
+	if (!old_path || !old_path[0] || !new_path || !new_path[0]) {
+		fail("which file? a store needs a path", "");
+		return false;
+	}
+	if (vfs_find(new_path) >= 0) {
+		ksnprintf(err, sizeof(err), "%s is already there", new_path);
+		return false;
+	}
+	int old_node = vfs_find(old_path);
+	if (old_node < 0) {
+		ksnprintf(err, sizeof(err), "no store file at %s", old_path);
+		return false;
+	}
+	size_t size = vfs_size(old_node);
+	if (size > REG_FILE_MAX) {
+		ksnprintf(err, sizeof(err), "the store file is larger than %u bytes",
+			  (unsigned)REG_FILE_MAX);
+		return false;
+	}
+	static char buf[REG_FILE_MAX];
+	size_t got = vfs_read(old_node, 0, buf, size);
+	if (got != size) {
+		ksnprintf(err, sizeof(err), "%s could not be read", old_path);
+		return false;
+	}
+	char dir[REG_PATH_MAX + 16];
+	const char *slash = find_last(new_path, '/');
+	if (!slash || slash == new_path || !slash[1]) {
+		ksnprintf(err, sizeof(err), "%s is not a file path", new_path);
+		return false;
+	}
+	size_t dlen = (size_t)(slash - new_path);
+	if (dlen >= sizeof(dir)) {
+		ksnprintf(err, sizeof(err), "the path is longer than %u characters",
+			  (unsigned)(sizeof(dir) - 1));
+		return false;
+	}
+	memcpy(dir, new_path, dlen);
+	dir[dlen] = '\0';
+	int parent = vfs_find(dir);
+	if (parent < 0) {
+		ksnprintf(err, sizeof(err), "no folder %s", dir);
+		return false;
+	}
+	int node = vfs_create(parent, slash + 1);
+	if (node < 0) {
+		ksnprintf(err, sizeof(err), "the store file was refused: %s", vfs_error());
+		return false;
+	}
+	if (!vfs_set_contents(node, buf, got)) {
+		ksnprintf(err, sizeof(err), "the store did not fit in %s: %s", new_path,
+			  vfs_error());
+		return false;
+	}
+	ok();
+	return true;
+}
+
 bool reg_save(const char *file_path)
 {
 	ok();

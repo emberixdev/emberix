@@ -23,6 +23,10 @@ int main(void)
 	CHECK(cup_range_allows(r, 3, 0x80000FF000ULL, 4096, true));
 	CHECK(!cup_range_allows(r, 3, 0x8000000000ULL, 16, true));    /* write into text */
 	CHECK(!cup_range_allows(r, 3, 0x8000000FF0ULL, 17, false));   /* past the end */
+	/* a buffer that straddles .data and .text is refused, as a write and as a read: the whole
+	 * buffer must sit inside one range, which is stricter than checking each page */
+	CHECK(!cup_range_allows(r, 3, 0x8000001FF8ULL, 16, true));
+	CHECK(!cup_range_allows(r, 3, 0x8000001FF8ULL, 16, false));
 	CHECK(!cup_range_allows(r, 3, 0x8000002000ULL, 1, false));    /* just past */
 	CHECK(!cup_range_allows(r, 3, 0x0ULL, 1, false));
 	CHECK(!cup_range_allows(r, 3, 0xFFFFFFFFFFFFF000ULL, 1, false));

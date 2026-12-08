@@ -53,6 +53,8 @@ void reg_reset(void);
  * set, so a line always splits into four fields. */
 bool reg_load(const char *file_path);
 bool reg_save(const char *file_path);
+/* the store under a new name, from a file that already holds it; the old file is kept */
+bool reg_migrate_file(const char *old_path, const char *new_path);
 
 /* Why the last call was refused, in one sentence a shell can print; empty when it did what it
  * was asked. */

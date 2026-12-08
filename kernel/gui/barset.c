@@ -22,26 +22,59 @@
  * do not survive a boot, and the log says so rather than pretending.
  */
 #define WM_REG_VOLUME "/Disk"
-#define WM_REG_HIVE   "/Disk/registry.txt"
+/* The machine hive carries the name Windows gives the hive that holds the Software tree: no
+ * extension, because a hive is not a text file with a format of its own on the outside. */
+#define WM_REG_HIVE   "/Disk/SOFTWARE"
+/* The name this store had before the rename. A disk that carries it keeps its settings: the old
+ * file is read once and copied to the new name, and left where it is. */
+#define WM_REG_HIVE_OLD "/Disk/registry.txt"
+#define WM_REG_POOL   "/System/SOFTWARE"
 
 static const char *store_path(void)
 {
 	static const char *path;
 	if (path)
 		return path;
-	if (vfs_find(WM_REG_VOLUME) < 0) {
+	/* A volume is ours only when it says so: it already holds the hive, under the name it has now
+	 * or the one it had before the rename. Mounting the first disk that happens to be attached and
+	 * writing our file onto it is how a machine with a second disk loses someone else's data - and
+	 * the hive's name is generic enough to collide with an unrelated file. A fresh volume is
+	 * initialised as an explicit act, never as a side effect of booting with a disk attached. */
+	bool ours = vfs_find(WM_REG_VOLUME) >= 0 &&
+		    (vfs_find(WM_REG_HIVE) >= 0 || vfs_find(WM_REG_HIVE_OLD) >= 0);
+	if (!ours) {
 		for (unsigned i = 0; i < blk_count(); i++) {
 			struct block_dev *d = blk_at(i);
 			if (!d || !strcmp(d->name, "hd0"))
 				continue;      /* hd0 is the boot image itself */
-			if (vfs_mount(d, WM_REG_VOLUME) >= 0)
+			if (vfs_mount(d, WM_REG_VOLUME) < 0)
+				continue;
+			if (vfs_find(WM_REG_HIVE) >= 0 || vfs_find(WM_REG_HIVE_OLD) >= 0) {
+				ours = true;
 				break;
+			}
+			/* not ours: it stays mounted, and nothing is written to it */
+			kprintf("[info] Registry: %s is not a settings volume (no %s and no %s); "
+				"it is left as it was\n", d->name, WM_REG_HIVE, WM_REG_HIVE_OLD);
 		}
 	}
-	if (vfs_find(WM_REG_VOLUME) >= 0) {
+	if (ours) {
 		path = WM_REG_HIVE;
+		if (vfs_find(WM_REG_HIVE) < 0 && vfs_find(WM_REG_HIVE_OLD) >= 0) {
+			/* the disk predates the rename: read the old name once, write the new one, and
+			 * keep the old file so a build from before the rename still finds it */
+			if (reg_migrate_file(WM_REG_HIVE_OLD, WM_REG_HIVE)) {
+				kprintf("[ ok ] Registry: %s was copied to %s; the old file is kept\n",
+					WM_REG_HIVE_OLD, WM_REG_HIVE);
+			} else {
+				kprintf("[warn] Registry: %s could not be copied to %s (%s); the "
+					"settings are read from the old name and it is the one that "
+					"keeps them\n", WM_REG_HIVE_OLD, WM_REG_HIVE, reg_error());
+				path = WM_REG_HIVE_OLD;
+			}
+		}
 	} else {
-		path = WM_REG_STORE;
+		path = WM_REG_POOL;
 		kprintf("[info] Registry: no data volume, so %s is not carried across a boot\n", path);
 	}
 	return path;

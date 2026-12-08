@@ -63,12 +63,7 @@ struct cup_range {
 	uint64_t flags;           /* the page flags it was mapped with */
 };
 
-/*
- * True when every page of [ptr, ptr+len) is covered by a range that allows the access. The check
- * is per page, not by the start address: a write that begins in .data and runs into .text must be
- * refused at the boundary rather than granted because it began somewhere writable.
- */
-#define CUP_RANGE_PAGE 4096ULL
+/* True when [ptr, ptr+len) sits inside one of the ranges, and writable if a write is asked for. */
 static inline bool cup_range_allows(const struct cup_range *r, unsigned n,
 				    uint64_t ptr, uint64_t len, bool write)
 {
@@ -76,24 +71,14 @@ static inline bool cup_range_allows(const struct cup_range *r, unsigned n,
 		return true;                       /* an empty buffer: nothing to copy */
 	if (ptr + len < ptr)
 		return false;                      /* the range wraps the address space */
-	uint64_t first = ptr & ~(CUP_RANGE_PAGE - 1);
-	uint64_t last = (ptr + len - 1) & ~(CUP_RANGE_PAGE - 1);
-	for (uint64_t page = first;; page += CUP_RANGE_PAGE) {
-		bool allowed = false;
-		for (unsigned i = 0; i < n; i++) {
-			if (page < r[i].start || page >= r[i].end)
-				continue;
-			if (write && !(r[i].flags & VM_W))
-				continue;          /* read-only range: not this access */
-			allowed = true;
-			break;
-		}
-		if (!allowed)
-			return false;
-		if (page >= last)
-			break;                     /* the last page, and no overflow past it */
+	for (unsigned i = 0; i < n; i++) {
+		if (ptr < r[i].start || ptr + len > r[i].end)
+			continue;
+		if (write && !(r[i].flags & VM_W))
+			return false;              /* read-only range: no copy-out into it */
+		return true;
 	}
-	return true;
+	return false;
 }
 
 #endif

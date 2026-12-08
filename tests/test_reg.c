@@ -129,6 +129,32 @@ int main(void)
 	CHECK(!reg_load("/Home/bad.txt"));
 	CHECK_STR(reg_error(), "line 2 of /Home/bad.txt is not a value");
 
+	/* the store under a new name: the old file is read once, copied, and kept where it is */
+	int oldf = vfs_create(home, "registry.txt");
+	CHECK(oldf >= 0);
+	static const char oldtext[] = K "|Dock|d|2\n" K "|Locked|d|1\n";
+	CHECK(vfs_set_contents(oldf, oldtext, sizeof(oldtext) - 1));
+	CHECK(reg_migrate_file("/Home/registry.txt", "/Home/SOFTWARE"));
+	int newf = vfs_find("/Home/SOFTWARE");
+	CHECK(newf >= 0);
+	size_t moved = vfs_read(newf, 0, text, sizeof(text) - 1);
+	text[moved] = '\0';
+	CHECK_STR(text, oldtext);
+	CHECK(vfs_find("/Home/registry.txt") >= 0);        /* the old file is still there */
+	reg_reset();
+	CHECK(reg_load("/Home/SOFTWARE"));
+	CHECK(reg_get_dword(K, "Dock", &v));
+	CHECK(v == 2);
+	/* twice is not two copies: the new name is already there */
+	CHECK(!reg_migrate_file("/Home/registry.txt", "/Home/SOFTWARE"));
+	CHECK_STR(reg_error(), "/Home/SOFTWARE is already there");
+	/* nothing to migrate, and the reason is the old name, not the new one */
+	CHECK(!reg_migrate_file("/Home/none.txt", "/Home/OTHER"));
+	CHECK_STR(reg_error(), "no store file at /Home/none.txt");
+	CHECK(!reg_migrate_file(NULL, "/Home/OTHER"));
+	CHECK_STR(reg_error(), "which file? a store needs a path");
+	reg_reset();
+
 	/* the store is finite, and says so rather than dropping the last value quietly */
 	reg_reset();
 	char name[24];
