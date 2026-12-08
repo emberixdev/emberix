@@ -2772,9 +2772,9 @@ void wm_render(struct surface *screen)
 {
 	if (!screen)
 		return;
-	tb_h = wm_taskbar_height();
-	/* the table's thickness is the bar's own height, so the two never drift apart */
-	tb.thickness = tb_h;
+	/* the table is the source of truth for the bar's thickness: a boot-time thickness was being
+	 * overwritten here on every frame, which is why a double-thickness build drew a normal bar */
+	tb_h = tb.thickness > 0 ? tb.thickness : wm_taskbar_height();
 	const struct gui_theme *t = theme_current();
 	gui_fill(screen, t->desktop);
 	int wax = 0, way = 0, waw = 0, wah = 0;
