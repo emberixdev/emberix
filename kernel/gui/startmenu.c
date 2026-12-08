@@ -293,6 +293,10 @@ static void ctx_open(int x, int y, bool on_bar)
 		return;
 	wm_set_no_buttons(w, true);
 	wm_set_chromeless(w, true);
+	/* A menu is an overlay, not a window on the desktop: the manager keeps overlays out of the
+	 * task list, and it closes them when a click lands outside. Without this the menu appeared as
+	 * a task button on the very bar it was opened from. */
+	wm_set_overlay(w, true);
 	int mx = 0, my = 0, mw = 0, mh = 0;
 	wm_content_rect(w, &mx, &my, &mw, &mh);
 	while ((unsigned)((mh - WM_PAD) / CTX_ROW) < (unsigned)ctx_n &&
