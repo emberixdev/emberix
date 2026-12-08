@@ -316,6 +316,19 @@ int main(void)
 
 	/* ---- writing: a fixed root (FAT12) and a cluster root (FAT32) ---- */
 	check_write("tests/images/fat12-floppy.img", 2880, "/tmp/fat12-written.img");
+	/* The same sequence on a volume with TWO FATs, which is what mkfs makes of a floppy and what
+	 * the boot's own volume is: the fixture above has one, so a writer that updates one copy and a
+	 * reader that consults the other cannot be seen there at all. */
+	{
+		struct fat_fs two;
+		CHECK(open_volume("tests/images/fat12-2fat.img", 2880));
+		blk_reset();
+		CHECK(blk_register(&fd));
+		CHECK(fat_probe(&fd, &two));
+		CHECK(two.nfats == 2);
+		close_volume();
+	}
+	check_write("tests/images/fat12-2fat.img", 2880, "/tmp/fat12-2fat-written.img");
 	check_write("tests/images/fat32-64mb.img", 131072, "/tmp/fat32-written.img");
 
 	/* ---- the name the volume will actually store ---- */
