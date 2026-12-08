@@ -213,9 +213,13 @@ static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 					      gui_mix(sel_top, sel_lo,
 						      CTX_ROW > 1 ? (unsigned)gy * 255u / (unsigned)(CTX_ROW - 1) : 0,
 						      255));
-		const struct image *ic = icon_image(i == CTX_THEME ? ICON_PICTURE : ICON_PROGRAM);
+		/* The bar's menu has no icons: it is a short menu of state, and XP's taskbar menu shows
+		 * a check gutter where its desktop menu shows pictures. Drawing an icon there put one
+		 * between the tick and the label, which no menu on the target ever does. */
+		const struct image *ic = ctx_on_bar ? NULL : icon_image(i == CTX_THEME ? ICON_PICTURE
+										 : ICON_PROGRAM);
 		int tx = x + 4;
-		if (ic->px) {
+		if (ic && ic->px) {
 			gui_blit_image(s, ic, x + 4, ry + (CTX_ROW - 16) / 2, 16, 16);
 			tx = x + 24;
 		}
@@ -226,7 +230,7 @@ static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 		 * jump when the tick appears - the first version drew the tick on top of the label. */
 		int label_x = tx;
 		if (ctx_on_bar) {
-			label_x = tx + 16;
+			label_x = tx + 18;
 			if (i == 0 && wm_taskbar_locked())
 				ctx_tick(s, tx, ry, ink);
 		}

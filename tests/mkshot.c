@@ -120,7 +120,8 @@ int main(int argc, char **argv)
 	bool glcube_scene = !strcmp(scene, "glcube");
 	bool aero_scene = !strcmp(scene, "aero");
 	bool panel_scene = !strcmp(scene, "panel");
-	if (smoke_scene || glwin_scene || vk_scene || ember_scene || games || cinder_scene || loop_scene || note_scene || shell_scene || wget_scene || brand_scene || gl_scene || ring3_scene || glcube_scene || aero_scene || panel_scene || start_menu || desk_scene || files_scene || mines) {
+	bool barmenu_scene = !strcmp(scene, "barmenu");
+	if (smoke_scene || glwin_scene || vk_scene || ember_scene || games || cinder_scene || loop_scene || note_scene || shell_scene || wget_scene || brand_scene || gl_scene || ring3_scene || glcube_scene || aero_scene || panel_scene || barmenu_scene || start_menu || desk_scene || files_scene || mines) {
 		W = 1024;
 		H = 768;
 	}
@@ -727,6 +728,33 @@ int main(int argc, char **argv)
 		startmenu_open();
 		wm_cursor_show(true);
 		wm_mouse_move(300, 414);   /* over Settings, three rows into the right pane */
+	} else if (barmenu_scene) {
+		/* the bar's own right-click menu: the last piece of the taskbar, and the only menu that
+		 * is drawn over the bar it belongs to */
+		contextmenu_open_taskbar(400, 585);
+		{
+			/* The menu belongs to the bar, so it must hang just above it: its bottom edge a
+			 * couple of pixels clear of the bar's top, not floating in the middle of the
+			 * desktop and not sitting on the bar. Measured, not eyeballed. */
+			int bx = 0, by = 0, bw = 0, bh = 0, wx = 0, wy = 0, ww = 0, wh = 0;
+			wm_taskbar_rect(&bx, &by, &bw, &bh);
+			int mw = contextmenu_window();
+			struct wm_window *m = mw ? wm_find(mw) : NULL;
+			if (!m) {
+				fprintf(stderr, "bar menu failed: no menu window\n");
+				return 1;
+			}
+			wx = m->x; wy = m->y; ww = m->w; wh = m->h;
+			int gap = by - (wy + wh);
+			fprintf(stderr, "bar %d,%d %dx%d  menu %d,%d %dx%d  gap %d\n",
+				bx, by, bw, bh, wx, wy, ww, wh, gap);
+			if (gap < 1 || gap > 4) {
+				fprintf(stderr, "bar menu failed: %d px between the menu and the bar\n", gap);
+				return 1;
+			}
+		}
+		wm_cursor_show(true);
+		wm_mouse_move(300, 300);
 	} else if (start_menu) {
 		/* the Start menu open, three rows down, the way a person leaves it mid-reach. It is
 		 * opened last so it is on top, the way it is when a person actually clicks Start. */
