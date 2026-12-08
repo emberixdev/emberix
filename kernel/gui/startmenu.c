@@ -196,10 +196,16 @@ static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 		}
 		uint32_t ink = i == ctx_sel ? t->accent_text : t->window_text;
 		/* A tick against the state the item reports, drawn from the same call that reads it,
-		 * so the mark can never disagree with what the item would do. */
-		if (ctx_on_bar && i == 0 && wm_taskbar_locked())
-			ctx_tick(s, tx, ry, ink);
-		fnt_draw(s, &font_ui, tx, ry + (CTX_ROW - font_ui.line_height) / 2, ctx_items[i],
+		 * so the mark can never disagree with what the item would do. The bar's menu keeps a
+		 * check gutter and the label is shifted by it in both states, so the label does not
+		 * jump when the tick appears - the first version drew the tick on top of the label. */
+		int label_x = tx;
+		if (ctx_on_bar) {
+			label_x = tx + 16;
+			if (i == 0 && wm_taskbar_locked())
+				ctx_tick(s, tx, ry, ink);
+		}
+		fnt_draw(s, &font_ui, label_x, ry + (CTX_ROW - font_ui.line_height) / 2, ctx_items[i],
 			 strlen(ctx_items[i]), ink);
 	}
 }
