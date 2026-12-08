@@ -299,13 +299,23 @@ static void ctx_open(int x, int y, bool on_bar)
 	int h = CTX_ROW * ctx_n + CTX_PADV * 2 + CTX_SHADOW;
 	int wax = 0, way = 0, waw = 0, wah = 0;
 	wm_work_area(&wax, &way, &waw, &wah);
-	/* A menu opened on the bar opens away from the edge the bar is on: the work area is the
-	 * side of the screen the bar does not own, so its own edges say which way to go. */
+	(void)wax; (void)waw;
+	/* A menu opened on the bar opens against the bar's inner edge, whichever edge that is. The
+	 * work area is not the reference: with a side dock it is narrowed by the sidebar, and a menu
+	 * placed against it opened 180 px clear of the bar, floating in the middle of the desktop. */
 	if (on_bar) {
-		if (y >= way + wah - 1)      y = y - h - 2;              /* bar at the bottom */
-		else if (y < way)            y = way + 2;                /* bar at the top */
-		else if (x < wax)            x = wax + 2;                /* bar on the left */
-		else if (x >= wax + waw - 1) x = wax + waw - CTX_W - 2;  /* bar on the right */
+		int bx = 0, by = 0, bw = 0, bh = 0;
+		wm_taskbar_rect(&bx, &by, &bw, &bh);
+		/* Which way to go is decided by the bar's shape, not by its top edge: a vertical bar
+		 * starts at y=0 and runs the whole screen, so a top-edge test sent a right dock's menu
+		 * to the top of the screen. */
+		if (bw >= wm_screen_width() - 1) {          /* a horizontal bar */
+			if (by <= 1)  y = by + bh + 2;          /* docked top */
+			else          y = by - h - 2;           /* docked bottom */
+		} else {                                    /* a vertical bar */
+			if (bx <= 1)  x = bx + bw + 2;          /* docked left */
+			else          x = bx - CTX_W - 2;       /* docked right */
+		}
 	}
 	if (y + h > way + wah)
 		y = way + wah - h - 2;
@@ -322,6 +332,14 @@ static void ctx_open(int x, int y, bool on_bar)
 	if (w->h > h) {
 		w->h = h;
 		w->ah = h;
+	}
+	if (on_bar) {
+		/* A menu opened on the bar belongs against it. With a side dock the bar sits outside
+		 * the work area, and the manager pulls an ordinary window back inside it - 180 px
+		 * clear of the bar and floating over the wallpaper. An overlay is not an ordinary
+		 * window, so its place is the one computed above. */
+		w->x = x;
+		w->y = y;
 	}
 	wm_set_no_buttons(w, true);
 	wm_set_chromeless(w, true);
