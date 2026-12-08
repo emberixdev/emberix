@@ -6,10 +6,11 @@ Rules, at the top because they are the point of the file:
   1. A command the machine rejects fails the run. A step list that skips a failed step produces a
      frame that looks like a result.
   2. A dump byte-identical to the dump before it fails the run: nothing happened between them.
-  3. Text the harness typed must be found on the screen before a frame counts as evidence. NOT IN
-     FORCE YET - tools/frames/check.py has the font matcher, and it does not yet find known text in
-     a known frame (the console's font is not the 8x16 table the matcher was written against). Until
-     it does, treat rule 3 as missing rather than satisfied.
+  3. Text the harness typed must be found on the screen before a frame counts as evidence. NOT
+     IMPLEMENTED. It was written against kernel/console/font8x16.c and could not find known text in
+     a known frame: the shell's text is drawn with font_ui (DejaVu Sans, proportional and blended
+     through a coverage map), so matching it means a real matcher, not a tolerance tweak. Rules 1
+     and 2 stand on their own; rule 3 would catch a boot that is ready but drops keystrokes.
 
 What it needs to run: python3 and Pillow; QEMU 6.2 with its own libs, pointed at by
 QEMU_BIN/QEMU_LIB (defaults to the paths this project's boxes use); the image to boot; and the
