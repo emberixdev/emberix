@@ -11,6 +11,7 @@
 #include "../core/ntver.h"
 #include "../core/personality.h"
 #include "../core/dll.h"
+#include "../core/reg.h"
 #include "../core/pe.h"
 #include "theme.h"
 #include "desktop.h"
@@ -94,6 +95,8 @@ static const struct shell_cmd commands[] = {
 	{ "theme", "[name]", "show or switch the theme; `theme` alone lists them" },
 	{ "taskbar", "[dock <edge>|lock <on|off>|height <px>|menu]",
 	  "the bar: where it is docked, how thick it is, whether it is locked, and its own menu" },
+	{ "reg", "[set <path>\\<name>=<value>|get <key>|del <key>|save <file>|load <file>]",
+	  "the settings store: a value set here is a value the system reads" },
 	{ "max", "[n]", "maximize a window, or restore it; no number means the focused one" },
 	{ "glass", "[on|off]", "the Aero frame: the wallpaper blurred behind each window" },
 	{ "anim", "[on|off]", "window open and close animations" },
@@ -891,6 +894,132 @@ static void cmd_rm(const char *path_arg)
 		return;
 	}
 	outf("removed %s", full);
+}
+
+/* The settings store, from the shell: set a value, read it back, list the lot, and put it in a
+ * file or take it from one. A key is `path\name` and a set is `path\name=value` in one word, the
+ * way the shell's own `set` writes NAME=value: a line splits into three words here, and a key and
+ * its value belong together anyway. A value set here is applied at once, so a key something reads
+ * is a change on the screen and not only a row in a table. */
+static bool split_key(char *key, char **path, char **name)
+{
+	char *slash = NULL;
+	for (char *p = key; *p; p++)
+		if (*p == '\\')
+			slash = p;
+	if (!slash || slash == key || !slash[1])
+		return false;
+	*slash = '\0';
+	*path = key;
+	*name = slash + 1;
+	return true;
+}
+
+static void cmd_reg(unsigned argc, char (*arg)[96])
+{
+	char msg[160];
+	if (argc < 2) {
+		if (!reg_count()) {
+			out("The store is empty.");
+			return;
+		}
+		outf("%u values in the store:", reg_count());
+		for (unsigned i = 0; i < reg_count(); i++) {
+			if (reg_value_type(i) == REG_DWORD)
+				outf("  %s\\%s = %u", reg_value_path(i), reg_value_name(i),
+				     reg_value_dword(i));
+			else
+				outf("  %s\\%s = \"%s\"", reg_value_path(i), reg_value_name(i),
+				     reg_value_string(i));
+		}
+		return;
+	}
+	const char *sub = arg[1];
+	if (!strcmp(sub, "set") && argc >= 3) {
+		char *eq = NULL;
+		for (char *p = arg[2]; *p; p++)
+			if (*p == '=')
+				eq = p;
+		if (!eq) {
+			problem("reg: set wants <path>\\<name>=<value>, "
+				"for example Software\\Emberix\\Taskbar\\Dock=2.");
+			return;
+		}
+		*eq = '\0';
+		const char *value = eq + 1;
+		char *path = NULL, *name = NULL;
+		if (!split_key(arg[2], &path, &name)) {
+			problem("reg: a key is a path and a name, like "
+				"Software\\Emberix\\Taskbar\\Dock.");
+			return;
+		}
+		/* digits are a number, anything else is words: the store keeps the difference so a
+		 * reader never has to guess what a value is */
+		bool num = value[0] != '\0';
+		for (const char *p = value; *p; p++)
+			if (*p < '0' || *p > '9')
+				num = false;
+		bool stored = num ? reg_set_dword(path, name, parse_uint(value))
+				  : reg_set_string(path, name, value);
+		if (!stored) {
+			ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
+			problem(msg);
+			return;
+		}
+		wm_apply_registry();
+		outf("set %s\\%s = %s", path, name, value);
+		return;
+	}
+	if ((!strcmp(sub, "get") || !strcmp(sub, "del")) && argc >= 3) {
+		char *path = NULL, *name = NULL;
+		if (!split_key(arg[2], &path, &name)) {
+			problem("reg: a key is a path and a name, like "
+				"Software\\Emberix\\Taskbar\\Dock.");
+			return;
+		}
+		if (!strcmp(sub, "del")) {
+			if (!reg_delete(path, name)) {
+				ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
+				problem(msg);
+				return;
+			}
+			wm_apply_registry();
+			outf("removed %s\\%s", path, name);
+			return;
+		}
+		unsigned v = 0;
+		char s[REG_STRING_MAX];
+		if (reg_get_dword(path, name, &v))
+			outf("%s\\%s = %u", path, name, v);
+		else if (reg_get_string(path, name, s, sizeof(s)))
+			outf("%s\\%s = \"%s\"", path, name, s);
+		else {
+			ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
+			problem(msg);
+		}
+		return;
+	}
+	if (!strcmp(sub, "save") && argc >= 3) {
+		if (!reg_save(arg[2])) {
+			ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
+			problem(msg);
+			return;
+		}
+		outf("saved %u values to %s", reg_count(), arg[2]);
+		return;
+	}
+	if (!strcmp(sub, "load") && argc >= 3) {
+		if (!reg_load(arg[2])) {
+			ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
+			problem(msg);
+			return;
+		}
+		wm_apply_registry();
+		outf("loaded %u values from %s", reg_count(), arg[2]);
+		return;
+	}
+	problem("reg: say 'reg', 'reg set <path>\\<name>=<value>', 'reg get <key>', "
+		"'reg del <key>', 'reg save <file>' or 'reg load <file>'.");
 }
 
 static void cmd_mkdir(const char *path_arg)
@@ -2370,11 +2499,13 @@ static void exec_one(const char *line)
 				problem("taskbar: dock wants bottom, top, left or right.");
 			} else {
 				wm_taskbar_set_dock(d);
+				wm_save_registry();
 				outf("Taskbar is docked %s", dock_name(d));
 			}
 		} else if (!strcmp(arg[1], "lock") && argc >= 3) {
 			if (!strcmp(arg[2], "on") || !strcmp(arg[2], "off")) {
 				wm_taskbar_set_locked(!strcmp(arg[2], "on"));
+				wm_save_registry();
 				outf("Taskbar is %s", wm_taskbar_locked() ? "locked" : "unlocked");
 			} else {
 				problem("taskbar: lock wants on or off.");
@@ -2389,6 +2520,7 @@ static void exec_one(const char *line)
 		} else if (!strcmp(arg[1], "height") && argc >= 3) {
 			int was = wm_taskbar_thickness();
 			wm_taskbar_set_thickness((int)parse_uint(arg[2]));
+			wm_save_registry();
 			if (wm_taskbar_thickness() == was)
 				outf("Taskbar is %d px; the floor is one row of the target's bar and the "
 				     "ceiling is half the screen", was);
@@ -2398,6 +2530,8 @@ static void exec_one(const char *line)
 			problem("taskbar: say 'taskbar', 'taskbar dock <edge>', 'taskbar lock <on|off>', "
 				"'taskbar height <px>' or 'taskbar menu'.");
 		}
+	} else if (!strcmp(cmd, "reg")) {
+		cmd_reg(argc, arg);
 	} else if (!strcmp(cmd, "max")) {
 		int id = arg[1][0] ? parse_uint(arg[1]) : 0;
 		struct wm_window *w = id > 0 ? wm_find(id) : win();

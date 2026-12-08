@@ -598,6 +598,7 @@ SRC_test_sparkgui := $(SRC_test_gui) $(K)/gui/sparkgui.c
 VFS_MEM := $(K)/mm/pmm.c $(K)/mm/heap.c $(K)/core/memmap.c
 
 SRC_test_vfs    := $(K)/fs/vfs.c $(VFS_MEM) $(K)/fs/fat.c $(K)/block/block.c
+SRC_test_reg    := $(K)/core/reg.c $(K)/lib/format.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/fs/fat.c $(K)/block/block.c
 SRC_test_text   := $(K)/gui/text.c $(K)/gui/draw.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
 SRC_test_sysgen := $(K)/core/ntver.c $(K)/fs/sysgen.c $(K)/drivers/inf.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(K)/lib/format.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
@@ -621,6 +622,7 @@ SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/core/profile.c $(K)/
   $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(K)/lib/format.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c \
   $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testspin_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testapi4_bin.c $(B)/gen/testapi5_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
+  $(K)/core/reg.c $(K)/gui/barset.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/heap.c \
   $(K)/time/etime.c $(K)/fs/fat.c
 # ---------- the objects the big test binaries share ----------
@@ -684,7 +686,7 @@ SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c
 SRC_test_vk     := $(SRC_test_gl) $(K)/gpu/vk.c
 TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm test_vmm test_heap \
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
-TESTNAMES := $(TESTNAMES) test_fbcon test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile test_logon
+TESTNAMES := $(TESTNAMES) test_fbcon test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile test_logon test_reg
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
 .SECONDEXPANSION:
 $(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h

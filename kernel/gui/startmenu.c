@@ -246,6 +246,9 @@ static void ctx_run(int item)
 		 * a locked bar keeps the thickness it had, an unlocked one can be changed again. */
 		wm_taskbar_set_locked(!wm_taskbar_locked());
 		wm_taskbar_reflow();
+		/* the lock is a setting, so it goes back into the store: the next boot starts locked or
+		 * unlocked the way this one was left */
+		wm_save_registry();
 		wm_set_status(wm_taskbar_locked() ? "taskbar locked" : "taskbar unlocked");
 		contextmenu_close();
 		return;

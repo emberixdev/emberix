@@ -115,6 +115,8 @@ bool desktop_start(void)
 	theme_init();
 	wall_theme = theme_current_index();
 	wm_init(w, h);
+	/* the bar's settings are keys in the store, so the bar comes up the way it was left */
+	wm_registry_boot();
 	/* The frames are XP's, not Aero's. The glass frame is a Windows 7 decoration: with it on,
 	 * every window wears a blurred blue-grey bar whatever the theme says, and the measured Luna
 	 * title bar never reaches the screen at all. It stays a setting (`glass on` in the shell)

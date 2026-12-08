@@ -114,6 +114,16 @@ void wm_taskbar_set_thickness(int px);
 /* put every maximized window back to the work area, after the bar moved or changed thickness */
 void wm_taskbar_reflow(void);
 
+/* The bar's settings are keys in the store, under `Software\Emberix\Taskbar`: Dock (0 bottom,
+ * 1 top, 2 left, 3 right), Thickness in pixels, and Locked as 0 or 1. wm_registry_boot() loads the
+ * store at startup and puts the bar where it says, wm_apply_registry() does the putting (so a key
+ * set at run time moves the bar at once), and wm_save_registry() records the bar as it stands. */
+#define WM_REG_TASKBAR "Software\\Emberix\\Taskbar"
+#define WM_REG_STORE   "/System/registry.txt"
+void wm_registry_boot(void);
+void wm_apply_registry(void);
+void wm_save_registry(void);
+
 /* The notification area. Any program can put an icon in the tray and take it out again; the tray is
  * laid out from what it holds, so adding one widens it and removing one closes the gap rather than
  * leaving a hole. The clock is pinned to the right edge and is not one of the icons.

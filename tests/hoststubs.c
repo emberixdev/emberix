@@ -8,6 +8,17 @@
 char __kernel_start[1] __attribute__((weak));
 char __kernel_end[1] __attribute__((weak));
 
+/* The kernel's log line, on stderr: a unit test has no text console to write to, and a line
+ * that a kernel file prints at startup is part of what the test is looking at. */
+int kprintf(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	return n;
+}
+
 /* A kernel panic inside a unit test is a test failure. */
 void kpanic(const char *fmt, ...)
 {

@@ -988,9 +988,20 @@ int main(void)
 		CHECK(word_ink > 40);                                  /* the letters are drawn */
 		CHECK(strcmp(mark_word(&ms, 2, 2, 2, 60, 0xFFFFFFu, 0), "EMR") == 0);
 
-		/* the public version: the milestone suffix is internal and never reaches a person */
-		CHECK(strcmp(emberix_version_public(), "0.5.29") == 0);
-		CHECK(strcmp(emberix_version_label(), "0.5.29 ALPHA") == 0);
+		/* the public version: the milestone suffix is internal and never reaches a person.
+		 * The expectation is built from the header rather than written out as a literal, so a
+		 * version cut moves the number and the check together instead of leaving a red test
+		 * behind - which is what a literal here did when 0.6.0-m1 was cut. */
+		char want_public[24], want_label[32];
+		unsigned n = 0;
+		while (EMBERIX_VERSION[n] && EMBERIX_VERSION[n] != '-' && n < sizeof(want_public) - 1)
+			n++;
+		memcpy(want_public, EMBERIX_VERSION, n);
+		want_public[n] = '\0';
+		snprintf(want_label, sizeof(want_label), "%s ALPHA", want_public);
+		CHECK(strcmp(emberix_version_public(), want_public) == 0);
+		CHECK(strcmp(emberix_version_label(), want_label) == 0);
+		CHECK(strchr(want_public, '-') == NULL);
 		free(mb);
 	}
 
