@@ -56,6 +56,19 @@ static void tap_ext(uint8_t sc)
 
 /* ---------- the mouse's byte stream ---------- */
 
+/* Every packet the test sends has to be consumed by the controller: a stream the decoder never
+ * completed is a stream the hardware would not send, and the pointer would not move. The count
+ * lives here and is asserted once per walk and once per click, so the summary shows the checks
+ * that mean something instead of one line per packet - a real click failure has to be visible at
+ * the top of the run, not one line among ten thousand. */
+static unsigned pkt_unconsumed;
+
+static void packets_ok(void)
+{
+	CHECK(pkt_unconsumed == 0);
+	pkt_unconsumed = 0;
+}
+
 /* One packet exactly as the controller sends it: flags, X motion, Y motion. */
 static void packet(int dx, int dy, bool left, bool right)
 {
@@ -67,7 +80,8 @@ static void packet(int dx, int dy, bool left, bool right)
 	bool done = false;
 	for (int i = 0; i < 3; i++)
 		done = mouse_packet(&ms, b[i]) || done;
-	CHECK(done);
+	if (!done)
+		pkt_unconsumed++;
 	(void)pointer_apply(&ms);
 }
 
@@ -78,7 +92,8 @@ static void wheel_packet(int notches)
 	bool done = false;
 	for (int i = 0; i < 4; i++)
 		done = mouse_packet(&ms, b[i]) || done;
-	CHECK(done);
+	if (!done)
+		pkt_unconsumed++;
 	(void)pointer_apply(&ms);
 	(void)pointer_wheel(&ms);
 }
@@ -89,14 +104,17 @@ static void wheel_packet(int notches)
 static void move_to(int tx, int ty)
 {
 	for (int guard = 0; guard < 20000; guard++) {
-		if (ms.x == tx && ms.y == ty)
+		if (ms.x == tx && ms.y == ty) {
+			packets_ok();
 			return;
+		}
 		int sx = ms.x < tx ? 1 : (ms.x > tx ? -1 : 0);
 		int sy = ms.y > ty ? 1 : (ms.y < ty ? -1 : 0);   /* the mouse's Y grows up */
 		packet(sx, sy, ms.left, ms.right);
 	}
 	CHECK(!"the cursor never arrived");
 	CHECK(ms.x == tx && ms.y == ty);
+	packets_ok();
 }
 
 /* A point in a window's content, on the screen. Every click a test makes at a window goes through
@@ -116,6 +134,7 @@ static void click_at(int x, int y)
 	move_to(x, y);
 	packet(0, 0, true, false);
 	packet(0, 0, false, false);
+	packets_ok();
 }
 
 static void right_click_at(int x, int y)
@@ -123,6 +142,7 @@ static void right_click_at(int x, int y)
 	move_to(x, y);
 	packet(0, 0, false, true);
 	packet(0, 0, false, false);
+	packets_ok();
 }
 
 /* What the window manager posted to a program, if anything. */
@@ -163,6 +183,32 @@ static bool empty_spot(int *out_x, int *out_y)
 	return false;
 }
 
+/* The sections this file declares, in the order main() enters them, and how many it entered.
+ * A run that skips one fails: a smaller number and a clean exit is exactly what a truncated run
+ * looks like, and the count is the only thing that tells the two apart. */
+static const char *const section_names[] = {
+	"the Windows key opens the Start menu, and Enter runs a row",
+	"the pointer drags the window on top by its title bar",
+	"the close box closes the window it belongs to",
+	"the taskbar brings a window back",
+	"a right click on the desktop opens its menu",
+	"the bar's own menu: one item, and it flips the lock",
+	"a click in a program's window becomes a window message",
+	"a click in Minesweeper uncovers the cell under the pointer",
+	"the wheel scrolls the focused window's scrollback",
+	"the speed setting slows the pointer without freezing it",
+	"the glass and animation settings, typed at the shell",
+};
+#define SECTION_COUNT ((int)(sizeof(section_names) / sizeof(section_names[0])))
+static int sections_entered;
+
+static void section(int i)
+{
+	sections_entered++;
+	if (i >= 0 && i < SECTION_COUNT)
+		fprintf(stderr, "  [%d/%d] %s\n", sections_entered, SECTION_COUNT, section_names[i]);
+}
+
 int main(void)
 {
 	wm_init(800, 600);
@@ -187,6 +233,7 @@ int main(void)
 	unsigned base = wm_count();
 
 	/* ---------- the Windows key opens the Start menu, and Enter runs a row ---------- */
+	section(0);
 	int focused_before = wm_focused() ? wm_focused()->id : 0;
 	CHECK(focused_before != 0);
 	tap_ext(0x5B);                                  /* the Super key, 0xE0 0x5B */
@@ -238,6 +285,7 @@ int main(void)
 	CHECK(wm_count() == base);
 
 	/* ---------- the pointer drags the window on top by its title bar ---------- */
+	section(1);
 	struct wm_window *top = wm_at(wm_count() - 1);
 	CHECK(top != NULL);
 	int top_id = top->id;
@@ -257,6 +305,7 @@ int main(void)
 	CHECK(wm_focused() && wm_focused()->id == top_id);
 
 	/* ---------- the close box closes the window it belongs to ---------- */
+	section(2);
 	int box_w = WM_TITLE_H - 4;
 	int cx = top->x + top->w - WM_BORDER - WM_PAD - box_w / 2;
 	int cy = top->y + WM_BORDER + 2 + (WM_TITLE_H - 4) / 2;
@@ -264,6 +313,7 @@ int main(void)
 	CHECK(wm_find(top_id) == NULL);
 
 	/* ---------- the taskbar brings a window back ---------- */
+	section(3);
 	shell_start();
 	int sh2 = shell_window();
 	CHECK(sh2 != 0);
@@ -278,6 +328,7 @@ int main(void)
 	CHECK(wm_focused()->id == other_id);
 
 	/* ---------- a right click on the desktop opens its menu ---------- */
+	section(4);
 	int px = 0, py = 0;
 	CHECK(empty_spot(&px, &py));
 	unsigned before_theme = theme_current_index();
@@ -304,6 +355,7 @@ int main(void)
 	CHECK(wm_focused() && wm_focused()->id == shell_window());
 
 	/* ---------- the bar's own menu: one item, and it flips the lock ---------- */
+	section(5);
 	bool lock0 = wm_taskbar_locked();
 	int sbx = 0, sby = 0, sbw = 0, sbh = 0;
 	wm_taskbar_rect(&sbx, &sby, &sbw, &sbh);
@@ -319,6 +371,7 @@ int main(void)
 	wm_taskbar_set_locked(lock0);                   /* leave the bar as the rest of the test found it */
 
 	/* ---------- a click in a program's window becomes a window message ---------- */
+	section(6);
 	wm_set_message_hook(record_message);
 	struct wm_window *pw = wm_open("Program window", 40, 40, 240, 160, 7, false);
 	CHECK(pw != NULL);
@@ -350,6 +403,7 @@ int main(void)
 	wm_close(pid);
 
 	/* ---------- a click in Minesweeper uncovers the cell under the pointer ---------- */
+	section(7);
 	/* The window draws the board centred under its status line; the test works out the same
 	 * geometry the renderer uses, clicks the middle of one cell, and checks that the game
 	 * acted on that cell and not another. This is the whole path: PS/2 packet -> pointer ->
@@ -422,6 +476,7 @@ int main(void)
 	wm_set_message_hook(NULL);
 
 	/* ---------- the wheel scrolls the focused window's scrollback ---------- */
+	section(8);
 	shell_start();
 	int sh3 = shell_window();
 	CHECK(sh3 != 0);
@@ -440,12 +495,14 @@ int main(void)
 	mouse_set_wheel(&ms, false);
 
 	/* ---------- the speed setting slows the pointer without freezing it ---------- */
+	section(9);
 	mouse_set_speed(&ms, 1);                        /* the walk needs the one-pixel step */
 	move_to(10, 500);
 	int x0 = ms.x;
 	mouse_set_speed(&ms, 1);
 	for (int i = 0; i < 12; i++)
 		packet(1, 0, false, false);
+	packets_ok();
 	int slow = ms.x - x0;
 	CHECK(slow >= 2);                               /* it moved: it is not frozen */
 	CHECK(slow <= 6);
@@ -454,6 +511,7 @@ int main(void)
 	mouse_set_speed(&ms, 10);
 	for (int i = 0; i < 12; i++)
 		packet(1, 0, false, false);
+	packets_ok();
 	int fast = ms.x - x1;
 	CHECK(fast > slow * 4);                         /* and the setting is felt */
 	/* The curve itself, asserted where it belongs. At speed 6 a one-count packet is 2 px and a
@@ -463,14 +521,17 @@ int main(void)
 	{
 		int x6 = ms.x;
 		packet(1, 0, false, false);
+		packets_ok();
 		CHECK(ms.x - x6 == 2);                  /* one count, 2 px */
 		x6 = ms.x;
 		packet(3, 0, false, false);
+		packets_ok();
 		CHECK(ms.x - x6 == 6);                  /* three counts, 6 px */
 	}
 	mouse_set_speed(&ms, 1);                        /* back to the speed clicks need */
 
 	/* ---------- the glass and animation settings, typed at the shell ---------- */
+	section(10);
 	{
 		int sh4 = shell_window();
 		CHECK(sh4 != 0);
@@ -502,5 +563,7 @@ int main(void)
 	/* The checks above count. Without this the test printed its failures and returned 0, so
 	 * the suite called a red end-to-end run green - which is how a broken bar menu survived
 	 * a whole green suite after the 0.6.0-m1 cut. */
+	CHECK(sections_entered == SECTION_COUNT);
+	printf("  %d of %d sections\n", sections_entered, SECTION_COUNT);
 	TEST_DONE();
 }
