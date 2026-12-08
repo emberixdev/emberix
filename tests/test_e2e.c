@@ -83,21 +83,20 @@ static void wheel_packet(int notches)
 	(void)pointer_wheel(&ms);
 }
 
-/* Walk the cursor to a point, one packet at a time, the way a hand does. It stops within a
- * pixel of the target: the speed scale multiplies a packet's motion, so a finer approach would
- * step over the target and back for ever. */
+/* Walk the cursor to a point, one packet at a time, the way a hand does. At speed 1 a packet
+ * moves the pointer at most one pixel, so the walk lands on the point exactly, and says so when
+ * it cannot: a click test that means a pixel has to arrive on that pixel, not near it. */
 static void move_to(int tx, int ty)
 {
-	for (int guard = 0; guard < 6000; guard++) {
-		int need_x = tx - ms.x;
-		int need_y = ms.y - ty;          /* the mouse's Y grows up, the screen's down */
-		if (need_x > -2 && need_x < 2 && need_y > -2 && need_y < 2)
+	for (int guard = 0; guard < 20000; guard++) {
+		if (ms.x == tx && ms.y == ty)
 			return;
-		int sx = need_x > 0 ? 1 : (need_x < 0 ? -1 : 0);
-		int sy = need_y > 0 ? 1 : (need_y < 0 ? -1 : 0);
+		int sx = ms.x < tx ? 1 : (ms.x > tx ? -1 : 0);
+		int sy = ms.y > ty ? 1 : (ms.y < ty ? -1 : 0);   /* the mouse's Y grows up */
 		packet(sx, sy, ms.left, ms.right);
 	}
 	CHECK(!"the cursor never arrived");
+	CHECK(ms.x == tx && ms.y == ty);
 }
 
 /* A point in a window's content, on the screen. Every click a test makes at a window goes through
@@ -172,7 +171,11 @@ int main(void)
 	apps_init();
 	kbd_state_init(&ks);
 	mouse_init(&ms, 800, 600);
-	mouse_set_speed(&ms, 6);
+	/* Clicks run at speed 1. A click needs a one-pixel step, and the pointer at speed 6 does not
+	 * have one: a one-count packet is 2 px and a three-count packet is 6. That is a property of
+	 * the pointer, not a tolerance in the test, so the walk can demand an exact landing, and the
+	 * speed section sets its own values when it tests the curve. */
+	mouse_set_speed(&ms, 1);
 	pointer_reset();
 	/* the same two hooks the desktop sets: the Start button and a right click open the menus */
 	wm_set_start_hook(startmenu_open);
@@ -326,8 +329,10 @@ int main(void)
 	int qx = 0, qy = 0, qw = 0, qh = 0;
 	wm_content_rect(wm_find(pid), &qx, &qy, &qw, &qh);
 	click_at(qx + 10, qy + 6);
-	/* where the pointer actually came to rest: the speed scale stops it within a pixel */
+	/* where the pointer came to rest: the walk lands on the point it was given, so this is the
+	 * point the click asked for and the message has to carry exactly that */
 	int at_x = ms.x, at_y = ms.y;
+	CHECK(at_x == qx + 10 && at_y == qy + 6);
 	CHECK(msg_count == 1);
 	CHECK(msg_owner == 7);                           /* the Cup id the window belongs to */
 	CHECK(msg_id == WM_MSG_LBUTTONDOWN);
@@ -435,6 +440,7 @@ int main(void)
 	mouse_set_wheel(&ms, false);
 
 	/* ---------- the speed setting slows the pointer without freezing it ---------- */
+	mouse_set_speed(&ms, 1);                        /* the walk needs the one-pixel step */
 	move_to(10, 500);
 	int x0 = ms.x;
 	mouse_set_speed(&ms, 1);
@@ -450,7 +456,19 @@ int main(void)
 		packet(1, 0, false, false);
 	int fast = ms.x - x1;
 	CHECK(fast > slow * 4);                         /* and the setting is felt */
+	/* The curve itself, asserted where it belongs. At speed 6 a one-count packet is 2 px and a
+	 * three-count packet is 6 px, so the acceleration is covered here rather than being assumed
+	 * by a click that needs to land on one pixel. */
 	mouse_set_speed(&ms, 6);
+	{
+		int x6 = ms.x;
+		packet(1, 0, false, false);
+		CHECK(ms.x - x6 == 2);                  /* one count, 2 px */
+		x6 = ms.x;
+		packet(3, 0, false, false);
+		CHECK(ms.x - x6 == 6);                  /* three counts, 6 px */
+	}
+	mouse_set_speed(&ms, 1);                        /* back to the speed clicks need */
 
 	/* ---------- the glass and animation settings, typed at the shell ---------- */
 	{
