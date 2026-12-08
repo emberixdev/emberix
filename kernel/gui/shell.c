@@ -14,6 +14,7 @@
 #include "../core/pe.h"
 #include "theme.h"
 #include "desktop.h"
+#include "startmenu.h"
 #include "icons.h"
 #include "../mm/heap.h"
 #include "../drivers/netstack.h"
@@ -90,7 +91,7 @@ static const struct shell_cmd commands[] = {
 	{ "focus", "<n>", "focus a window by its number" },
 	{ "close", "<n>", "close a window by its number" },
 	{ "theme", "[name]", "show or switch the theme; `theme` alone lists them" },
-	{ "taskbar", "[dock <edge>|lock <on|off>|height <px>]",
+	{ "taskbar", "[dock <edge>|lock <on|off>|height <px>|menu]",
 	  "where the bar is docked, how thick it is, and whether it can be moved" },
 	{ "max", "[n]", "maximize a window, or restore it; no number means the focused one" },
 	{ "glass", "[on|off]", "the Aero frame: the wallpaper blurred behind each window" },
@@ -2292,6 +2293,13 @@ static void exec_one(const char *line)
 			} else {
 				problem("taskbar: lock wants on or off.");
 			}
+		} else if (!strcmp(arg[1], "menu")) {
+			/* The bar's menu, opened the way the right-click opens it, from the bar's own
+			 * rect: the frame then shows the menu the pointer would get, in its place. */
+			int bx = 0, by = 0, bw = 0, bh = 0;
+			wm_taskbar_rect(&bx, &by, &bw, &bh);
+			contextmenu_open_taskbar(bx + bw / 2, by + bh / 2);
+			outf("Taskbar menu is open at the bar, %s", wm_taskbar_locked() ? "ticked" : "clear");
 		} else if (!strcmp(arg[1], "height") && argc >= 3) {
 			int was = wm_taskbar_thickness();
 			wm_taskbar_set_thickness((int)parse_uint(arg[2]));
@@ -2301,8 +2309,8 @@ static void exec_one(const char *line)
 			else
 				outf("Taskbar is %d px thick", wm_taskbar_thickness());
 		} else {
-			problem("taskbar: say 'taskbar', 'taskbar dock <edge>', 'taskbar lock <on|off>' "
-				"or 'taskbar height <px>'.");
+			problem("taskbar: say 'taskbar', 'taskbar dock <edge>', 'taskbar lock <on|off>', "
+				"'taskbar height <px>' or 'taskbar menu'.");
 		}
 	} else if (!strcmp(cmd, "max")) {
 		int id = arg[1][0] ? parse_uint(arg[1]) : 0;
