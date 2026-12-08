@@ -100,6 +100,18 @@ static void move_to(int tx, int ty)
 	CHECK(!"the cursor never arrived");
 }
 
+/* A point in a window's content, on the screen. Every click a test makes at a window goes through
+ * this: the rectangle comes from wm_content_rect(), the one the window manager draws and hit-tests,
+ * so a test never adds a title bar to a window that has none - which is how two menu clicks ended up
+ * aimed below the row they meant. */
+static void content_point(const struct wm_window *w, int cx, int cy, int *sx, int *sy)
+{
+	int x = 0, y = 0, cw = 0, ch = 0;
+	wm_content_rect(w, &x, &y, &cw, &ch);
+	*sx = x + cx;
+	*sy = y + cy;
+}
+
 static void click_at(int x, int y)
 {
 	move_to(x, y);
@@ -281,7 +293,9 @@ int main(void)
 	CHECK(contextmenu_active());
 	struct wm_window *cm = wm_find(contextmenu_window());
 	CHECK(cm != NULL);
-	click_at(cm->x + WM_BORDER + 40, cm->y + WM_BORDER + WM_TITLE_H + 5);
+	/* a menu has no title bar: its content is its whole rect, and row 0 of the desktop menu
+	 * is 'New shell'. The click is aimed at that row, not a title bar down from it. */
+	{ int sx = 0, sy = 0; content_point(cm, 40, 8, &sx, &sy); click_at(sx, sy); }
 	CHECK(!contextmenu_active());
 	CHECK(shell_window() != 0);
 	CHECK(wm_focused() && wm_focused()->id == shell_window());
@@ -296,7 +310,7 @@ int main(void)
 	CHECK(bm != NULL);
 	/* it opens away from the bar: above it when the bar is at the bottom */
 	CHECK(bm->y + bm->h <= sby + 1);
-	click_at(bm->x + WM_BORDER + 40, bm->y + WM_BORDER + WM_TITLE_H + 5);
+	{ int sx = 0, sy = 0; content_point(bm, 40, 14, &sx, &sy); click_at(sx, sy); }
 	CHECK(!contextmenu_active());
 	CHECK(wm_taskbar_locked() != lock0);
 	wm_taskbar_set_locked(lock0);                   /* leave the bar as the rest of the test found it */

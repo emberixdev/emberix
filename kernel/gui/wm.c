@@ -2677,7 +2677,10 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 		return;
 	int cx, cy, cw, ch;
 	close_rect(w, &cx, &cy, &cw, &ch);
-	if (inside(x, y, cx, cy, cw, ch)) {
+	/* A chromeless window - a menu - has no title bar and no caption buttons. Without this
+	 * guard the top WM_TITLE_H of a menu was treated as a title bar, so a click on its first
+	 * row started a drag and did nothing: the row was unreachable for a person too. */
+	if (!w->chromeless && inside(x, y, cx, cy, cw, ch)) {
 		int id = w->id;
 		wm_close(id);
 		if (close_hook)
@@ -2690,7 +2693,7 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 	{
 		int bx, by, bw, bh;
 		cap_button_rect(w->x, w->y, w->w, WM_CAP_MIN, &bx, &by, &bw, &bh);
-		if (inside(x, y, bx, by, bw, bh)) {
+		if (!w->chromeless && inside(x, y, bx, by, bw, bh)) {
 			int id = w->id;
 			wm_close(id);
 			if (close_hook)
@@ -2704,14 +2707,14 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 	{
 		int bx, by, bw, bh;
 		cap_button_rect(w->x, w->y, w->w, WM_CAP_MAX, &bx, &by, &bw, &bh);
-		if (inside(x, y, bx, by, bw, bh)) {
+		if (!w->chromeless && inside(x, y, bx, by, bw, bh)) {
 			wm_toggle_maximize(w);
 			return;
 		}
 	}
 	int tx, ty, tw, th;
 	title_rect(w, &tx, &ty, &tw, &th);
-	if (inside(x, y, tx, ty, tw, th)) {
+	if (!w->chromeless && inside(x, y, tx, ty, tw, th)) {
 		drag_id = w->id;
 		drag_dx = x - w->x;
 		drag_dy = y - w->y;
