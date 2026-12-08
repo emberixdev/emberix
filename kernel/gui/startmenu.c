@@ -316,6 +316,13 @@ static void ctx_open(int x, int y, bool on_bar)
 	struct wm_window *w = wm_open("Menu", x, y, CTX_W, h, 0, true);
 	if (!w)
 		return;
+	/* A menu is exactly as tall as its rows. The manager has a floor for a titled window, and a
+	 * chromeless overlay has no title to need it: without this a one-item menu was more than
+	 * twice its own height and most of the panel was empty. */
+	if (w->h > h) {
+		w->h = h;
+		w->ah = h;
+	}
 	wm_set_no_buttons(w, true);
 	wm_set_chromeless(w, true);
 	/* A menu is an overlay, not a window on the desktop: the manager keeps overlays out of the
