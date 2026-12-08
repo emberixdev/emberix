@@ -68,6 +68,13 @@ static const struct gui_theme themes[THEME_COUNT] = {
 		.tray_ramp = luna_tray_ramp,
 		.tray_ramp_n = sizeof luna_tray_ramp / sizeof luna_tray_ramp[0],
 		.dialog_frame = 0xC8A020u,
+		/* The menu: a white panel with a one pixel #A6A6A6 border, measured off an XP context
+		 * menu capture at 1:1. The selection is the same blue as the focused title bar, also
+		 * measured off the target - XP's menu does not use the theme's accent for it, and ours
+		 * was, which is why the highlight was Ember orange on a Luna desktop. */
+		.menu_bg = 0xFFFFFFu, .menu_border = 0xA6A6A6u, .menu_text = 0x14181Cu,
+		.menu_sel_top = 0x3C81F3u, .menu_sel_bottom = 0x0055D4u, .menu_sel_text = 0xFFFFFFu,
+		.menu_shadow = 0x6E6E6Eu,
 	},
 	{
 		.name = "Ember",

@@ -29,6 +29,8 @@
 /* The right-click menu keeps its own one-column size; it is not the start menu. */
 #define CTX_W 210
 #define CTX_ROW 22
+#define CTX_PADV 3                  /* the panel's padding above and below the items */
+#define CTX_SHADOW 3                /* the shadow's thickness, out to the right and the bottom */
 
 /* The menu's numbers and its list live in menuconf.c: this file draws them and carries no
  * number of its own. */
@@ -181,20 +183,43 @@ static void ctx_paint(struct surface *s, void *ctx, int x, int y, int w, int h)
 {
 	(void)ctx;
 	const struct gui_theme *t = theme_current();
-	int rows = h / CTX_ROW;
+	/* The panel, its border and its shadow, then the rows inside the padding. A theme that names
+	 * no menu colours gets its window colours and its accent, which is what every theme did
+	 * before there was a menu entry to ask for. */
+	uint32_t bg = t->menu_bg ? t->menu_bg : t->window_bg;
+	uint32_t bd = t->menu_border ? t->menu_border : t->frame;
+	uint32_t txt = t->menu_text ? t->menu_text : t->window_text;
+	uint32_t sel_top = t->menu_sel_top ? t->menu_sel_top : t->accent;
+	uint32_t sel_lo = t->menu_sel_bottom ? t->menu_sel_bottom : t->accent;
+	uint32_t sel_txt = t->menu_sel_text ? t->menu_sel_text : t->accent_text;
+	uint32_t shadow = t->menu_shadow ? t->menu_shadow : 0x000000u;
+	const int pw = w - CTX_SHADOW, ph = h - CTX_SHADOW;
+	gui_fill_rect(s, x + pw, y + CTX_SHADOW, CTX_SHADOW, ph, shadow);
+	gui_fill_rect(s, x + CTX_SHADOW, y + ph, pw, CTX_SHADOW, shadow);
+	gui_fill_rect(s, x, y, pw, ph, bg);
+	gui_hline(s, x, y, pw, bd);
+	gui_hline(s, x, y + ph - 1, pw, bd);
+	gui_vline(s, x, y, ph, bd);
+	gui_vline(s, x + pw - 1, y, ph, bd);
+
+	int rows = (h - CTX_PADV * 2 - CTX_SHADOW) / CTX_ROW;
 	if (rows > ctx_n)
 		rows = ctx_n;
 	for (int i = 0; i < rows; i++) {
-		int ry = y + i * CTX_ROW;
+		int ry = y + CTX_PADV + i * CTX_ROW;
 		if (i == ctx_sel)
-			gui_fill_rect(s, x, ry, w, CTX_ROW, t->accent);
+			for (int gy = 0; gy < CTX_ROW; gy++)
+				gui_fill_rect(s, x + 1, ry + gy, pw - 2, 1,
+					      gui_mix(sel_top, sel_lo,
+						      CTX_ROW > 1 ? (unsigned)gy * 255u / (unsigned)(CTX_ROW - 1) : 0,
+						      255));
 		const struct image *ic = icon_image(i == CTX_THEME ? ICON_PICTURE : ICON_PROGRAM);
 		int tx = x + 4;
 		if (ic->px) {
 			gui_blit_image(s, ic, x + 4, ry + (CTX_ROW - 16) / 2, 16, 16);
 			tx = x + 24;
 		}
-		uint32_t ink = i == ctx_sel ? t->accent_text : t->window_text;
+		uint32_t ink = i == ctx_sel ? sel_txt : txt;
 		/* A tick against the state the item reports, drawn from the same call that reads it,
 		 * so the mark can never disagree with what the item would do. The bar's menu keeps a
 		 * check gutter and the label is shifted by it in both states, so the label does not
@@ -271,7 +296,7 @@ static void ctx_open(int x, int y, bool on_bar)
 	 * rows: without them the last two rows fell off the bottom of the window and were never
 	 * drawn - which is how "About Emberix" and "Close menu" went missing. */
 	/* a menu has no title bar: its height is its rows, the pane margin and the footer */
-	int h = CTX_ROW * ctx_n + 8 + WM_MENU_FOOT;
+	int h = CTX_ROW * ctx_n + CTX_PADV * 2 + CTX_SHADOW;
 	int wax = 0, way = 0, waw = 0, wah = 0;
 	wm_work_area(&wax, &way, &waw, &wah);
 	/* A menu opened on the bar opens away from the edge the bar is on: the work area is the
@@ -299,7 +324,7 @@ static void ctx_open(int x, int y, bool on_bar)
 	wm_set_overlay(w, true);
 	int mx = 0, my = 0, mw = 0, mh = 0;
 	wm_content_rect(w, &mx, &my, &mw, &mh);
-	while ((unsigned)((mh - WM_PAD) / CTX_ROW) < (unsigned)ctx_n &&
+	while ((unsigned)((mh - CTX_PADV * 2) / CTX_ROW) < (unsigned)ctx_n &&
 	       w->y + w->h + CTX_ROW <= way + wah) {
 		w->h += CTX_ROW;
 		w->ah = w->h;
@@ -475,8 +500,8 @@ static void ctx_click(void *ctx, int cx, int cy)
 	(void)cx;
 	if (!contextmenu_active())
 		return;
-	int row = cy / CTX_ROW;
-	if (row >= 0 && row < CTX_COUNT) {
+	int row = (cy - CTX_PADV) / CTX_ROW;
+	if (row >= 0 && row < ctx_n) {
 		ctx_sel = row;
 		ctx_run(row);
 	}

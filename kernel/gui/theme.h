@@ -57,6 +57,14 @@ struct gui_theme {
 	unsigned tray_ramp_n;
 	uint32_t dialog_frame;     /* a dialog's border */
 
+	/* A menu: its panel, its border, its text, the bar the pointer is on, and its shadow. These
+	 * are separate from the accent on purpose - the accent is the theme's own brand colour, and a
+	 * menu painted in it reads as one highlighted line rather than a menu. A theme that leaves
+	 * them zero gets its window colours and its accent, which is what every theme did before. */
+	uint32_t menu_bg, menu_border, menu_text;
+	uint32_t menu_sel_top, menu_sel_bottom, menu_sel_text;
+	uint32_t menu_shadow;
+
 	/* A title bar painted scanline by scanline from a measured ramp, when a theme carries one:
 	 * rows top to bottom, stretched over the bar. NULL falls back to the title_top/title_bottom
 	 * pair. The focused and the unfocused bar carry their own ramp: the contrast between them is
