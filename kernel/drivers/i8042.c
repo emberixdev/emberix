@@ -55,6 +55,25 @@ unsigned i8042_key_irqs(void) { return k_irqs; }
 unsigned i8042_mouse_irqs(void) { return m_irqs; }
 unsigned i8042_key_dropped(void) { return kring.dropped; }
 unsigned i8042_mouse_dropped(void) { return mring.dropped; }
+
+void i8042_probe(unsigned seconds)
+{
+	unsigned aux = 0, kbd = 0;
+	unsigned irq0 = m_irqs, port0 = i8042_port_bytes();
+	uint64_t end = timer_ticks() + (uint64_t)seconds * TIMER_HZ;
+	while (timer_ticks() < end) {
+		uint8_t st = inb(0x64);
+		if (!(st & 0x01))
+			continue;
+		if (st & 0x20)
+			aux++;
+		else
+			kbd++;
+		(void)inb(0x60);          /* take the byte, so the next one can set OBF again */
+	}
+	kprintf("ps2probe: %u s, aux bytes %u, keyboard bytes %u, mouse IRQs %u -> %u, port bytes %u -> %u\n",
+		seconds, aux, kbd, irq0, m_irqs, port0, i8042_port_bytes());
+}
 bool i8042_irq_ready(void) { return ready; }
 unsigned i8042_port_bytes(void) { return port_bytes; }
 

@@ -44,6 +44,12 @@ uint8_t i8042_mouse_pop(void);
  * fill up and start counting drops that mean nothing. */
 unsigned i8042_mouse_drain(unsigned budget);
 
+/* A one-off instrument for the pointer investigation: watch the controller's status port for a
+ * few seconds and report what arrived. A mouse byte waiting sets OBF with the aux bit; the
+ * interrupt counter says whether it was ever announced. A harness move that leaves both at zero
+ * never reached the controller at all. */
+void i8042_probe(unsigned seconds);
+
 /* Counters, for the idle watchdog line. */
 unsigned i8042_key_irqs(void);
 unsigned i8042_mouse_irqs(void);

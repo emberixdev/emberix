@@ -314,7 +314,11 @@ static uint8_t irq_key_read(void *ctx)
 static uint8_t irq_mouse_status(void *ctx)
 {
 	(void)ctx;
-	return i8042_mouse_pending() ? KBD_STATUS_DATA : 0;
+	/* The AUX bit is not decoration: mouse_pump skips a byte whose status does not say it came
+	 * from the aux port, because that is how it tells a mouse byte from a key byte. Without it
+	 * every mouse byte was read and thrown away - the pump counted them, the decoder saw none,
+	 * and the pointer never moved on any build. */
+	return i8042_mouse_pending() ? (KBD_STATUS_DATA | KBD_STATUS_AUX) : 0;
 }
 static uint8_t irq_mouse_read(void *ctx)
 {
@@ -635,6 +639,17 @@ void desktop_run(void)
 		for (unsigned round = 0; round < KBD_DRAIN_ROUNDS; round++) {
 			unsigned got = kbd_pump(&keys, port, KBD_PUMP_BUDGET, desktop_event, &batch);
 			if (batch.key) {
+				/* F12: the pointer instrument. It has to run from here, because the shell is
+				 * a program and cannot touch the controller's ports. */
+				if (last_scancode == 0x58) {
+					unsigned p0 = mouse.packets, r0 = mouse.resyncs;
+					i8042_probe(3);
+					unsigned pumped = mouse_pump(&mouse, mport, 64);
+					(void)pointer_apply(&mouse);
+					kprintf("ps2probe: pump %u, packets %u -> %u, resyncs %u -> %u, "
+						"pointer %d,%d, ring %u\n", pumped, p0, mouse.packets,
+						r0, mouse.resyncs, mouse.x, mouse.y, i8042_mouse_pending());
+				}
 				dirty = true;
 				ksnprintf(key_note, sizeof(key_note), "key 0x%02x",
 					  (unsigned)last_scancode);
