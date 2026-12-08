@@ -31,6 +31,7 @@
 #define CMD_READ_PIO  0x20
 #define CMD_WRITE_PIO 0x30
 #define CMD_IDENTIFY  0xEC
+#define CMD_FLUSH     0xE7
 
 /* Every wait in this file is a budget of port reads, never a clock: it cannot hang the machine,
  * and on a slow machine it is generous. A million reads is well under a second on any PC this
@@ -155,6 +156,11 @@ static bool pio_read(struct block_dev *d, uint64_t lba, unsigned count, void *ds
 	const struct ata_ports *p = s->p;
 	if (!p || count == 0 || count > 255 || lba > 0x0FFFFFFFULL)
 		return false;
+	/* The drive may still be finishing the last command - a write it was handed a moment ago -
+	 * and a drive with BSY set drops whatever is written to its command register. The delay
+	 * below is the select settling time, not a wait: the wait is the poll. */
+	if (wait_idle(p, s->io))
+		return false;
 	p->outb(s->io + REG_DRIVE, (uint8_t)(0xE0 | (s->slave ? 0x10 : 0x00) |
 					     (uint8_t)((lba >> 24) & 0x0F)));
 	settle(p, s->io);
@@ -185,6 +191,8 @@ static bool pio_write(struct block_dev *d, uint64_t lba, unsigned count, const v
 	const struct ata_ports *p = s->p;
 	if (!p || count == 0 || count > 255 || lba > 0x0FFFFFFFULL)
 		return false;
+	if (wait_idle(p, s->io))
+		return false;
 	p->outb(s->io + REG_DRIVE, (uint8_t)(0xE0 | (s->slave ? 0x10 : 0x00) |
 					     (uint8_t)((lba >> 24) & 0x0F)));
 	settle(p, s->io);
@@ -205,6 +213,15 @@ static bool pio_write(struct block_dev *d, uint64_t lba, unsigned count, const v
 		if (sec + 1 < count && wait_idle(p, s->io))
 			return false;
 	}
+	/* The last sector's data is in the drive's hands, not on the disk. A write is not done until
+	 * the drive says it is, and the drive's own cache has to be flushed before the data survives
+	 * a power cut: handing the bytes over and returning is how a volume ends up with a directory
+	 * entry the drive never wrote. Both waits are the same budget as every other wait here. */
+	if (wait_idle(p, s->io))
+		return false;
+	p->outb(s->io + REG_COMMAND, CMD_FLUSH);
+	if (wait_idle(p, s->io))
+		return false;
 	return true;
 }
 

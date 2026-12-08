@@ -31,6 +31,15 @@ struct fake_bus {
 	struct fake_drive drv[2];   /* master, slave */
 	uint8_t status;
 	uint8_t error;
+	/* A drive that takes its time: BSY stays set for this many status polls after a write
+	 * finishes and after a flush, and a command written while it is busy is dropped, which is
+	 * what the real thing does. Both counters are what the checks below are about. */
+	unsigned busy_left;
+	unsigned busy_after_write;
+	unsigned busy_after_flush;
+	unsigned cmd_while_busy;
+	unsigned flushes;
+	bool err_on_flush;
 };
 
 static struct fake_bus bus[2];
@@ -104,6 +113,10 @@ static uint8_t f_inb(uint16_t port)
 		if (reg == 7) {
 			if (d->stuck)
 				return 0x80;    /* BSY, forever */
+			if (bus[b].busy_left) {
+				bus[b].busy_left--;
+				return (uint8_t)(bus[b].status | 0x80);
+			}
 			return bus[b].status;
 		}
 		if (reg == 4)
@@ -165,6 +178,24 @@ static void f_outb(uint16_t port, uint8_t v)
 	case 4: lba1 = v; break;
 	case 5: lba2 = v; break;
 	case 7: {
+		if (bus[b].busy_left) {
+			/* a drive with BSY set is not listening: the command is lost, and the
+			 * counter is what catches a driver that sends one anyway */
+			bus[b].cmd_while_busy++;
+			return;
+		}
+		if (v == 0xE7) {
+			writing = false;
+			if (bus[b].err_on_flush) {
+				bus[b].status = 0x41;           /* DRDY | ERR */
+				bus[b].error = 0x04;            /* abort */
+				return;
+			}
+			bus[b].flushes++;
+			bus[b].status = 0x40;                   /* DRDY */
+			bus[b].busy_left = bus[b].busy_after_flush;
+			return;
+		}
 		if (v == 0xEC) {
 			if (!d->present) {
 				bus[b].status = 0;
@@ -218,8 +249,10 @@ static void f_outw(uint16_t port, uint16_t v)
 		memcpy(d->data + cur_lba * BLK_SECTOR, write_buf, BLK_SECTOR);
 		left--;
 		cur_lba++;
-		if (left == 0)
+		if (left == 0) {
 			bus[b].status &= (uint8_t)~0x08u;
+			bus[b].busy_left = bus[b].busy_after_write;
+		}
 	}
 }
 
@@ -280,6 +313,29 @@ int main(void)
 		out[i] = (uint8_t)(0xA0u + i);
 	CHECK(hd && blk_write(hd, 7, 1, out));
 	CHECK(memcmp(bus[0].drv[0].data + 7 * BLK_SECTOR, out, BLK_SECTOR) == 0);
+
+	/* A drive that is still busy finishing a write, and that wants a flush before it calls the
+	 * write done. A command sent while BSY is set is a command the drive drops, so a driver that
+	 * does not wait loses the next read - which is exactly "the volume would not read the
+	 * directory sector back" on a booted volume. */
+	bus[0].busy_after_write = 4;
+	bus[0].busy_after_flush = 2;
+	unsigned flushes_before = bus[0].flushes;
+	for (unsigned i = 0; i < BLK_SECTOR; i++)
+		out[i] = (uint8_t)(0x10u + i);
+	CHECK(hd && blk_write(hd, 4, 1, out));
+	CHECK(bus[0].cmd_while_busy == 0);
+	CHECK(bus[0].flushes == flushes_before + 1);
+	CHECK(memcmp(bus[0].drv[0].data + 4 * BLK_SECTOR, out, BLK_SECTOR) == 0);
+	CHECK(hd && blk_read(hd, 4, 1, buf) && memcmp(buf, out, BLK_SECTOR) == 0);
+
+	/* a flush the drive refuses is a write that failed, not one that landed: the caller has to
+	 * be able to say "the volume would not take it" */
+	bus[0].err_on_flush = true;
+	CHECK(hd && !blk_write(hd, 5, 1, out));
+	bus[0].err_on_flush = false;
+	bus[0].busy_after_write = 0;
+	bus[0].busy_after_flush = 0;
 
 	/* off the end is refused by the seam before any port is touched */
 	CHECK(hd && !blk_read(hd, NSEC, 1, buf));
