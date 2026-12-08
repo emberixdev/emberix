@@ -1,3 +1,61 @@
+# HANDOFF: 0.6.0-m1 (cut): the taskbar
+
+STATE: cut on 8 December 2026 from `wip/0.6.0`. `make all` green; `make test` green - 72 sections,
+0 failed, all host tests passed, all Lua tests passed. Booted here: the BIOS image, 800x600, QEMU
+6.2 under TCG, which is the same rig as every frame in the worklog. `make test-qemu` does not run in
+this sandbox (qemu not on PATH: exit 126; no OVMF, so the UEFI path was skipped), so the boot
+evidence is the BIOS boot whose output is pasted below, not that gate.
+
+DONE and booted: the bar is a table (dock, thickness, locked) that the parts, the hit tests and the
+drawing all read from; four docks with the start button, the task buttons, the tray and the clock
+following the edge, the clock turned bottom-to-top on a side dock; a thickness floor of one row of
+the target's bar and a ceiling of half the screen; a lock toggle and an inner-edge drag, both
+refused when locked; `wm_work_area()` with every caller converted, so a maximized window's client
+area ends at the bar's inner edge at every dock; the bar's own right-click menu with Lock the
+Taskbar, ticked against the live state, opening away from the edge the bar is on; menus painted as
+a panel with a border, padding, a gradient selection and a shadow, from the theme's own menu
+entries.
+
+HOST-TESTED, NOT FRAME-PROVEN: the lock toggle's gestures and the drag-resize. The pointer does not
+reach the guest in this harness, so no frame can show a drag - test_gui drives the same mouse entry
+point the desktop uses, 414 checks. The desktop's own right-click menu is the same painter as the
+bar's, but it needs a right-click and has no frame of its own; only the bar's menu was shot.
+
+The shipped image's own output, typed at the prompt and pasted from four boots:
+
+    hearth> taskbar
+    Taskbar: docked bottom, 29 px thick, locked
+    hearth> taskbar height 40
+    Taskbar is 40 px thick
+    hearth> taskbar
+    Taskbar: docked bottom, 40 px thick, locked
+    hearth> taskbar lock on
+    Taskbar is locked
+    hearth> taskbar lock off
+    Taskbar is unlocked
+    hearth> taskbar
+    Taskbar: docked bottom, 29 px thick, unlocked
+    hearth> max
+    window 1 is maximized
+    hearth> taskbar dock left
+    Taskbar is docked left
+    hearth> taskbar
+    Taskbar: docked left, 29 px thick, locked
+    hearth> taskbar dock top
+    Taskbar is docked top
+    hearth> taskbar
+    Taskbar: docked top, 29 px thick, locked
+    hearth> taskbar dock right
+    Taskbar is docked right
+    hearth> taskbar
+    Taskbar: docked right, 29 px thick, locked
+    hearth> taskbar menu
+    Taskbar menu is open at the bar, ticked
+
+Known and left alone: the clock's last pixel can sit one pixel off centre at some thicknesses; the
+error is bounded at a pixel and the line box is not to be touched (see the worklog). The space-bug
+correction and the content-rect correction are kept in the worklog rather than tidied out.
+
 # HANDOFF: 0.5.27-m5 (cut): the Win32 port, steps 1 to 4, and the mark on the wallpaper
 Build is final. make all + make test green: 69 suites, 0 failed, test_exe 102 checks. Image 1,048,576 B (1 MiB),
 kernel 893,596 B (+ a 128 KiB R/W/X arena in bss, which is not in the binary). Host-tested only; nothing here has booted.

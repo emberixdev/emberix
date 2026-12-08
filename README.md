@@ -44,10 +44,11 @@ carried selector `0x28` (RPL 0) instead of `0x2B`; `0.4.3-m4` fixes that. Boot w
 out the ring 3 entry and `make fallback` leaves out both the ring 3 entry and the scheduler
 self-test, so a failure can be bisected.
 
-The builds known to have booted are `0.3.0-m3`, `0.4.0-m4`, `0.4.1-m4`, `0.4.2-m4`, `0.4.5-m4`
-and `0.5.7-m5`, which is the last of them: the user booted it and reported the desktop up, with
-the mouse not working. Everything after `0.5.7-m5`, including `0.5.26-m5` and `0.5.27-m5`, is
-host-tested only.
+The builds known to have booted are `0.3.0-m3`, `0.4.0-m4`, `0.4.1-m4`, `0.4.2-m4`, `0.4.5-m4`,
+`0.5.7-m5` - the last one the user booted himself, who reported the desktop up with the mouse not
+working - and `0.6.0-m1`, which booted here under QEMU 6.2 with TCG and ran the taskbar commands
+pasted in `docs/STATUS.md`. Everything else, including `0.5.26-m5` and `0.5.27-m5`, is host-tested
+only.
 
 ## Build and run
 
