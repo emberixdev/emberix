@@ -450,6 +450,11 @@ static void check_ring3(struct smoke_report *r)
 		enum smoke_state st = smoke_ring3_verdict(&f, job[j].want_fault, job[j].path, detail,
 							  sizeof(detail));
 		add(r, job[j].name, st, "%s", detail);
+		/* Read, not asserted in a sentence: a program that took the console and then died
+		 * must not still own the screen. */
+		if (job[j].want_fault && sparkgui_console_owned())
+			add(r, "console", SMOKE_FAIL, "the program faulted while it owned the console "
+			    "and the screen is still claimed: a dead program kept it");
 	}
 #endif
 }
@@ -565,6 +570,14 @@ static void check_kill(struct smoke_report *r)
 	else if (faulted || code != CUP_KILLED)
 		add(r, "kill", SMOKE_FAIL, "the Cup ended as exit %d (faulted %d), not as a kill",
 		    code, (int)faulted);
+	else if (sparkgui_console_owned())
+		/* The line below has always claimed the console came back and never checked it: a
+		 * killed Cup that kept the screen passed this test. The screen is the one thing a
+		 * dead program must never keep, so it is read here rather than asserted in a
+		 * message. */
+		add(r, "kill", SMOKE_FAIL,
+		    "the Cup was killed and the console is still claimed: the screen was left to a "
+		    "program that is gone");
 	else
 		add(r, "kill", SMOKE_PASS,
 		    "a Cup that would not stop was killed on request in %u frames, its windows and "

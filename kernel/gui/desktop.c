@@ -573,7 +573,11 @@ static void launch_console_shell(void)
 		log_line(note);
 		return;
 	}
-	log_line("Console shell: /Apps/shell.exe started in its own Cup; the screen is a program's\n");
+	/* The screen is not claimed here. Starting a program is not the same as that program taking
+	 * the screen: the line that says the screen is a program's belongs to the moment the program
+	 * answers gui.console, and the line that gives it back belongs to the moment its Cup ends.
+	 * This one says only what happened. */
+	log_line("Console shell: /Apps/shell.exe started in its own Cup\n");
 }
 
 void desktop_run(void)

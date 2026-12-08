@@ -250,6 +250,9 @@ static int64_t sg_console(uint32_t owner, int64_t cols, int64_t rows, const char
 		console_paint(con.header);       /* band above the grid, both from the console's state */
 	else
 		console_clear();
+	/* The claim is made here, by the call that takes the screen, and not by the launcher: a
+	 * program that starts and never asks for a console has not taken anything. */
+	kprintf("Console: Cup %u answered gui.console; the screen is a program's\n", owner);
 	return 1;
 }
 
@@ -280,6 +283,10 @@ static bool sg_console_release(int64_t h)
 {
 	if (!con.owned || h != 1)
 		return false;
+	/* Given back by the program itself. The same line is printed when the Cup ends without
+	 * asking, in sparkgui_console_drop: a screen is never left claimed by a program that is
+	 * gone, failed or not. */
+	kprintf("Console: Cup %u gave the screen back; it is the desktop's again\n", con.owner);
 	con.owned = false;
 	con.owner = 0;
 	con.head = con.tail = 0;
@@ -326,6 +333,9 @@ void sparkgui_console_force_release(void)
 void sparkgui_console_drop(uint32_t owner)
 {
 	if (con.owned && con.owner == owner) {
+		/* A Cup that ends - exited, faulted or killed - gives the screen back here, whether or
+		 * not it ever asked to. A program that is gone must not leave the screen claimed. */
+		kprintf("Console: Cup %u ended; the screen is the desktop's again\n", owner);
 		con.owned = false;
 		con.owner = 0;
 		con.head = con.tail = 0;

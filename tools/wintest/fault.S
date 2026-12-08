@@ -13,6 +13,14 @@ iat:	.space 192
 	.globl _start
 _start:
 	sub	$0x28, %rsp
+	/* Take the screen first, then fault: the screen is the one thing a dead program must
+	 * never keep, and a teardown that stopped giving it back has to fail a check. */
+	mov	$57, %eax		/* gui.console(0, 0, NULL, 0) */
+	xor	%edi, %edi
+	xor	%esi, %esi
+	xor	%edx, %edx
+	xor	%r10d, %r10d
+	syscall
 	mov	$TARGET, %eax
 	movq	$0x41, (%rax)
 	mov	$99, %ecx
