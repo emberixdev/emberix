@@ -630,6 +630,8 @@ void desktop_run(void)
 	bool con_screen = false;         /* whether the console program currently owns the screen */
 	char key_note[32];
 	key_note[0] = '\0';
+	char mods_note[32];
+	mods_note[0] = '\0';
 	for (;;) {
 		passes++;
 		bool dirty = false;
@@ -650,8 +652,9 @@ void desktop_run(void)
 					unsigned pumped = mouse_pump(&mouse, mport, 64);
 					(void)pointer_apply(&mouse);
 					kprintf("ps2probe: pump %u, packets %u -> %u, resyncs %u -> %u, "
-						"pointer %d,%d, ring %u\n", pumped, p0, mouse.packets,
-						r0, mouse.resyncs, mouse.x, mouse.y, i8042_mouse_pending());
+						"pointer %d,%d, ring %u; mods alt %d shift %d ctrl %d\n", pumped,
+						p0, mouse.packets, r0, mouse.resyncs, mouse.x, mouse.y,
+						i8042_mouse_pending(), keys.alt, keys.shift, keys.ctrl);
 				}
 				dirty = true;
 				ksnprintf(key_note, sizeof(key_note), "key 0x%02x",
@@ -667,6 +670,21 @@ void desktop_run(void)
 				return;
 			if (!got)
 				break;
+		}
+		/* The modifier line follows the modifiers, not the last key that arrived. It used to be
+		 * written only when a key came in, so a released Alt left the panel saying "alt" until
+		 * the next keystroke - and Alt-Tab, which presses and releases Alt around a key, left it
+		 * showing every time. */
+		{
+			char now_mods[32];
+			ksnprintf(now_mods, sizeof(now_mods), "%s%s%s%s", keys.shift ? "shift " : "",
+				  keys.ctrl ? "ctrl " : "", keys.alt ? "alt " : "",
+				  keys.caps ? "caps" : "");
+			if (strcmp(now_mods, mods_note) != 0) {
+				ksnprintf(mods_note, sizeof(mods_note), "%s", now_mods);
+				wm_set_mods(mods_note);
+				dirty = true;
+			}
 		}
 		if (abs_mode) {
 			/* The absolute pointer: the host says where the cursor is. The relative stream
