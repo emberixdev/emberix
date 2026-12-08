@@ -611,6 +611,20 @@ void wm_content_rect(const struct wm_window *w, int *x, int *y, int *cw, int *ch
 {
 	if (!w)
 		return;
+	/* A chromeless window has no title bar and no border to inset from: its content is the whole
+	 * rect. Insetting it anyway left a menu painting into a smaller box than its own window, with
+	 * the window's background showing below the rows. */
+	if (w->chromeless) {
+		if (x)
+			*x = w->x;
+		if (y)
+			*y = w->y;
+		if (cw)
+			*cw = w->w;
+		if (ch)
+			*ch = w->h;
+		return;
+	}
 	if (x)
 		*x = w->x + WM_BORDER + WM_PAD;
 	if (y)
