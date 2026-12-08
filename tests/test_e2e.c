@@ -212,6 +212,15 @@ int main(void)
 	CHECK(!startmenu_active());
 	/* the click above may have run a row, so the count only ever grows */
 	CHECK(wm_count() >= base + 1);
+	/* Whatever those rows opened is closed here. The sections below then assert against a
+	 * desktop they set up rather than one this section left behind - a leftover game window
+	 * held the focus through the menu checks and made them fail for the wrong reason. */
+	while (wm_count() > base) {
+		int extra = wm_at(wm_count() - 1)->id;
+		wm_close(extra);
+		apps_window_closed(extra);
+	}
+	CHECK(wm_count() == base);
 
 	/* ---------- the pointer drags the window on top by its title bar ---------- */
 	struct wm_window *top = wm_at(wm_count() - 1);
