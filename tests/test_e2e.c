@@ -12,6 +12,10 @@
  * the same decoders and the same dispatch the desktop loop calls, and then checks what a person
  * would see: which window has the focus, where it is, whether it is still there, what the theme
  * is, whether a menu is open, and what the shell window says.
+ *
+ * The rule for adding to this file: every section declares itself with section(), main's last line
+ * asserts that as many sections were entered as section_names[] declares, and a block that does not
+ * declare itself is not covered - the count cannot miss what it was never told about.
  */
 #include <stdio.h>
 #include <string.h>
