@@ -272,23 +272,26 @@ struct wm_window *wm_open(const char *title, int x, int y, int w, int h, uint32_
 	if (h < WM_TITLE_H + WM_LINE_H + 2 * WM_PAD + 2 * WM_BORDER)
 		h = WM_TITLE_H + WM_LINE_H + 2 * WM_PAD + 2 * WM_BORDER;
 	/* the work area is the screen without the sidebar, so a new window never opens under it */
-	int work_w = screen_w - (wm_sidebar_width() ? WM_SIDEBAR_W + 8 : 0);
+	int ax = 0, ay = 0, aw = 0, ah = 0;
+	wm_work_area(&ax, &ay, &aw, &ah);
+	int work_w = aw - (wm_sidebar_width() ? WM_SIDEBAR_W + 8 : 0);
 	if (work_w < 160)
-		work_w = screen_w;
+		work_w = aw;
 	if (w > work_w)
 		w = work_w;
-	if (h > screen_h - WM_TOP_BAR - WM_STATUS_H)
-		h = screen_h - WM_TOP_BAR - WM_STATUS_H;
+	int top = ay + WM_TOP_BAR;
+	if (h > ah - WM_TOP_BAR)
+		h = ah - WM_TOP_BAR;
 
 	/* a window that would leave the work area is pulled back inside it */
-	if (x < 0)
-		x = 0;
-	if (y < WM_TOP_BAR)
-		y = WM_TOP_BAR;
+	if (x < ax)
+		x = ax;
+	if (y < top)
+		y = top;
 	if (x + w > work_w)
-		x = work_w - w > 0 ? work_w - w : 0;
-	if (y + h > screen_h - WM_STATUS_H)
-		y = screen_h - WM_STATUS_H - h > WM_TOP_BAR ? screen_h - WM_STATUS_H - h : WM_TOP_BAR;
+		x = work_w - w > ax ? work_w - w : ax;
+	if (y + h > ay + ah)
+		y = ay + ah - h > top ? ay + ah - h : top;
 
 	struct wm_window *win = &windows[count];
 	memset(win, 0, sizeof(*win));
@@ -431,10 +434,12 @@ void wm_toggle_maximize(struct wm_window *w)
 		w->ry = w->y;
 		w->rw = w->w;
 		w->rh = w->h;
-		w->x = 0;
-		w->y = 0;
-		w->w = screen_w;
-		w->h = screen_h - tb_h;
+		int ax = 0, ay = 0, aw = 0, ah = 0;
+		wm_work_area(&ax, &ay, &aw, &ah);
+		w->x = ax;
+		w->y = ay;
+		w->w = aw;
+		w->h = ah;
 		w->maximized = true;
 	} else {
 		/* a window whose saved rectangle is nonsense (never set, or the screen shrank) goes
@@ -1709,11 +1714,15 @@ static int draw_wrapped(struct surface *s, const struct font_ui *f, int x, int y
 static void draw_sidebar(struct surface *s, const struct gui_theme *t)
 {
 	int w = wm_sidebar_width();
-	int body = s->h - tb_h;
+	int ax = 0, ay = 0, aw = 0, ah = 0;
+	wm_work_area(&ax, &ay, &aw, &ah);
+	(void)ax;
+	(void)aw;
+	int body = ah;
 	if (!w || body < 200 || s->w < w + 200)
 		return;
 	int x = s->w - w - 8;
-	int y = 8;
+	int y = ay + 8;
 	int h = body - 16;
 	int r = 10;
 	gui_shadow_full(s, x, y, w, h, r, 3, 80);
@@ -2283,9 +2292,49 @@ void wm_taskbar_rect(int *x, int *y, int *w, int *h)
 	if (h) *h = bh;
 }
 
+/* The desktop's own area: the screen with the bar's rectangle taken out of it, whichever edge
+ * the bar is on. Everything that lays out a window or paints the desktop asks this rather than
+ * subtracting a height, so a bar on a side cannot leave a window underneath it. */
+void wm_work_area(int *x, int *y, int *w, int *h)
+{
+	int bx = 0, by = 0, bw = 0, bh = 0;
+	tb_rect(screen_w, screen_h, &bx, &by, &bw, &bh);
+	int wx = 0, wy = 0, ww = screen_w, wh = screen_h;
+	if (bw == screen_w) {                  /* a horizontal bar: on the top or the bottom edge */
+		if (by == 0)
+			wy = bh;
+		wh -= bh;
+	} else if (bh == screen_h) {           /* a vertical bar: on the left or the right edge */
+		if (bx == 0)
+			wx = bw;
+		ww -= bw;
+	}
+	if (x) *x = wx;
+	if (y) *y = wy;
+	if (w) *w = ww;
+	if (h) *h = wh;
+}
+
 int wm_taskbar_dock(void)
 {
 	return (int)tb.dock;
+}
+
+/* A maximized window is as big as the work area, so moving the bar or changing its thickness
+ * has to put it back: otherwise a maximized window keeps the size it had for the old edge. */
+void wm_taskbar_reflow(void)
+{
+	int ax = 0, ay = 0, aw = 0, ah = 0;
+	wm_work_area(&ax, &ay, &aw, &ah);
+	for (unsigned i = 0; i < count; i++) {
+		struct wm_window *w = &windows[i];
+		if (!w->used || w->overlay || !w->maximized)
+			continue;
+		w->x = ax;
+		w->y = ay;
+		w->w = aw;
+		w->h = ah;
+	}
 }
 
 void wm_taskbar_set_dock(int dock)
@@ -2293,6 +2342,7 @@ void wm_taskbar_set_dock(int dock)
 	if (dock < TB_DOCK_BOTTOM || dock > TB_DOCK_RIGHT)
 		return;
 	tb.dock = (unsigned)dock;
+	wm_taskbar_reflow();
 }
 
 bool wm_taskbar_locked(void)
@@ -2321,6 +2371,8 @@ void wm_taskbar_set_thickness(int px)
 	if (px > ceil)
 		px = ceil;
 	tb.thickness = px;
+	tb_h = px;
+	wm_taskbar_reflow();
 }
 
 bool wm_task_button_rect(unsigned i, int *x, int *w)
@@ -2463,8 +2515,14 @@ void wm_mouse_move(int x, int y)
 		nx = screen_w - 40;
 	if (ny < 0)
 		ny = 0;
-	if (ny > screen_h - tb_h - WM_TITLE_H)
-		ny = screen_h - tb_h - WM_TITLE_H;
+	int dax = 0, day = 0, daw = 0, dah = 0;
+	wm_work_area(&dax, &day, &daw, &dah);
+	(void)dax;
+	(void)daw;
+	if (ny < day)
+		ny = day;
+	if (ny > day + dah - WM_TITLE_H)
+		ny = day + dah - WM_TITLE_H;
 	w->x = nx;
 	w->y = ny;
 }
@@ -2656,7 +2714,12 @@ static uint32_t surface_pixel(const struct surface *s, int x, int y)
 bool wm_desktop_mark_rect(int screen_w_, int screen_h_, int *x, int *y, int *size)
 {
 	int work_w = screen_w_ - (screen_w_ >= WM_SIDEBAR_MIN_SCREEN ? WM_SIDEBAR_W + 8 : 0);
-	int work_h = screen_h_ - tb_h;
+	int mbx = 0, mby = 0, mbw = 0, mbh = 0;
+	tb_rect(screen_w_, screen_h_, &mbx, &mby, &mbw, &mbh);
+	(void)mbx;
+	(void)mby;
+	(void)mbw;
+	int work_h = screen_h_ - mbh;
 	if (work_w < 240 || work_h < 240)
 		return false;                 /* a small screen keeps its wallpaper plain */
 	int s = (work_w < work_h ? work_w : work_h) / 4;
@@ -2714,9 +2777,11 @@ void wm_render(struct surface *screen)
 	tb.thickness = tb_h;
 	const struct gui_theme *t = theme_current();
 	gui_fill(screen, t->desktop);
-	int body_h = screen->h - tb_h;
+	int wax = 0, way = 0, waw = 0, wah = 0;
+	wm_work_area(&wax, &way, &waw, &wah);
+	int body_h = wah;
 	if (wallpaper && body_h > 0)
-		gui_blit_stretch(screen, wallpaper, 0, 0, screen->w, body_h);
+		gui_blit_stretch(screen, wallpaper, wax, way, waw, body_h);
 	draw_desktop_mark(screen);
 	/* The version label over the desktop's bottom right corner, the way an old game's frame
 	 * counter sat there: the mark, then the public version in the bitmap face, all caps, with a
@@ -2731,7 +2796,11 @@ void wm_render(struct surface *screen)
 		if (wm_sidebar_width() > 0)
 			right -= wm_sidebar_width() + 8;
 		int lx = right - lw;
-		int ly = screen->h - tb_h - lh - 12;
+		int sax = 0, say = 0, saw = 0, sah = 0;
+		wm_work_area(&sax, &say, &saw, &sah);
+		(void)sax;
+		(void)saw;
+		int ly = say + sah - lh - 12;
 		mark_draw(screen, lx - 22, ly + (lh - 16) / 2, 16, &mark_ink_dark);
 		mark_label(screen, lx, ly, scale, label, 0xFFFFFFu, 0x101820u);
 	}

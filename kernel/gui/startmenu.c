@@ -230,8 +230,10 @@ void contextmenu_open(int x, int y)
 	 * drawn - which is how "About Emberix" and "Close menu" went missing. */
 	/* a menu has no title bar: its height is its rows, the pane margin and the footer */
 	int h = CTX_ROW * CTX_COUNT + 8 + WM_MENU_FOOT;
-	if (y + h > wm_screen_height() - WM_TASKBAR_H)
-		y = wm_screen_height() - WM_TASKBAR_H - h - 2;
+	int wax = 0, way = 0, waw = 0, wah = 0;
+	wm_work_area(&wax, &way, &waw, &wah);
+	if (y + h > way + wah)
+		y = way + wah - h - 2;
 	if (y < 2)
 		y = 2;
 	if (x + CTX_W > wm_screen_width())
@@ -244,7 +246,7 @@ void contextmenu_open(int x, int y)
 	int mx = 0, my = 0, mw = 0, mh = 0;
 	wm_content_rect(w, &mx, &my, &mw, &mh);
 	while ((unsigned)((mh - WM_PAD) / CTX_ROW) < CTX_COUNT &&
-	       w->y + w->h + CTX_ROW <= wm_screen_height() - WM_TASKBAR_H) {
+	       w->y + w->h + CTX_ROW <= way + wah) {
 		w->h += CTX_ROW;
 		w->ah = w->h;
 		wm_content_rect(w, &mx, &my, &mw, &mh);

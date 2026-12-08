@@ -196,9 +196,11 @@ int main(void)
 	CHECK(wm_visible_rows(a) == (80 - WM_TITLE_H - 2 * WM_PAD - 2 * WM_BORDER) / WM_LINE_H);
 
 	/* a window is never left hanging off the screen */
+	int wax = 0, way = 0, waw = 0, wah = 0;
+	wm_work_area(&wax, &way, &waw, &wah);
 	struct wm_window *off = wm_open("edge", W - 5, H - 5, 100, 80, 0, false);
 	CHECK(off->x + off->w <= W);
-	CHECK(off->y + off->h <= H - WM_STATUS_H);
+	CHECK(off->y + off->h <= way + wah);
 	CHECK(off->y >= WM_TOP_BAR);
 	wm_close(off->id);
 	struct wm_window *neg = wm_open("negative", -50, -50, 100, 80, 0, false);

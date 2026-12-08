@@ -90,6 +90,9 @@ static const struct shell_cmd commands[] = {
 	{ "focus", "<n>", "focus a window by its number" },
 	{ "close", "<n>", "close a window by its number" },
 	{ "theme", "[name]", "show or switch the theme; `theme` alone lists them" },
+	{ "taskbar", "[dock <edge>|lock <on|off>|height <px>]",
+	  "where the bar is docked, how thick it is, and whether it can be moved" },
+	{ "max", "[n]", "maximize a window, or restore it; no number means the focused one" },
 	{ "glass", "[on|off]", "the Aero frame: the wallpaper blurred behind each window" },
 	{ "anim", "[on|off]", "window open and close animations" },
 	{ "icons", "", "the shared icon file and how many icons it gave" },
@@ -152,6 +155,16 @@ static const struct shell_cmd *cmd_unique_prefix(const char *prefix)
 		only = &commands[i];
 	}
 	return only;
+}
+
+static const char *dock_name(int dock)
+{
+	switch (dock) {
+	case WM_TASKBAR_TOP: return "top";
+	case WM_TASKBAR_LEFT: return "left";
+	case WM_TASKBAR_RIGHT: return "right";
+	default: return "bottom";
+	}
 }
 
 static int parse_uint(const char *s)
@@ -2254,6 +2267,51 @@ static void exec_one(const char *line)
 			outf("Theme is now %s", theme_current()->name);
 		} else {
 			outf("theme: no such theme. Try one of: %s", theme_names());
+		}
+	} else if (!strcmp(cmd, "taskbar")) {
+		if (argc < 2) {
+			outf("Taskbar: docked %s, %d px thick, %s",
+			     dock_name(wm_taskbar_dock()), wm_taskbar_thickness(),
+			     wm_taskbar_locked() ? "locked" : "unlocked");
+		} else if (!strcmp(arg[1], "dock") && argc >= 3) {
+			int d = -1;
+			if (!strcmp(arg[2], "bottom")) d = WM_TASKBAR_BOTTOM;
+			else if (!strcmp(arg[2], "top")) d = WM_TASKBAR_TOP;
+			else if (!strcmp(arg[2], "left")) d = WM_TASKBAR_LEFT;
+			else if (!strcmp(arg[2], "right")) d = WM_TASKBAR_RIGHT;
+			if (d < 0) {
+				problem("taskbar: dock wants bottom, top, left or right.");
+			} else {
+				wm_taskbar_set_dock(d);
+				outf("Taskbar is docked %s", dock_name(d));
+			}
+		} else if (!strcmp(arg[1], "lock") && argc >= 3) {
+			if (!strcmp(arg[2], "on") || !strcmp(arg[2], "off")) {
+				wm_taskbar_set_locked(!strcmp(arg[2], "on"));
+				outf("Taskbar is %s", wm_taskbar_locked() ? "locked" : "unlocked");
+			} else {
+				problem("taskbar: lock wants on or off.");
+			}
+		} else if (!strcmp(arg[1], "height") && argc >= 3) {
+			int was = wm_taskbar_thickness();
+			wm_taskbar_set_thickness((int)parse_uint(arg[2]));
+			if (wm_taskbar_thickness() == was)
+				outf("Taskbar is %d px; the floor is one row of the target's bar and the "
+				     "ceiling is half the screen", was);
+			else
+				outf("Taskbar is %d px thick", wm_taskbar_thickness());
+		} else {
+			problem("taskbar: say 'taskbar', 'taskbar dock <edge>', 'taskbar lock <on|off>' "
+				"or 'taskbar height <px>'.");
+		}
+	} else if (!strcmp(cmd, "max")) {
+		int id = arg[1][0] ? parse_uint(arg[1]) : 0;
+		struct wm_window *w = id > 0 ? wm_find(id) : win();
+		if (w) {
+			wm_toggle_maximize(w);
+			outf("window %d is %s", w->id, w->maximized ? "maximized" : "restored");
+		} else {
+			problem("max: no such window.");
 		}
 	} else if (!strcmp(cmd, "glass")) {
 		if (argc < 2) {

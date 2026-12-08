@@ -143,7 +143,9 @@ int main(void)
 		for (unsigned z = 0; z < wm_count(); z++) {
 			struct wm_window *w = wm_at(z);
 			CHECK(w->x >= 0 && w->x + w->w <= rw);
-			CHECK(w->y >= 0 && w->y + w->h <= rh - WM_TASKBAR_H);
+			int wax = 0, way = 0, waw = 0, wah = 0;
+			wm_work_area(&wax, &way, &waw, &wah);
+			CHECK(w->y >= way && w->y + w->h <= way + wah);
 			CHECK(wm_content_cols(w) <= WM_MAX_COLS);
 			CHECK(wm_visible_rows(w) <= WM_MAX_LINES);
 			fill_window_text(w, longline);

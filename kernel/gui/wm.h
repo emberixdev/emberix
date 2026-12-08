@@ -103,12 +103,17 @@ enum {
 	WM_TASKBAR_RIGHT = 3
 };
 void wm_taskbar_rect(int *x, int *y, int *w, int *h);
+/* The desktop with the bar's rectangle taken out of it. Windows, the wallpaper, the sidebar and
+ * the status line all lay out against this, so a docked bar never has anything drawn under it. */
+void wm_work_area(int *x, int *y, int *w, int *h);
 int wm_taskbar_dock(void);
 void wm_taskbar_set_dock(int dock);
 bool wm_taskbar_locked(void);
 void wm_taskbar_set_locked(bool locked);
 int wm_taskbar_thickness(void);
 void wm_taskbar_set_thickness(int px);
+/* put every maximized window back to the work area, after the bar moved or changed thickness */
+void wm_taskbar_reflow(void);
 
 /* The notification area. Any program can put an icon in the tray and take it out again; the tray is
  * laid out from what it holds, so adding one widens it and removing one closes the gap rather than
