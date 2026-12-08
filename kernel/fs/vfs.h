@@ -73,6 +73,10 @@ size_t vfs_size(int i);
 size_t vfs_read(int i, size_t off, void *dst, size_t len);
 size_t vfs_write(int i, size_t off, const void *src, size_t len);
 int vfs_create(int dir, const char *name);
+
+/* Why the last create, write or remove was refused, in words a caller can print; empty when the
+ * last call did what it was asked. */
+const char *vfs_error(void);
 /* A child by name, or -1. */
 int vfs_child(int dir, const char *name);
 /* A directory that always exists, created on demand. */

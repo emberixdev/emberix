@@ -8,9 +8,11 @@
  * directory in the tree too, and that the bytes a caller reads are the bytes on the volume.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "harness.h"
 #include "../kernel/fs/vfs.h"
+#include "../kernel/fs/fat.h"
 #include "../kernel/block/block.h"
 
 static FILE *img;
@@ -36,6 +38,26 @@ static struct block_dev hd = { .name = "hd1", .sectors = 2880, .writable = false
 			       .read = mem_read, .write = mem_write };
 static struct block_dev blank = { .name = "hd2", .sectors = 2880, .writable = false,
 				  .read = mem_read, .write = mem_write };
+
+/* A volume in memory, so a test can write to one without touching tests/images. */
+static uint8_t *ramimg;
+
+static bool ram_read(struct block_dev *d, uint64_t lba, unsigned count, void *dst)
+{
+	(void)d;
+	memcpy(dst, ramimg + lba * BLK_SECTOR, (size_t)count * BLK_SECTOR);
+	return true;
+}
+
+static bool ram_write(struct block_dev *d, uint64_t lba, unsigned count, const void *src)
+{
+	(void)d;
+	memcpy(ramimg + lba * BLK_SECTOR, src, (size_t)count * BLK_SECTOR);
+	return true;
+}
+
+static struct block_dev rwdev = { .name = "hd3", .sectors = 2880, .writable = true,
+				  .read = ram_read, .write = ram_write };
 
 /* Read a whole file the way a caller would: a slice at a time, by offset. */
 static uint32_t hash_via_tree(int node)
@@ -121,6 +143,106 @@ int main(void)
 	CHECK(vfs_size(file) == 22);
 	CHECK(hash_via_tree(file) == 0x3c6e3c31u);
 
+	/* ---- writing through the tree lands on the volume ----
+	 *
+	 * The tree is what the shell calls, so a file made here has to be a directory entry on the
+	 * disk and not a node in memory: every check below reads the volume back with the FAT
+	 * reader, and the image is left on disk for fsck.fat to judge.
+	 */
+	{
+		static uint8_t *ram;
+		size_t bytes = 2880 * BLK_SECTOR;
+		struct fat_fs vfs2;
+		struct fat_dirent e;
+		static uint8_t got[64];
+
+		ram = malloc(bytes);
+		ramimg = ram;
+		FILE *f = fopen("tests/images/fat12-floppy.img", "rb");
+		CHECK(f != NULL && ram != NULL);
+		if (f && ram) {
+			CHECK(fread(ram, 1, bytes, f) == bytes);
+			fclose(f);
+			rwdev.sectors = 2880;
+			CHECK(blk_register(&rwdev));
+			int vol = vfs_mount(&rwdev, "/Vol");
+			CHECK(vol > 0);
+			CHECK(vfs_mount_count() == 2);
+
+			/* a name the volume can hold lands as typed */
+			int n1 = vfs_create(vol, "HELLO.TXT");
+			CHECK(n1 > 0);
+			CHECK(vfs_set_contents(n1, "hello", 5));
+			CHECK(vfs_size(n1) == 5);
+			CHECK(!strcmp(vfs_name(n1), "HELLO.TXT"));
+
+			/* a name it cannot hold is stored 8.3, and the tree says which name it made */
+			int n2 = vfs_create(vol, "my notes.txt");
+			CHECK(n2 > 0);
+			CHECK(!strcmp(vfs_name(n2), "MY_NOTES.TXT"));
+			CHECK(vfs_set_contents(n2, "notes", 5));
+
+			/* a folder, and a file inside it */
+			int d = vfs_mkdir("/Vol/DIR1");
+			CHECK(d > 0 && vfs_is_dir(d));
+			int n3 = vfs_create(d, "IN.TXT");
+			CHECK(n3 > 0);
+			CHECK(vfs_set_contents(n3, "in", 2));
+
+			/* the volume itself has them, read by the FAT reader and not by the tree */
+			CHECK(fat_probe(&rwdev, &vfs2));
+			CHECK(fat_find(&vfs2, 0, "HELLO.TXT", &e) == 1 && e.size == 5);
+			CHECK(fat_read_file(&vfs2, &e, got, sizeof got) == 5);
+			CHECK(memcmp(got, "hello", 5) == 0);
+			CHECK(fat_find(&vfs2, 0, "MY_NOTES.TXT", &e) == 1 && e.size == 5);
+			CHECK(fat_find(&vfs2, 0, "DIR1", &e) == 1 && e.dir);
+			CHECK(fat_find(&vfs2, e.first, "IN.TXT", &e) == 1 && e.size == 2);
+
+			/* a name already there is refused, and the reason is a sentence */
+			CHECK(vfs_create(vol, "HELLO.TXT") < 0);
+			CHECK(vfs_error()[0] != '\0');
+			/* a folder with a file in it does not go, and says why */
+			CHECK(!vfs_remove(d));
+			CHECK(vfs_error()[0] != '\0');
+			CHECK(vfs_find("/Vol/DIR1") == d);
+			/* empty it and it goes */
+			CHECK(vfs_remove(vfs_child(d, "IN.TXT")));
+			CHECK(vfs_remove(d));
+			CHECK(fat_probe(&rwdev, &vfs2));
+			CHECK(fat_find(&vfs2, 0, "DIR1", &e) == 0);
+
+			/* a write that does not fit fails, says so, and leaves the other file alone */
+			{
+				size_t big = 1400u * 1024u;
+				uint8_t *blob = malloc(big);
+				int n4 = vfs_create(vol, "FILL.TXT");
+				CHECK(n4 > 0);
+				CHECK(blob != NULL);
+				if (blob) {
+					memset(blob, 'x', big);
+					CHECK(!vfs_set_contents(n4, blob, big));
+					CHECK(strstr(vfs_error(), "volume") != NULL);
+					free(blob);
+				}
+				/* the file that could not be written is gone, in the tree and on the volume */
+				CHECK(vfs_find("/Vol/FILL.TXT") < 0);
+				CHECK(fat_probe(&rwdev, &vfs2));
+				CHECK(fat_find(&vfs2, 0, "FILL.TXT", &e) == 0);
+				CHECK(vfs_find("/Vol/HELLO.TXT") > 0);
+				CHECK(vfs_size(vfs_find("/Vol/HELLO.TXT")) == 5);
+			}
+
+			/* the image the outside checker reads */
+			f = fopen("/tmp/mount-written.img", "wb");
+			CHECK(f != NULL);
+			if (f) {
+				CHECK(fwrite(ram, 1, bytes, f) == bytes);
+				fclose(f);
+			}
+			free(ram);
+		}
+	}
+
 	/* ---- a disk that is not FAT is refused, not mounted ---- */
 	{
 		static uint8_t zero[512 * 4];
@@ -133,8 +255,9 @@ int main(void)
 		FILE *keep = img;
 		img = fopen("tests/images/notfat-mount.bin", "rb");
 		CHECK(img != NULL);
+		unsigned before = vfs_mount_count();
 		CHECK(vfs_mount(&blank, "/Blank") < 0);
-		CHECK(vfs_mount_count() == 1);
+		CHECK(vfs_mount_count() == before);
 		if (img)
 			fclose(img);
 		img = keep;
@@ -142,8 +265,11 @@ int main(void)
 	}
 
 	/* a mount with no folder is refused too */
-	CHECK(vfs_mount(&hd, "") < 0);
-	CHECK(vfs_mount_count() == 1);
+	{
+		unsigned before = vfs_mount_count();
+		CHECK(vfs_mount(&hd, "") < 0);
+		CHECK(vfs_mount_count() == before);
+	}
 
 	if (img)
 		fclose(img);

@@ -64,6 +64,10 @@ uint32_t fat_chain_next(struct fat_fs *fs, uint32_t cluster);
 /* A one-line description of the volume, for the shell. */
 void fat_describe(const struct fat_fs *fs, char *out, unsigned max);
 
+/* The 8.3 name the volume will store for a name, written to out (13 bytes is enough), and true
+ * when that is the name it was given. False means the volume cannot hold the name as typed. */
+bool fat_sfn_name(const char *name, char *out, unsigned cap);
+
 /* Create a file, or replace the contents of one that is already there, in the directory
  * dir_cluster (0 is the root of a FAT12/16 volume). False on a device that is not writable, on a
  * name that is already a directory, or when the volume has no free cluster. Names are written as

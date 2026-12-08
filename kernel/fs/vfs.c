@@ -12,6 +12,40 @@
 static struct vfs_node nodes[VFS_MAX_NODES];
 static int used;
 
+/* Why the last write, create or remove was refused, in words a shell can print. Empty when the
+ * last call did what it was asked. A refusal that only returns -1 leaves the caller to invent a
+ * reason, and an invented reason is worse than none. */
+static const char *vfs_err;
+
+const char *vfs_error(void)
+{
+	return vfs_err ? vfs_err : "";
+}
+
+static void fail(const char *why)
+{
+	vfs_err = why;
+}
+
+/* The directory cluster a node's entry lives in, for a node on a volume. The root of a FAT12/16
+ * volume is 0 and the root of a FAT32 volume is its first cluster, which is what a mount point
+ * stores in fat_first. 0xFFFFFFFF means "not on a volume". */
+#define NO_CLUSTER 0xFFFFFFFFu
+static uint32_t dir_of(int i)
+{
+	int p = (i >= 0 && i < used) ? nodes[i].parent : -1;
+	if (p < 0 || !nodes[p].used || !nodes[p].fat)
+		return NO_CLUSTER;
+	return nodes[p].fat_first;
+}
+
+static void drop_children(int i)
+{
+	for (int k = 1; k < used; k++)
+		if (nodes[k].used && nodes[k].parent == i)
+			nodes[k].used = false;
+}
+
 #ifdef HOST_TEST
 /*
  * A host test has no boot, so the store's memory is a fixed arena and the page allocator is
@@ -252,6 +286,31 @@ int vfs_mkdir(const char *path)
 		memcpy(name, p, len);
 		name[len] = '\0';
 		int child = vfs_child(cur, name);
+		if (child < 0 && nodes[cur].fat) {
+			struct fat_fs *fs = (struct fat_fs *)nodes[cur].fat;
+			struct fat_dirent e;
+			char stored[16];
+
+			if (fat_find(fs, nodes[cur].fat_first, name, &e) == 1) {
+				fail("something of that name is already there");
+				return -1;
+			}
+			fat_sfn_name(name, stored, sizeof stored);
+			if (!fat_mkdir(fs, nodes[cur].fat_first, stored)) {
+				fail("the volume would not make the folder (it is full)");
+				return -1;
+			}
+			child = new_node(cur, stored, VFS_DIR);
+			if (child < 0) {
+				fat_unlink(fs, nodes[cur].fat_first, stored);
+				fail("the file table is full");
+				return -1;
+			}
+			nodes[child].fat = fs;
+			if (fat_find(fs, nodes[cur].fat_first, stored, &e) == 1)
+				nodes[child].fat_first = e.first;
+			nodes[child].fat_dir_loaded = false;
+		}
 		if (child < 0) {
 			child = new_node(cur, name, VFS_DIR);
 			if (child < 0)
@@ -274,8 +333,38 @@ int vfs_create(int dir, const char *name)
 {
 	if (!vfs_is_dir(dir) || !name_ok(name))
 		return -1;
-	if (vfs_child(dir, name) >= 0)
+	if (vfs_child(dir, name) >= 0) {
+		fail("something of that name is already there");
 		return -1;
+	}
+	if (nodes[dir].fat) {
+		/* The folder is a real directory on a volume, so the file is made there first: a node
+		 * in memory with no entry behind it would show up in `ls` and be gone after a reboot. */
+		struct fat_fs *fs = (struct fat_fs *)nodes[dir].fat;
+		struct fat_dirent e;
+		char stored[16];
+		int n;
+
+		if (fat_find(fs, nodes[dir].fat_first, name, &e) == 1) {
+			fail("something of that name is already there");
+			return -1;
+		}
+		fat_sfn_name(name, stored, sizeof stored);
+		if (!fat_write_file(fs, nodes[dir].fat_first, stored, NULL, 0)) {
+			fail("the volume would not make the file (it is full, or the name is a folder)");
+			return -1;
+		}
+		n = new_node(dir, stored, VFS_FILE);
+		if (n < 0) {
+			fat_unlink(fs, nodes[dir].fat_first, stored);
+			fail("the file table is full");
+			return -1;
+		}
+		nodes[n].fat = fs;
+		nodes[n].fat_first = 0;
+		nodes[n].size = 0;
+		return n;
+	}
 	unsigned owned = 0;
 	for (int i = 1; i < used; i++)
 		if (nodes[i].used && nodes[i].owned)
@@ -401,6 +490,46 @@ size_t vfs_write(int i, size_t off, const void *src, size_t len)
 	if (i < 0 || i >= used || !src || nodes[i].kind == VFS_DIR)
 		return 0;
 	struct vfs_node *n = &nodes[i];
+	if (n->fat) {
+		/* A volume has no partial write: the file is written whole, so read what is there,
+		 * patch it, and give the volume the result. */
+		struct fat_fs *fs = (struct fat_fs *)n->fat;
+		uint32_t dir = dir_of(i);
+		size_t total = off + len > n->size ? off + len : n->size;
+		uint8_t *buf;
+		bool ok;
+
+		if (dir == NO_CLUSTER) {
+			fail("that file has no folder on the volume");
+			return 0;
+		}
+		buf = kmalloc(total ? total : 1);
+		if (!buf) {
+			fail("no memory to build the file");
+			return 0;
+		}
+		if (n->size && vfs_read(i, 0, buf, n->size) != n->size) {
+			kfree(buf);
+			fail("the file could not be read back before it was changed");
+			return 0;
+		}
+		memcpy(buf + off, src, len);
+		ok = fat_write_file(fs, dir, n->name, buf, (unsigned)total);
+		kfree(buf);
+		if (!ok) {
+			fail("the volume would not take the file (it is full, or the name is a folder)");
+			return 0;
+		}
+		{
+			struct fat_dirent e;
+			n->size = total;
+			if (fat_find(fs, dir, n->name, &e) == 1) {
+				n->fat_first = e.first;
+				n->size = e.size;
+			}
+		}
+		return len;
+	}
 	if (!n->owned || len == 0)
 		return 0;
 	if (off + len < off)              /* the range wraps: refuse rather than write elsewhere */
@@ -428,6 +557,24 @@ bool vfs_remove(int i)
 {
 	if (i <= 0 || i >= used || !nodes[i].used)
 		return false;
+	if (nodes[i].fat) {
+		struct fat_fs *fs = (struct fat_fs *)nodes[i].fat;
+		uint32_t dir = dir_of(i);
+
+		if (dir == NO_CLUSTER) {
+			fail("that file has no folder on the volume");
+			return false;
+		}
+		if (!fat_unlink(fs, dir, nodes[i].name)) {
+			fail("the volume would not give it back: a folder that is not empty, or a name that is not there");
+			return false;
+		}
+		drop_children(i);
+		nodes[i].used = false;
+		nodes[i].size = 0;
+		nodes[i].fat = NULL;
+		return true;
+	}
 	if (nodes[i].kind == VFS_DIR) {
 		for (int k = 1; k < used; k++)
 			if (nodes[k].used && nodes[k].parent == i)
@@ -445,6 +592,28 @@ bool vfs_set_contents(int i, const void *src, size_t len)
 	if (i < 0 || i >= used)
 		return false;
 	struct vfs_node *n = &nodes[i];
+	if (n->fat) {
+		/* Replace the file on the volume: a whole-file write, so the old contents do not
+		 * survive past the new ones. A refused write leaves a file that had contents as it was,
+		 * and takes back a file that never had any - an empty file that looks written is the
+		 * same fault as a stub that says it worked. */
+		size_t had = n->size;
+		n->size = 0;
+		if (vfs_write(i, 0, src, len) != len) {
+			if (had == 0) {
+				struct fat_fs *fs = (struct fat_fs *)n->fat;
+				uint32_t dir = dir_of(i);
+				if (dir != NO_CLUSTER)
+					fat_unlink(fs, dir, n->name);
+				drop_children(i);
+				nodes[i].used = false;
+			} else {
+				n->size = had;
+			}
+			return false;
+		}
+		return true;
+	}
 	if (!n->owned)
 		return false;
 	if (len && !ext_reserve(n, len))

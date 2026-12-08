@@ -679,21 +679,27 @@ static bool dir_slot(struct fat_fs *fs, uint32_t dir_cluster, struct dir_slot *o
  * underscore rather than a refusal, which is what every FAT writer does. */
 static void sfn_make(const char *in, uint8_t out[11])
 {
+	const char *dot = NULL;
 	unsigned i = 0, n = 0;
 
 	memset(out, ' ', 11);
-	for (; in[i] && in[i] != '.' && n < 8; i++) {
+	/* The extension is what follows the last dot, and it is kept even when the name in front of
+	 * it has to be cut: "averylongname.txt" is AVERYLON.TXT, not AVERYLON with no extension. */
+	for (const char *q = in; *q; q++)
+		if (*q == '.')
+			dot = q;
+	for (; in[i] && &in[i] != dot && n < 8; i++) {
 		char c = in[i];
 		if (c >= 'a' && c <= 'z')
 			c = (char)(c - 'a' + 'A');
-		if (c == ' ' || c == '"' || c == '*' || c == '+' || c == ',' || c == '/' ||
+		if (c == ' ' || c == '"' || c == '*' || c == '+' || c == ',' || c == '/' || c == '.' ||
 		    c == ':' || c == ';' || c == '<' || c == '=' || c == '>' || c == '?' ||
 		    c == '[' || c == '\\' || c == ']' || c == '|')
 			c = '_';
 		out[n++] = (uint8_t)c;
 	}
-	if (in[i] == '.') {
-		for (i++, n = 8; in[i] && n < 11; i++) {
+	if (dot) {
+		for (i = (unsigned)(dot + 1 - in), n = 8; in[i] && n < 11; i++) {
 			char c = in[i];
 			if (c >= 'a' && c <= 'z')
 				c = (char)(c - 'a' + 'A');
@@ -767,6 +773,28 @@ static bool make_node(struct fat_fs *fs, uint32_t dir_cluster, const char *name,
 	return true;
 }
 
+/* The name the volume will actually hold, and whether that is the name it was given. A volume
+ * with no long-name support stores 8.3: "my notes.txt" becomes "MY_NOTE.TXT", and a caller that
+ * does not say so is a caller that quietly did something else. */
+bool fat_sfn_name(const char *name, char *out, unsigned cap)
+{
+	uint8_t sfn[11];
+	unsigned n = 0;
+
+	if (!name || !out || cap < 13)
+		return false;
+	sfn_make(name, sfn);
+	for (unsigned i = 0; i < 8 && sfn[i] != ' '; i++)
+		out[n++] = (char)sfn[i];
+	if (sfn[8] != ' ') {
+		out[n++] = '.';
+		for (unsigned i = 8; i < 11 && sfn[i] != ' '; i++)
+			out[n++] = (char)sfn[i];
+	}
+	out[n] = 0;
+	return ci_equal(out, name);
+}
+
 bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, const void *data,
 		    unsigned len)
 {
@@ -788,15 +816,35 @@ bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, c
 			return false;
 		if (find_slot(fs, dir_cluster, name, &slot) != 1)
 			return false;
-		if (!free_chain(fs, ex.first))
-			return false;
 	} else if (!make_node(fs, dir_cluster, name, 0x20, &slot)) {
 		return false;
 	}
-	if (!write_chain(fs, data, len, &first))
+	if (!write_chain(fs, data, len, &first)) {
+		/* Give back every cluster the failed write took, and leave the entry as it was: a chain
+		 * with no entry pointing at it is space the volume can never use again. A file that was
+		 * made for this write and never got one goes too, rather than sit there looking empty. */
+		free_chain(fs, first);
+		if (found != 1) {
+			uint8_t s2[BLK_SECTOR];
+			if (rd(fs, slot.lba, s2)) {
+				s2[slot.off] = 0xE5;
+				wr(fs, slot.lba, s2);
+			}
+		}
 		return false;
-	if (!rd(fs, slot.lba, sec))
+	}
+	if (found == 1) {
+		/* The new chain is on the volume before the old one is let go, so a reader that looks
+		 * between the two steps still sees a whole file. */
+		if (!free_chain(fs, ex.first)) {
+			free_chain(fs, first);
+			return false;
+		}
+	}
+	if (!rd(fs, slot.lba, sec)) {
+		free_chain(fs, first);
 		return false;
+	}
 	/* The entry is patched where it stands: the name and the dates stay as they are. */
 	sec[slot.off + 26] = (uint8_t)(first & 0xFF);
 	sec[slot.off + 27] = (uint8_t)((first >> 8) & 0xFF);
@@ -852,8 +900,17 @@ bool fat_mkdir(struct fat_fs *fs, uint32_t dir_cluster, const char *name)
 			sec[32 + 21] = (uint8_t)((parent >> 24) & 0xFF);
 		}
 	}
-	if (!wr(fs, fs->data_lba + (nc - 2) * fs->spc, sec))
+	if (!wr(fs, fs->data_lba + (nc - 2) * fs->spc, sec)) {
+		free_chain(fs, nc);
+		{
+			uint8_t s2[BLK_SECTOR];
+			if (rd(fs, slot.lba, s2)) {
+				s2[slot.off] = 0xE5;
+				wr(fs, slot.lba, s2);
+			}
+		}
 		return false;
+	}
 	if (!rd(fs, slot.lba, sec))
 		return false;
 	sec[slot.off + 26] = (uint8_t)(nc & 0xFF);

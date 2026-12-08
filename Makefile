@@ -720,6 +720,8 @@ test: $(TESTS) $(B)/tests/gamesdump $(B)/tests/test_demoptr $(SHAPE_BINS) $(MAP_
 	@$(B)/tests/gamesdump $(B)/gen/games_dump_c.txt
 	@$(PYTHON) tools/luatest.py || { code=$$?; if [ $$code -eq 2 ]; then \
 	  echo "   (Lua suite skipped: install lua5.4 or run 'pip install lupa')"; else exit $$code; fi; }
+	@echo "== the volumes the writers left, judged by fsck.fat"
+	@sh tools/fsck-volumes.sh
 	@echo "all host tests passed"
 
 # The shared core Lua files and the Cinder scripts, on a real Lua 5.4.

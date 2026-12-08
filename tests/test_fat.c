@@ -318,5 +318,18 @@ int main(void)
 	check_write("tests/images/fat12-floppy.img", 2880, "/tmp/fat12-written.img");
 	check_write("tests/images/fat32-64mb.img", 131072, "/tmp/fat32-written.img");
 
+	/* ---- the name the volume will actually store ---- */
+	{
+		char out[16];
+
+		CHECK(fat_sfn_name("HELLO.TXT", out, sizeof out) && !strcmp(out, "HELLO.TXT"));
+		CHECK(fat_sfn_name("note.txt", out, sizeof out) && !strcmp(out, "NOTE.TXT"));
+		CHECK(fat_sfn_name("noext", out, sizeof out) && !strcmp(out, "NOEXT"));
+		/* cut in front of the dot, and the extension survives the cut */
+		CHECK(!fat_sfn_name("averylongname.txt", out, sizeof out) && !strcmp(out, "AVERYLON.TXT"));
+		CHECK(!fat_sfn_name("my notes.txt", out, sizeof out) && !strcmp(out, "MY_NOTES.TXT"));
+		CHECK(!fat_sfn_name("a.b.c", out, sizeof out) && !strcmp(out, "A_B.C"));
+	}
+
 	TEST_DONE();
 }

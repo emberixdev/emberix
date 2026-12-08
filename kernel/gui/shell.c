@@ -795,7 +795,11 @@ static void cmd_write(const char *path_arg, const char *text)
 		return;
 	}
 	char path[96];
+	char typed[48];
+	bool created = false;
 	int node = resolve_path(path_arg, path, sizeof(path));
+
+	typed[0] = '\0';
 	if (node < 0) {
 		char dir[96], name[48];
 		if (!split_path(path_arg, dir, sizeof(dir), name, sizeof(name))) {
@@ -807,17 +811,38 @@ static void cmd_write(const char *path_arg, const char *text)
 			outf("write: no such folder: %s", dir);
 			return;
 		}
+		{
+			size_t k = 0;
+			while (name[k] && k + 1 < sizeof typed) {
+				typed[k] = name[k];
+				k++;
+			}
+			typed[k] = '\0';
+		}
 		node = vfs_create(d, name);
 		if (node < 0) {
-			outf("write: could not create %s (the folder is full)", path);
+			outf("write: %s was not made: %s", path, vfs_error());
 			return;
 		}
+		created = true;
 	}
 	if (!vfs_set_contents(node, text, strlen(text))) {
-		outf("write: %s did not take the text", path);
+		outf("write: %s did not take the text: %s", path, vfs_error());
 		return;
 	}
-	outf("wrote %u bytes to %s", (unsigned)strlen(text), path);
+	/* The name it made, not the name that was typed. A volume with no long names stores
+	 * "my notes.txt" as MY_NOTES.TXT, and a shell that says "wrote my notes.txt" would be telling
+	 * the user about a file that is not there under that name. */
+	{
+		char shown[96];
+		if (!vfs_path(node, shown, sizeof shown))
+			shown[0] = '\0';
+		if (created && strcmp(vfs_name(node), typed))
+			outf("wrote %u bytes to %s; this volume stores 8.3 names, so the file it made is %s",
+			     (unsigned)strlen(text), path, shown);
+		else
+			outf("wrote %u bytes to %s", (unsigned)strlen(text), shown[0] ? shown : path);
+	}
 }
 
 static void cmd_mkdir(const char *path_arg)
@@ -837,11 +862,21 @@ static void cmd_mkdir(const char *path_arg)
 	} else {
 		resolve_path(path_arg, full, sizeof(full));
 	}
-	if (vfs_mkdirs(full) < 0) {
-		outf("mkdir: could not make %s (a file is in the way, or the table is full)", full);
+	int made = vfs_mkdirs(full);
+	if (made < 0) {
+		outf("mkdir: %s was not made: %s", full, vfs_error());
 		return;
 	}
-	outf("made %s", full);
+	{
+		char shown[96];
+		if (!vfs_path(made, shown, sizeof shown))
+			shown[0] = '\0';
+		if (shown[0] && strcmp(shown, full))
+			outf("made %s; this volume stores 8.3 names, so the folder it made is %s", full,
+			     shown);
+		else
+			outf("made %s", shown[0] ? shown : full);
+	}
 }
 
 /* more: the pager without the paging. The window scrolls now (PageUp and PageDown), so the
@@ -1094,7 +1129,10 @@ static void cmd_mount(const char *dev, const char *path)
 		return;
 	}
 	outf("mounted %s on %s", dev, path);
-	out("  'ls' it to see what is on it. It is read-only.");
+	if (b->writable)
+		out("  'ls' it to see what is on it; it can be written, and what is written stays on the disk.");
+	else
+		out("  'ls' it to see what is on it. It is read-only.");
 }
 
 static void cmd_net(const char *what, const char *value)
