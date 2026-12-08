@@ -716,6 +716,10 @@ int main(void)
 			/* network, audio and the three disk lines never pass on a host, and the two
 			 * ring 3 lines cannot run either */
 			CHECK(sr.pass == 8 && sr.unsupported == 11);
+			/* a line that did not run is not counted as a pass: on a host build nothing
+			 * is left unrun, and the summary says so in as many words */
+			CHECK(sr.notrun == 0);
+			CHECK(strstr(sr.summary, "0 not run") != NULL);
 			/* every line has to be there, by name, and each skip has to say why */
 			static const char *want[19] = { "cinder", "ember", "gl", "vulkan", "personality",
 							"pe-load", "pe-run", "gdi", "network", "audio",

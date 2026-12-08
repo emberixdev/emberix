@@ -14,7 +14,9 @@
 #define GUI_SMOKE_H
 #include <emberix/types.h>
 
-enum smoke_state { SMOKE_PASS = 0, SMOKE_FAIL, SMOKE_UNSUPPORTED };
+/* A check that could not run says so in its own words and counts as neither a pass nor a
+ * failure: a screen that reads FAIL when nothing is wrong is worse than one that reads NOT RUN. */
+enum smoke_state { SMOKE_PASS = 0, SMOKE_FAIL, SMOKE_UNSUPPORTED, SMOKE_NOT_RUN };
 
 struct smoke_line {
 	char name[12];
@@ -41,7 +43,7 @@ enum smoke_state smoke_ring3_verdict(const struct smoke_ring3_facts *f, bool wan
 
 struct smoke_report {
 	struct smoke_line line[SMOKE_LINES];
-	unsigned n, pass, fail, unsupported;
+	unsigned n, pass, fail, unsupported, notrun;
 	unsigned imports, denied;      /* the PE's imports bound / refused by the kernel loader */
 	unsigned steps;                /* Cinder instructions run for the /Apps program */
 	unsigned lamps;                /* Lights Out squares drawn through Ember */

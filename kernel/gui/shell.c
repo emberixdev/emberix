@@ -2394,8 +2394,9 @@ static void exec_one(const char *line)
 		out(sr.summary);
 		for (unsigned i = 0; i < sr.n; i++)
 			outf("  %-11s %-11s %s", sr.line[i].state == SMOKE_PASS ? "PASS" :
-			     sr.line[i].state == SMOKE_FAIL ? "FAIL" : "UNSUPPORTED", sr.line[i].name,
-			     sr.line[i].detail);
+			     sr.line[i].state == SMOKE_FAIL ? "FAIL" :
+			     sr.line[i].state == SMOKE_NOT_RUN ? "NOT RUN" : "UNSUPPORTED",
+			     sr.line[i].name, sr.line[i].detail);
 		if (!capturing)
 			smoke_show(&sr);
 	} else if (!strcmp(cmd, "debug")) {

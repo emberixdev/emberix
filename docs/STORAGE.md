@@ -59,10 +59,13 @@ positions (primary and secondary, master and slave), so the disk can go anywhere
 boot disk:
 
 ```
--drive file=fat16.img,format=raw,if=ide,index=1
+-drive file=tests/images/fat12-floppy.img,format=raw,if=ide,index=1
 ```
 
-That is the primary slave. `index=0` is the primary master, `index=2` and `index=3` are the
+That is the primary slave, and the image named there is the one this project ships: it holds a long
+name, a subdirectory and `BIG.BIN`, so the boot smoke has a root with something in it to list. A
+volume you make yourself with `mkfs.fat` and never put anything on has an empty root, and the smoke
+says so in its own words rather than calling it a failure. `index=0` is the primary master, `index=2` and `index=3` are the
 secondary pair; any of the three free positions is found. Any image made by `mkfs.fat` works
 there, FAT12, FAT16 or FAT32, and an NTFS volume goes in the same place: nothing about the driver
 differs, only what the volume holds.
@@ -72,14 +75,14 @@ A whole command line, for the case where the image is booted as a hard disk rath
 ```
 qemu-system-x86_64 -m 512 \
   -drive file=emberix-bios.img,format=raw,if=ide,index=0 \
-  -drive file=fat16.img,format=raw,if=ide,index=1 \
+  -drive file=tests/images/fat12-floppy.img,format=raw,if=ide,index=1 \
   -serial stdio
 ```
 
 **Run, as written.** This is the line the release boot record uses: QEMU 6.2 under TCG, the image
 as `hd0` and the floppy as `hd1`, `-nic none`, serial to a file. The boot storage smoke prints
-`disk-mount: hd1 mounted on /Disk` on that line and three UNSUPPORTED lines when the second
-`-drive` is left out.
+`disk-mount: hd1 mounted on /Disk` on that line, and one UNSUPPORTED line and two NOT RUN lines
+when the second `-drive` is left out.
 
 On the desktop, `disk` in the shell lists what the probe found, prints the first 16 bytes of
 sector 0 of each disk, and says whether it ends `55 aa`. The model string and the sector count
@@ -158,8 +161,8 @@ Nothing here writes to a volume, and there is no unmount: a mount lasts until th
 ## The boot storage smoke (0.5.29-m5)
 
 Every boot now runs three labelled steps against the first disk after `hd0` that holds a FAT
-volume, and prints one line for each. A machine with no second disk reports all three as
-UNSUPPORTED and the boot carries on: nothing here can fail a boot.
+volume, and prints one line for each. A machine with no second disk says the mount could not run
+and the other two did not run after it, and the boot carries on: nothing here can fail a boot.
 
     [smoke] PASS        disk-mount: hd1 mounted on /Disk (hd1 on /Disk, FAT12, 512 bytes per cluster, 2856 clusters, 1 )
     [smoke] PASS        disk-list: /Disk root: 4 files, 1 folders
@@ -174,5 +177,18 @@ reported UNSUPPORTED with its own hash, not FAIL: it is somebody else's disk, no
 With no second disk at all:
 
     [smoke] UNSUPPORTED disk-mount: no second disk with a FAT volume
-    [smoke] UNSUPPORTED disk-list: needs the mount above
-    [smoke] UNSUPPORTED disk-read: needs the mount above
+    [smoke] NOT RUN     disk-list: the mount above did not run, so this did not
+    [smoke] NOT RUN     disk-read: the mount above did not run, so this did not
+
+## NOT RUN is a state of its own
+
+A check that could not run says it did not run, in its own words, and counts as neither a pass nor
+a failure. The summary line carries the count, so a clean boot reads:
+
+    [smoke] Self-test PASS: 15 pass, 0 fail, 3 unsupported, 1 not run
+
+Two things put a line in that state: something it depends on did not run (`pe-run` at boot, and the
+two disk steps when no volume mounted), or the disk gave it nothing to look at (a FAT volume whose
+root holds no entries). The state exists because a screen that reads FAIL when nothing is wrong is
+worse than one that reads NOT RUN, and a count of passes that includes checks which never ran is a
+number nobody should trust.
