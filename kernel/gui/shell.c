@@ -828,6 +828,10 @@ static void cmd_write(const char *path_arg, const char *text)
 		}
 		created = true;
 	}
+	if (vfs_is_dir(node)) {
+		outf("write: %s is a folder, not a file", path);
+		return;
+	}
 	if (!vfs_set_contents(node, text, strlen(text))) {
 		outf("write: %s did not take the text: %s", path, vfs_error());
 		return;

@@ -214,6 +214,21 @@ int main(void)
 			CHECK(fat_find(&vfs2, 0, "DIR1", &e) == 1 && e.dir);
 			CHECK(fat_find(&vfs2, e.first, "IN.TXT", &e) == 1 && e.size == 2);
 
+			/* writing to a folder name is refused, and the folder is still there afterwards -
+			 * the failure path must never take a folder away */
+			{
+				int d2 = vfs_mkdir("/Vol/DIR2");
+				CHECK(d2 > 0);
+				CHECK(!vfs_set_contents(d2, "x", 1));
+				CHECK(strstr(vfs_error(), "folder, not a file") != NULL);
+				CHECK(vfs_find("/Vol/DIR2") == d2);
+				CHECK(fat_probe(&rwdev, &vfs2));
+				CHECK(fat_find(&vfs2, 0, "DIR2", &e) == 1 && e.dir);
+				CHECK(vfs_remove(d2));
+				CHECK(fat_probe(&rwdev, &vfs2));
+				CHECK(fat_find(&vfs2, 0, "DIR2", &e) == 0);
+			}
+
 			/* a name already there is refused, and the reason is a sentence */
 			CHECK(vfs_create(vol, "HELLO.TXT") < 0);
 			CHECK(strstr(vfs_error(), "already there") != NULL);

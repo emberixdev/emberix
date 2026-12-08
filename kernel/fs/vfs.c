@@ -498,8 +498,12 @@ size_t vfs_read(int i, size_t off, void *dst, size_t len)
 
 size_t vfs_write(int i, size_t off, const void *src, size_t len)
 {
-	if (i < 0 || i >= used || !src || nodes[i].kind == VFS_DIR)
+	if (i < 0 || i >= used || !src)
 		return 0;
+	if (nodes[i].kind == VFS_DIR) {
+		fail("that is a folder, not a file");
+		return 0;
+	}
 	struct vfs_node *n = &nodes[i];
 	if (n->fat) {
 		/* A volume has no partial write: the file is written whole, so read what is there,
@@ -603,6 +607,12 @@ bool vfs_set_contents(int i, const void *src, size_t len)
 	if (i < 0 || i >= used)
 		return false;
 	struct vfs_node *n = &nodes[i];
+	if (n->kind == VFS_DIR) {
+		/* A folder is not a file with no bytes in it. Writing to one used to reach the cleanup
+		 * below and delete it, which is the worst thing a refusal can do. */
+		fail("that is a folder, not a file");
+		return false;
+	}
 	if (n->fat) {
 		/* Replace the file on the volume: a whole-file write, so the old contents do not
 		 * survive past the new ones. A refused write leaves a file that had contents as it was,
@@ -611,7 +621,7 @@ bool vfs_set_contents(int i, const void *src, size_t len)
 		size_t had = n->size;
 		n->size = 0;
 		if (vfs_write(i, 0, src, len) != len) {
-			if (had == 0) {
+			if (had == 0 && n->kind == VFS_FILE) {
 				struct fat_fs *fs = (struct fat_fs *)n->fat;
 				uint32_t dir = dir_of(i);
 				if (dir != NO_CLUSTER)
