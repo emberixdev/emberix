@@ -127,6 +127,19 @@ bool fat_probe(struct block_dev *d, struct fat_fs *fs)
 		fs->bits = 32;
 	if (fs->bits == 32 && fs->root_ents != 0)
 		return false;			/* a FAT32 volume has no fixed root */
+	/* FAT32 keeps a free-cluster count and a next-free hint in a sector of its own. It is a hint,
+	 * not the truth - the FAT is the truth - but a writer that never updates it leaves a volume
+	 * every other tool complains about. */
+	fs->fsinfo_lba = 0;
+	if (fs->bits == 32) {
+		uint8_t bs[BLK_SECTOR], fsi[BLK_SECTOR];
+		uint32_t lba = 0;
+		if (rd(fs, 0, bs))
+			lba = le16(bs + 48);
+		if (lba && lba < fs->total_sectors && rd(fs, lba, fsi) &&
+		    le32(fsi) == 0x41615252u && le32(fsi + 484) == 0x61417272u)
+			fs->fsinfo_lba = lba;
+	}
 	return true;
 }
 
@@ -372,6 +385,512 @@ int fat_read_file(struct fat_fs *fs, const struct fat_dirent *e, void *buf, unsi
 		c = fat_chain_next(fs, c);
 	}
 	return (int)done;
+}
+
+/* ---------------- writing ----------------
+ *
+ * The volume is written through the same block layer that reads it, and every sector is read
+ * before it is changed: a directory entry is 32 bytes inside a sector that holds fifteen others,
+ * and a FAT entry can share a byte with its neighbour. A device that says it is not writable is
+ * refused before anything is allocated, so a read-only image cannot be left half written.
+ */
+
+static bool wr(struct fat_fs *fs, uint32_t lba, const uint8_t *sec)
+{
+	if (lba >= fs->dev->sectors)
+		return false;
+	return blk_write(fs->dev, lba, 1, sec);
+}
+
+/* Bytes of the FAT written back, in every copy of it. Two FATs that disagree make the volume's
+ * contents depend on which one the next driver believes. */
+static bool fat_put(struct fat_fs *fs, uint32_t off, const uint8_t *in, unsigned n)
+{
+	uint8_t sec[BLK_SECTOR];
+
+	for (unsigned f = 0; f < fs->nfats; f++) {
+		uint32_t base = fs->fat_lba + (uint32_t)f * fs->fatsz;
+		const uint8_t *p = in;
+		uint32_t o = off;
+		unsigned left = n;
+
+		while (left) {
+			uint32_t lba = base + o / fs->bps;
+			unsigned at = o % fs->bps;
+			unsigned take = fs->bps - at;
+			if (take > left)
+				take = left;
+			if (!rd(fs, lba, sec))
+				return false;
+			memcpy(sec + at, p, take);
+			if (!wr(fs, lba, sec))
+				return false;
+			p += take;
+			o += take;
+			left -= take;
+		}
+	}
+	return true;
+}
+
+/* The entry as stored, which is what allocation needs: 0 is free, and an end-of-chain marker is
+ * not the same thing as a link. 0xFFFFFFFF means the entry could not be read. */
+static uint32_t fat_raw(struct fat_fs *fs, uint32_t c)
+{
+	uint8_t b[4];
+
+	if (c < 2 || c > fs->clusters + 1)
+		return 0xFFFFFFFFu;
+	if (fs->bits == 12) {
+		uint32_t w;
+		if (!fat_bytes(fs, c + c / 2, b, 2))
+			return 0xFFFFFFFFu;
+		w = (uint32_t)(b[0] | (b[1] << 8));
+		return (c & 1) ? ((w >> 4) & 0x0FFF) : (w & 0x0FFF);
+	}
+	if (fs->bits == 16) {
+		if (!fat_bytes(fs, c * 2, b, 2))
+			return 0xFFFFFFFFu;
+		return (uint32_t)(b[0] | (b[1] << 8));
+	}
+	if (!fat_bytes(fs, c * 4, b, 4))
+		return 0xFFFFFFFFu;
+	return le32(b) & 0x0FFFFFFFu;
+}
+
+static uint32_t eoc(const struct fat_fs *fs)
+{
+	return fs->bits == 12 ? 0x0FFFu : fs->bits == 16 ? 0xFFFFu : 0x0FFFFFFFu;
+}
+
+static bool fat_set(struct fat_fs *fs, uint32_t c, uint32_t val)
+{
+	uint8_t b[4];
+
+	if (c < 2 || c > fs->clusters + 1)
+		return false;
+	if (fs->bits == 12) {
+		uint32_t w;
+		if (!fat_bytes(fs, c + c / 2, b, 2))
+			return false;
+		w = (uint32_t)(b[0] | (b[1] << 8));
+		if (c & 1)
+			w = (w & 0x000F) | ((val & 0x0FFF) << 4);
+		else
+			w = (w & 0xF000) | (val & 0x0FFF);
+		b[0] = (uint8_t)(w & 0xFF);
+		b[1] = (uint8_t)(w >> 8);
+		return fat_put(fs, c + c / 2, b, 2);
+	}
+	if (fs->bits == 16) {
+		b[0] = (uint8_t)(val & 0xFF);
+		b[1] = (uint8_t)(val >> 8);
+		return fat_put(fs, c * 2, b, 2);
+	}
+	{
+		uint32_t w = fat_raw(fs, c);
+		if (w == 0xFFFFFFFFu)
+			return false;
+		w = (w & 0xF0000000u) | (val & 0x0FFFFFFFu);
+		b[0] = (uint8_t)(w & 0xFF);
+		b[1] = (uint8_t)((w >> 8) & 0xFF);
+		b[2] = (uint8_t)((w >> 16) & 0xFF);
+		b[3] = (uint8_t)((w >> 24) & 0xFF);
+		return fat_put(fs, c * 4, b, 4);
+	}
+}
+
+/* Keep FAT32's free-cluster count and next-free hint in step with the FAT. A volume without the
+ * sector, or with a count of 0xFFFFFFFF (meaning "not known"), is left alone. */
+static void fsinfo_adjust(struct fat_fs *fs, int delta, uint32_t next_free)
+{
+	uint8_t sec[BLK_SECTOR];
+	uint32_t count;
+
+	if (!fs->fsinfo_lba || !rd(fs, fs->fsinfo_lba, sec))
+		return;
+	count = le32(sec + 488);
+	if (count != 0xFFFFFFFFu) {
+		if (delta < 0 && count < (uint32_t)(-delta))
+			count = 0;
+		else
+			count = (uint32_t)((int32_t)count + delta);
+		sec[488] = (uint8_t)(count & 0xFF);
+		sec[489] = (uint8_t)((count >> 8) & 0xFF);
+		sec[490] = (uint8_t)((count >> 16) & 0xFF);
+		sec[491] = (uint8_t)((count >> 24) & 0xFF);
+	}
+	sec[492] = (uint8_t)(next_free & 0xFF);
+	sec[493] = (uint8_t)((next_free >> 8) & 0xFF);
+	sec[494] = (uint8_t)((next_free >> 16) & 0xFF);
+	sec[495] = (uint8_t)((next_free >> 24) & 0xFF);
+	wr(fs, fs->fsinfo_lba, sec);
+}
+
+static bool zero_cluster(struct fat_fs *fs, uint32_t c)
+{
+	uint8_t z[BLK_SECTOR];
+
+	memset(z, 0, sizeof z);
+	if (c < 2 || c > fs->clusters + 1)
+		return false;
+	for (unsigned s = 0; s < fs->spc; s++)
+		if (!wr(fs, fs->data_lba + (c - 2) * fs->spc + s, z))
+			return false;
+	return true;
+}
+
+static uint32_t alloc_cluster(struct fat_fs *fs)
+{
+	for (uint32_t c = 2; c <= fs->clusters + 1; c++) {
+		if (fat_raw(fs, c) != 0)
+			continue;
+		if (!fat_set(fs, c, eoc(fs)))
+			return 0;
+		if (!zero_cluster(fs, c))
+			return 0;
+		fsinfo_adjust(fs, -1, c + 1);
+		return c;
+	}
+	return 0;
+}
+
+static bool free_chain(struct fat_fs *fs, uint32_t first)
+{
+	uint32_t c = first;
+	uint32_t guard = fs->clusters + 2;
+
+	while (c >= 2 && guard--) {
+		uint32_t next = fat_chain_next(fs, c);
+		if (!fat_set(fs, c, 0))
+			return false;
+		fsinfo_adjust(fs, 1, c);
+		c = next;
+	}
+	return true;
+}
+
+struct dir_slot {
+	uint32_t lba;
+	unsigned off;
+};
+
+/* Where a name lives in a directory, for rewriting the entry in place. 1 found, 0 not there,
+ * -1 the directory could not be read. */
+static int find_slot(struct fat_fs *fs, uint32_t dir_cluster, const char *name,
+		     struct dir_slot *out)
+{
+	uint8_t sec[BLK_SECTOR];
+	uint32_t c = dir_cluster;
+	uint32_t guard = fs->clusters + 2;
+	bool fixed = fs->bits != 32 && dir_cluster == 0;
+	uint32_t sectors = fixed ? (uint32_t)fs->root_ents * 32 / fs->bps : fs->spc;
+
+	while (fixed || (c >= 2 && guard--)) {
+		for (uint32_t s = 0; s < sectors; s++) {
+			uint32_t lba = fixed ? fs->root_lba + s : fs->data_lba + (c - 2) * fs->spc + s;
+			if (!rd(fs, lba, sec))
+				return -1;
+			for (unsigned o = 0; o + 32 <= fs->bps; o += 32) {
+				const uint8_t *e = sec + o;
+				if (e[0] == 0x00)
+					return 0;
+				if (e[0] == 0xE5 || e[11] == 0x0F || (e[11] & 0x08))
+					continue;
+				char nm[FAT_NAME_MAX];
+				entry_name(e, nm, sizeof nm);
+				if (ci_equal(nm, name)) {
+					out->lba = lba;
+					out->off = o;
+					return 1;
+				}
+			}
+		}
+		if (fixed)
+			break;
+		c = fat_chain_next(fs, c);
+	}
+	return 0;
+}
+
+/* The first free entry in a directory, growing a cluster directory by one cluster when it is
+ * full. A deleted entry is reused before the end marker is consumed, because the end marker is
+ * what tells every reader where the directory stops. */
+static bool dir_slot(struct fat_fs *fs, uint32_t dir_cluster, struct dir_slot *out)
+{
+	uint8_t sec[BLK_SECTOR];
+	struct dir_slot del = { 0, 0 };
+	bool have_del = false;
+	bool fixed = fs->bits != 32 && dir_cluster == 0;
+	uint32_t sectors = fixed ? (uint32_t)fs->root_ents * 32 / fs->bps : fs->spc;
+	uint32_t c = dir_cluster;
+	uint32_t guard = fs->clusters + 2;
+
+	while (fixed || (c >= 2 && guard--)) {
+		for (uint32_t s = 0; s < sectors; s++) {
+			uint32_t lba = fixed ? fs->root_lba + s : fs->data_lba + (c - 2) * fs->spc + s;
+			if (!rd(fs, lba, sec))
+				return false;
+			for (unsigned o = 0; o + 32 <= fs->bps; o += 32) {
+				if (sec[o] == 0x00) {
+					if (have_del) {
+						*out = del;
+						return true;
+					}
+					out->lba = lba;
+					out->off = o;
+					return true;
+				}
+				if (sec[o] == 0xE5 && !have_del) {
+					del.lba = lba;
+					del.off = o;
+					have_del = true;
+				}
+			}
+		}
+		if (fixed)
+			break;
+		c = fat_chain_next(fs, c);
+	}
+	if (have_del) {
+		*out = del;
+		return true;
+	}
+	/* Full: one more cluster on the end of the chain. */
+	{
+		uint32_t last = dir_cluster;
+		uint32_t nc;
+		uint32_t next;
+
+		while ((next = fat_chain_next(fs, last)) >= 2)
+			last = next;
+		nc = alloc_cluster(fs);
+		if (!nc)
+			return false;
+		if (!fat_set(fs, last, nc))
+			return false;
+		out->lba = fs->data_lba + (nc - 2) * fs->spc;
+		out->off = 0;
+		return true;
+	}
+}
+
+/* An 8.3 name for a name that came in any case. Characters a FAT directory cannot hold become an
+ * underscore rather than a refusal, which is what every FAT writer does. */
+static void sfn_make(const char *in, uint8_t out[11])
+{
+	unsigned i = 0, n = 0;
+
+	memset(out, ' ', 11);
+	for (; in[i] && in[i] != '.' && n < 8; i++) {
+		char c = in[i];
+		if (c >= 'a' && c <= 'z')
+			c = (char)(c - 'a' + 'A');
+		if (c == ' ' || c == '"' || c == '*' || c == '+' || c == ',' || c == '/' ||
+		    c == ':' || c == ';' || c == '<' || c == '=' || c == '>' || c == '?' ||
+		    c == '[' || c == '\\' || c == ']' || c == '|')
+			c = '_';
+		out[n++] = (uint8_t)c;
+	}
+	if (in[i] == '.') {
+		for (i++, n = 8; in[i] && n < 11; i++) {
+			char c = in[i];
+			if (c >= 'a' && c <= 'z')
+				c = (char)(c - 'a' + 'A');
+			out[n++] = (uint8_t)c;
+		}
+	}
+}
+
+static bool put_entry(struct fat_fs *fs, const struct dir_slot *slot, const uint8_t ent[32])
+{
+	uint8_t sec[BLK_SECTOR];
+
+	if (!rd(fs, slot->lba, sec))
+		return false;
+	memcpy(sec + slot->off, ent, 32);
+	return wr(fs, slot->lba, sec);
+}
+
+/* Write a cluster chain for len bytes and hand back its first cluster, 0 for an empty file. */
+static bool write_chain(struct fat_fs *fs, const uint8_t *data, unsigned len, uint32_t *first)
+{
+	uint8_t buf[BLK_SECTOR];
+	uint32_t prev = 0;
+	unsigned done = 0;
+
+	*first = 0;
+	while (done < len) {
+		uint32_t nc = alloc_cluster(fs);
+		if (!nc)
+			return false;
+		if (prev) {
+			if (!fat_set(fs, prev, nc))
+				return false;
+		} else {
+			*first = nc;
+		}
+		for (unsigned s = 0; s < fs->spc && done < len; s++) {
+			unsigned take = len - done;
+			if (take > BLK_SECTOR)
+				take = BLK_SECTOR;
+			memset(buf, 0, sizeof buf);
+			memcpy(buf, data + done, take);
+			if (!wr(fs, fs->data_lba + (nc - 2) * fs->spc + s, buf))
+				return false;
+			done += take;
+		}
+		prev = nc;
+	}
+	return true;
+}
+
+static bool make_node(struct fat_fs *fs, uint32_t dir_cluster, const char *name, uint8_t attr,
+		      struct dir_slot *slot)
+{
+	uint8_t ent[32];
+	struct dir_slot free_slot;
+	struct fat_dirent ex;
+
+	if (!fs || !name || !name[0] || !fs->dev->writable)
+		return false;
+	if (fat_find(fs, dir_cluster, name, &ex) != 0)
+		return false;				/* there, or the directory would not read */
+	if (!dir_slot(fs, dir_cluster, &free_slot))
+		return false;
+	memset(ent, 0, sizeof ent);
+	sfn_make(name, ent);
+	ent[11] = attr;
+	if (!put_entry(fs, &free_slot, ent))
+		return false;
+	*slot = free_slot;
+	return true;
+}
+
+bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, const void *data,
+		    unsigned len)
+{
+	if (fs && fs->bits == 32 && dir_cluster == 0)
+		dir_cluster = fs->root_cluster;
+	struct dir_slot slot;
+	uint8_t sec[BLK_SECTOR];
+	struct fat_dirent ex;
+	uint32_t first = 0;
+	int found;
+
+	if (!fs || !name || !fs->dev->writable || (!data && len))
+		return false;
+	found = fat_find(fs, dir_cluster, name, &ex);
+	if (found < 0)
+		return false;
+	if (found == 1) {
+		if (ex.dir)
+			return false;
+		if (find_slot(fs, dir_cluster, name, &slot) != 1)
+			return false;
+		if (!free_chain(fs, ex.first))
+			return false;
+	} else if (!make_node(fs, dir_cluster, name, 0x20, &slot)) {
+		return false;
+	}
+	if (!write_chain(fs, data, len, &first))
+		return false;
+	if (!rd(fs, slot.lba, sec))
+		return false;
+	/* The entry is patched where it stands: the name and the dates stay as they are. */
+	sec[slot.off + 26] = (uint8_t)(first & 0xFF);
+	sec[slot.off + 27] = (uint8_t)((first >> 8) & 0xFF);
+	if (fs->bits == 32) {
+		sec[slot.off + 20] = (uint8_t)((first >> 16) & 0xFF);
+		sec[slot.off + 21] = (uint8_t)((first >> 24) & 0xFF);
+	}
+	sec[slot.off + 28] = (uint8_t)(len & 0xFF);
+	sec[slot.off + 29] = (uint8_t)((len >> 8) & 0xFF);
+	sec[slot.off + 30] = (uint8_t)((len >> 16) & 0xFF);
+	sec[slot.off + 31] = (uint8_t)((len >> 24) & 0xFF);
+	return wr(fs, slot.lba, sec);
+}
+
+bool fat_mkdir(struct fat_fs *fs, uint32_t dir_cluster, const char *name)
+{
+	if (fs && fs->bits == 32 && dir_cluster == 0)
+		dir_cluster = fs->root_cluster;
+	struct dir_slot slot;
+	uint8_t sec[BLK_SECTOR];
+	uint32_t nc;
+
+	if (!make_node(fs, dir_cluster, name, 0x10, &slot))
+		return false;
+	nc = alloc_cluster(fs);
+	if (!nc)
+		return false;
+	/* "." and ".." are what make a directory a directory to every other reader. */
+	memset(sec, 0, sizeof sec);
+	memset(sec, ' ', 11);
+	sec[0] = '.';
+	sec[11] = 0x10;
+	sec[26] = (uint8_t)(nc & 0xFF);
+	sec[27] = (uint8_t)((nc >> 8) & 0xFF);
+	if (fs->bits == 32) {
+		sec[20] = (uint8_t)((nc >> 16) & 0xFF);
+		sec[21] = (uint8_t)((nc >> 24) & 0xFF);
+	}
+	memset(sec + 32, ' ', 11);
+	sec[32] = '.';
+	sec[33] = '.';
+	sec[43] = 0x10;
+	/* A directory whose parent is the root says 0 there, on FAT12, 16 and 32 alike: the root has
+	 * no cluster of its own on 12 and 16, and a FAT32 root is written as 0 too. Writing the
+	 * root's first cluster here is what fsck.fat calls an invalid '..' entry. */
+	{
+		uint32_t parent = (fs->bits == 32 ? dir_cluster == fs->root_cluster : dir_cluster == 0)
+					  ? 0 : dir_cluster;
+		sec[32 + 26] = (uint8_t)(parent & 0xFF);
+		sec[32 + 27] = (uint8_t)((parent >> 8) & 0xFF);
+		if (fs->bits == 32) {
+			sec[32 + 20] = (uint8_t)((parent >> 16) & 0xFF);
+			sec[32 + 21] = (uint8_t)((parent >> 24) & 0xFF);
+		}
+	}
+	if (!wr(fs, fs->data_lba + (nc - 2) * fs->spc, sec))
+		return false;
+	if (!rd(fs, slot.lba, sec))
+		return false;
+	sec[slot.off + 26] = (uint8_t)(nc & 0xFF);
+	sec[slot.off + 27] = (uint8_t)((nc >> 8) & 0xFF);
+	if (fs->bits == 32) {
+		sec[slot.off + 20] = (uint8_t)((nc >> 16) & 0xFF);
+		sec[slot.off + 21] = (uint8_t)((nc >> 24) & 0xFF);
+	}
+	return wr(fs, slot.lba, sec);
+}
+
+bool fat_unlink(struct fat_fs *fs, uint32_t dir_cluster, const char *name)
+{
+	if (fs && fs->bits == 32 && dir_cluster == 0)
+		dir_cluster = fs->root_cluster;
+	struct dir_slot slot;
+	uint8_t sec[BLK_SECTOR];
+	struct fat_dirent ex;
+
+	if (!fs || !name || !fs->dev->writable)
+		return false;
+	if (fat_find(fs, dir_cluster, name, &ex) != 1)
+		return false;
+	if (ex.dir) {
+		struct fat_dirent kids[2];
+		int n = fat_list(fs, ex.first, kids, 2);
+		if (n != 0)
+			return false;		/* not empty, or the directory would not read */
+	}
+	if (find_slot(fs, dir_cluster, name, &slot) != 1)
+		return false;
+	if (!rd(fs, slot.lba, sec))
+		return false;
+	if (!free_chain(fs, ex.first))
+		return false;
+	sec[slot.off] = 0xE5;
+	return wr(fs, slot.lba, sec);
 }
 
 static void put_str(char *out, unsigned max, unsigned *n, const char *s)

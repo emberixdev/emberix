@@ -31,6 +31,7 @@ struct fat_fs {
 	uint32_t root_cluster;		/* FAT32 only */
 	uint32_t clusters;		/* data clusters on the volume */
 	unsigned bits;			/* 12, 16 or 32 */
+	uint32_t fsinfo_lba;		/* FAT32's free-cluster hint sector, 0 when there is none */
 };
 
 struct fat_dirent {
@@ -62,6 +63,20 @@ uint32_t fat_chain_next(struct fat_fs *fs, uint32_t cluster);
 
 /* A one-line description of the volume, for the shell. */
 void fat_describe(const struct fat_fs *fs, char *out, unsigned max);
+
+/* Create a file, or replace the contents of one that is already there, in the directory
+ * dir_cluster (0 is the root of a FAT12/16 volume). False on a device that is not writable, on a
+ * name that is already a directory, or when the volume has no free cluster. Names are written as
+ * 8.3 in the volume's own case; the long name a caller passes is only used to find the entry. */
+bool fat_write_file(struct fat_fs *fs, uint32_t dir_cluster, const char *name, const void *data,
+		    unsigned len);
+
+/* A directory with its "." and ".." entries. */
+bool fat_mkdir(struct fat_fs *fs, uint32_t dir_cluster, const char *name);
+
+/* Mark a name deleted and give its clusters back. A directory is removed only when it is empty,
+ * so an unlink can never orphan a subtree. */
+bool fat_unlink(struct fat_fs *fs, uint32_t dir_cluster, const char *name);
 
 /* Part of a file, by offset, so a caller handing out bytes a page at a time does not walk the
  * chain from the start for every read. */

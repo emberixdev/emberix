@@ -150,6 +150,131 @@ static void check_volume(const char *path, unsigned sectors, unsigned bits, unsi
 	close_volume();
 }
 
+/* ---- writing: the same volumes, copied into memory and written to ----
+ *
+ * A copy is what makes this a test of the writer rather than of the image: the volume under test
+ * is a real mkfs.fat volume, the device underneath it is writable, and the image the test leaves
+ * behind is checked by fsck.fat and mtype outside this program, so a writer that agrees only with
+ * its own reader fails.
+ */
+static uint8_t *rwbuf;
+static uint64_t rwbytes;
+
+static bool rw_read(struct block_dev *d, uint64_t lba, unsigned count, void *dst)
+{
+	(void)d;
+	if (lba * BLK_SECTOR + (uint64_t)count * BLK_SECTOR > rwbytes)
+		return false;
+	memcpy(dst, rwbuf + lba * BLK_SECTOR, (size_t)count * BLK_SECTOR);
+	return true;
+}
+
+static bool rw_write(struct block_dev *d, uint64_t lba, unsigned count, const void *src)
+{
+	(void)d;
+	if (lba * BLK_SECTOR + (uint64_t)count * BLK_SECTOR > rwbytes)
+		return false;
+	memcpy(rwbuf + lba * BLK_SECTOR, src, (size_t)count * BLK_SECTOR);
+	return true;
+}
+
+static struct block_dev rw = { .name = "hd0", .writable = true, .read = rw_read, .write = rw_write };
+
+static uint8_t big[5000], back[5000];
+
+static void check_write(const char *path, unsigned sectors, const char *dump)
+{
+	struct fat_fs fs;
+	struct fat_dirent e, e2;
+	size_t bytes = (size_t)sectors * BLK_SECTOR;
+	FILE *f;
+
+	rwbytes = bytes;
+	rwbuf = malloc(bytes);
+	if (!rwbuf) {
+		CHECK(0 && "no memory for the volume");
+		return;
+	}
+	f = fopen(path, "rb");
+	CHECK(f != NULL);
+	if (!f) {
+		free(rwbuf);
+		rwbuf = NULL;
+		return;
+	}
+	CHECK(fread(rwbuf, 1, bytes, f) == bytes);
+	fclose(f);
+	rw.sectors = sectors;
+	blk_reset();
+	CHECK(blk_register(&rw));
+	CHECK(fat_probe(&rw, &fs));
+
+	for (unsigned i = 0; i < sizeof big; i++)
+		big[i] = (uint8_t)(i * 7 + 3);
+
+	/* a file bigger than one cluster, read back through a fresh probe */
+	CHECK(fat_write_file(&fs, 0, "EMBX.TXT", big, sizeof big));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBX.TXT", &e) == 1);
+	CHECK(!e.dir && e.size == sizeof big);
+	CHECK(fat_read_file(&fs, &e, back, sizeof back) == (int)sizeof big);
+	CHECK(memcmp(big, back, sizeof big) == 0);
+
+	/* shorter over it, then longer than the first: the chain is freed and rebuilt each time */
+	CHECK(fat_write_file(&fs, 0, "EMBX.TXT", big, 100));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBX.TXT", &e) == 1 && e.size == 100);
+	CHECK(fat_read_file(&fs, &e, back, sizeof back) == 100);
+	CHECK(memcmp(big, back, 100) == 0);
+	CHECK(fat_write_file(&fs, 0, "EMBX.TXT", big, 4000));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBX.TXT", &e) == 1 && e.size == 4000);
+	CHECK(fat_read_file(&fs, &e, back, sizeof back) == 4000);
+	CHECK(memcmp(big, back, 4000) == 0);
+
+	/* a directory, a file inside it, and the refusal to remove a directory that holds one. The
+	 * names are ours rather than SUB: the images already hold a SUB two levels down, and a test
+	 * that reuses a name in the volume it is writing to is testing the volume, not the writer. */
+	CHECK(fat_mkdir(&fs, 0, "EMBXDIR"));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBXDIR", &e) == 1 && e.dir);
+	CHECK(fat_write_file(&fs, e.first, "EMBX.IN", "hello", 5));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBXDIR", &e) == 1 && e.dir);
+	CHECK(fat_find(&fs, e.first, "EMBX.IN", &e2) == 1 && e2.size == 5);
+	CHECK(fat_read_file(&fs, &e2, back, 8) == 5 && memcmp(back, "hello", 5) == 0);
+	CHECK(!fat_unlink(&fs, 0, "EMBXDIR"));
+	CHECK(fat_unlink(&fs, e.first, "EMBX.IN"));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBXDIR", &e) == 1 && fat_find(&fs, e.first, "EMBX.IN", &e2) == 0);
+	CHECK(fat_unlink(&fs, 0, "EMBXDIR"));
+	CHECK(fat_probe(&rw, &fs));
+	CHECK(fat_find(&fs, 0, "EMBXDIR", &e) == 0);
+
+	/* names that are not there, and a name already taken by a directory */
+	CHECK(!fat_unlink(&fs, 0, "NOPE.TXT"));
+	CHECK(fat_mkdir(&fs, 0, "EMBXD2"));
+	CHECK(!fat_write_file(&fs, 0, "EMBXD2", "x", 1));
+
+	/* a read-only device is refused before anything is allocated */
+	{
+		struct fat_fs ro = fs;
+		ro.dev = &fd;
+		CHECK(!fat_write_file(&ro, 0, "NOPE.TXT", "x", 1));
+		CHECK(!fat_unlink(&ro, 0, "EMBX.TXT"));
+	}
+
+	/* the image the test leaves for the outside checkers */
+	f = fopen(dump, "wb");
+	CHECK(f != NULL);
+	if (f) {
+		CHECK(fwrite(rwbuf, 1, bytes, f) == bytes);
+		fclose(f);
+	}
+	free(rwbuf);
+	rwbuf = NULL;
+}
+
 int main(void)
 {
 	struct fat_fs fs;
@@ -188,6 +313,10 @@ int main(void)
 	check_volume("tests/images/fat12-floppy.img", 2880, 12, 1, true);
 	check_volume("tests/images/fat16-16mb.img", 32768, 16, 4, true);
 	check_volume("tests/images/fat32-64mb.img", 131072, 32, 1, false);
+
+	/* ---- writing: a fixed root (FAT12) and a cluster root (FAT32) ---- */
+	check_write("tests/images/fat12-floppy.img", 2880, "/tmp/fat12-written.img");
+	check_write("tests/images/fat32-64mb.img", 131072, "/tmp/fat32-written.img");
 
 	TEST_DONE();
 }
