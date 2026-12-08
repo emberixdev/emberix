@@ -688,18 +688,25 @@ TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm 
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
 TESTNAMES := $(TESTNAMES) test_fbcon test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile test_logon test_reg
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
+# A test binary is one gcc call over the tree's sources and the headers they include, and a
+# one-step compile has no per-object .d to read back. So the dependency is named instead: every
+# header in the tree. It costs a rebuild of the tests when a header changes, and it buys the thing
+# that matters - a stale test binary cannot sit in build/ passing a check the source no longer
+# makes. That is how a red test_gui survived a whole green suite after the 0.6.0-m1 cut.
+TREE_HEADERS := $(shell find include kernel tests -name '*.h' 2>/dev/null)
+
 .SECONDEXPANSION:
-$(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h
+$(B)/tests/%: tests/%.c $$(SRC_$$*) $(HSTUB) tests/harness.h $(TREE_HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HFLAGS) -DHOST_TEST $< $(SRC_$*) $(HSTUB) -o $@
 # The real switch.S, without the sanitizers: they cannot follow a stack that moves.
-$(B)/tests/test_switch: tests/test_switch.c $(K)/arch/x86_64/switch.S tests/harness.h
+$(B)/tests/test_switch: tests/test_switch.c $(K)/arch/x86_64/switch.S tests/harness.h $(TREE_HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -std=gnu17 -g -O1 -Wall -Wextra -Werror -Iinclude -Ikernel/include \
 	  tests/test_switch.c $(K)/arch/x86_64/switch.S -o $@
 
 # Takes the program as an argument, like demoelf, so it is not in the generic loop.
-$(B)/tests/test_demoptr: tests/test_demoptr.c $(K)/core/elf.c $(HSTUB) tests/harness.h
+$(B)/tests/test_demoptr: tests/test_demoptr.c $(K)/core/elf.c $(HSTUB) tests/harness.h $(TREE_HEADERS)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HFLAGS) -DHOST_TEST tests/test_demoptr.c $(K)/core/elf.c $(HSTUB) -o $@
 

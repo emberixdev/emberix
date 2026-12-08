@@ -2348,12 +2348,32 @@ void wm_taskbar_reflow(void)
 	wm_work_area(&ax, &ay, &aw, &ah);
 	for (unsigned i = 0; i < count; i++) {
 		struct wm_window *w = &windows[i];
-		if (!w->used || w->overlay || !w->maximized)
+		if (!w->used || w->overlay)
 			continue;
-		w->x = ax;
-		w->y = ay;
-		w->w = aw;
-		w->h = ah;
+		if (w->maximized) {
+			w->x = ax;
+			w->y = ay;
+			w->w = aw;
+			w->h = ah;
+			continue;
+		}
+		/* A window that was inside the old work area can be outside the new one: with the bar
+		 * docked left, a window at x = 0 has its first characters under the bar. So the window
+		 * goes back inside - shrunk only when it is bigger than the area it now has, and moved
+		 * rather than resized otherwise, which is what a person expects of a window they did
+		 * not resize. */
+		if (w->w > aw)
+			w->w = aw;
+		if (w->h > ah)
+			w->h = ah;
+		if (w->x < ax)
+			w->x = ax;
+		if (w->y < ay)
+			w->y = ay;
+		if (w->x + w->w > ax + aw)
+			w->x = ax + aw - w->w;
+		if (w->y + w->h > ay + ah)
+			w->y = ay + ah - w->h;
 	}
 }
 

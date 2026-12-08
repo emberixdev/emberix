@@ -458,5 +458,8 @@ int main(void)
 	}
 
 	printf("test_e2e: %u windows, theme %s\n", wm_count(), theme_current()->name);
-	return 0;
+	/* The checks above count. Without this the test printed its failures and returned 0, so
+	 * the suite called a red end-to-end run green - which is how a broken bar menu survived
+	 * a whole green suite after the 0.6.0-m1 cut. */
+	TEST_DONE();
 }
