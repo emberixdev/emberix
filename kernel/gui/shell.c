@@ -92,7 +92,7 @@ static const struct shell_cmd commands[] = {
 	{ "close", "<n>", "close a window by its number" },
 	{ "theme", "[name]", "show or switch the theme; `theme` alone lists them" },
 	{ "taskbar", "[dock <edge>|lock <on|off>|height <px>|menu]",
-	  "where the bar is docked, how thick it is, and whether it can be moved" },
+	  "the bar: where it is docked, how thick it is, whether it is locked, and its own menu" },
 	{ "max", "[n]", "maximize a window, or restore it; no number means the focused one" },
 	{ "glass", "[on|off]", "the Aero frame: the wallpaper blurred behind each window" },
 	{ "anim", "[on|off]", "window open and close animations" },
