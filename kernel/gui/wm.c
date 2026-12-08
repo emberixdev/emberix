@@ -2258,6 +2258,10 @@ static void draw_taskbar(struct surface *s, const struct gui_theme *t)
 static bool prev_left;
 static int drag_id;             /* the window being dragged, or 0 */
 static int drag_dx, drag_dy;    /* where inside its title bar the drag started */
+/* Dragging the bar itself, when it is unlocked: XP lets the bar be dragged to another edge, and
+ * its inner edge dragged to change its thickness. While it is locked neither happens. */
+enum { TB_GRAB_NONE = 0, TB_GRAB_EDGE, TB_GRAB_BAR };
+static int tb_grab;
 
 static void (*close_hook)(int win);
 static void (*message_hook)(uint32_t owner, uint32_t msg, uint64_t wparam, uint64_t lparam);
@@ -2486,6 +2490,17 @@ void wm_mouse_move(int x, int y)
 		y = screen_h - 1;
 	cur_x = x;
 	cur_y = y;
+	if (tb_grab == TB_GRAB_EDGE && !tb.locked) {
+		int t;
+		switch (tb.dock) {
+		case TB_DOCK_TOP: t = y; break;
+		case TB_DOCK_LEFT: t = x; break;
+		case TB_DOCK_RIGHT: t = screen_w - x; break;
+		default: t = screen_h - y; break;
+		}
+		wm_taskbar_set_thickness(t);
+		return;
+	}
 	/* which caption button is under the pointer, for the hover state */
 	{
 		cap_hover_win = 0;
@@ -2550,6 +2565,15 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 	bool released = !left && prev_left;
 	prev_left = left;
 	if (released) {
+		if (tb_grab == TB_GRAB_BAR && !tb.locked) {
+			int dl = x, dr = screen_w - x, dt = y, db = screen_h - y;
+			int d = dl, dock = TB_DOCK_LEFT;
+			if (dr < d) { d = dr; dock = TB_DOCK_RIGHT; }
+			if (dt < d) { d = dt; dock = TB_DOCK_TOP; }
+			if (db < d) { d = db; dock = TB_DOCK_BOTTOM; }
+			wm_taskbar_set_dock(dock);
+		}
+		tb_grab = TB_GRAB_NONE;
 		drag_id = 0;
 		return;
 	}
@@ -2589,6 +2613,18 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 				wm_raise(windows[i].id);
 				return;
 			}
+		}
+		/* the bar's own drag: the inner edge changes its thickness, anywhere else moves it to
+		 * another edge when the button comes up - and neither happens while it is locked */
+		if (!tb.locked) {
+			int inner;
+			switch (tb.dock) {
+			case TB_DOCK_TOP: inner = (bar_y + bar_h) - y; break;
+			case TB_DOCK_LEFT: inner = (bar_x + bar_w) - x; break;
+			case TB_DOCK_RIGHT: inner = x - bar_x; break;
+			default: inner = y - bar_y; break;
+			}
+			tb_grab = (inner >= 0 && inner < uu(6)) ? TB_GRAB_EDGE : TB_GRAB_BAR;
 		}
 		return;
 	}

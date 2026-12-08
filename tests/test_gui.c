@@ -187,6 +187,37 @@ int main(void)
 	CHECK(!wm_taskbar_locked());
 	wm_taskbar_set_locked(true);
 	wm_taskbar_set_dock(WM_TASKBAR_BOTTOM);
+
+	/* the bar's own drag, through the same mouse entry point the desktop uses: the inner edge
+	 * changes the thickness and the body moves the bar, and a locked bar does neither */
+	/* a press on the desktop first: a menu left open by an earlier check would spend the next
+	 * click on closing itself, and the bar would never see it */
+	wm_mouse_buttons(W / 2, H / 2, true, false);
+	wm_mouse_buttons(W / 2, H / 2, false, false);
+	int before = wm_taskbar_thickness();
+	wm_mouse_buttons(W / 2, H - before + 1, true, false);   /* the bar's inner edge */
+	wm_mouse_move(W / 2, H - before - 40);
+	wm_mouse_buttons(W / 2, H - before - 40, false, false);
+	CHECK(wm_taskbar_thickness() == before);              /* locked: the edge did not follow */
+	wm_taskbar_set_locked(false);
+	wm_mouse_buttons(W / 2, H - before + 1, true, false);
+	wm_mouse_move(W / 2, H - before - 40);
+	wm_mouse_buttons(W / 2, H - before - 40, false, false);
+	CHECK(wm_taskbar_thickness() == before + 40);         /* unlocked: it did */
+	wm_taskbar_set_thickness(before);
+	wm_taskbar_set_locked(true);
+	wm_mouse_buttons(W / 2, H - before + 20, true, false);  /* the body of the bar */
+	wm_mouse_move(4, H / 2);
+	wm_mouse_buttons(4, H / 2, false, false);
+	CHECK(wm_taskbar_dock() == WM_TASKBAR_BOTTOM);        /* locked: it stays where it was */
+	wm_taskbar_set_locked(false);
+	wm_mouse_buttons(W / 2, H - before + 20, true, false);
+	wm_mouse_move(4, H / 2);
+	wm_mouse_buttons(4, H / 2, false, false);
+	CHECK(wm_taskbar_dock() == WM_TASKBAR_LEFT);          /* unlocked: dropped at the nearest edge */
+	wm_taskbar_set_locked(true);
+	wm_taskbar_set_dock(WM_TASKBAR_BOTTOM);
+	wm_taskbar_set_thickness(wm_taskbar_height());
 	struct wm_window *a = wm_open("one", 20, 30, 100, 80, 0, false);
 	CHECK(a != NULL);
 	CHECK(a->id == 1 && a->x == 20 && a->y == 30 && a->w == 100 && a->h == 80);
