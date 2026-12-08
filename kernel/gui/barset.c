@@ -80,6 +80,47 @@ static const char *store_path(void)
 	return path;
 }
 
+/*
+ * An explicit act, never a side effect of a boot: put a hive on a data volume that has none yet.
+ * store_path() refuses a volume with no hive, because writing our file onto the first disk that
+ * happens to be attached is how someone else's data is lost. This is the other half of that rule -
+ * the person asking for it, from the shell, with a volume attached on purpose.
+ */
+bool wm_registry_init_volume(char *out, size_t cap)
+{
+	if (!out || cap == 0)
+		return false;
+	out[0] = '\0';
+	if (vfs_find(WM_REG_VOLUME) < 0) {
+		for (unsigned i = 0; i < blk_count(); i++) {
+			struct block_dev *d = blk_at(i);
+			if (!d || !strcmp(d->name, "hd0"))
+				continue;
+			if (vfs_mount(d, WM_REG_VOLUME) >= 0)
+				break;
+		}
+	}
+	if (vfs_find(WM_REG_VOLUME) < 0) {
+		ksnprintf(out, cap, "no data volume took a mount");
+		return false;
+	}
+	if (vfs_find(WM_REG_HIVE) >= 0) {
+		ksnprintf(out, cap, "%s already holds a hive", WM_REG_HIVE);
+		return false;
+	}
+	if (vfs_find(WM_REG_HIVE_OLD) >= 0) {
+		ksnprintf(out, cap, "%s holds the old name; a boot migrates it, this does not",
+			  WM_REG_HIVE_OLD);
+		return false;
+	}
+	if (!reg_save(WM_REG_HIVE)) {
+		ksnprintf(out, cap, "%s", reg_error());
+		return false;
+	}
+	ksnprintf(out, cap, "%s", WM_REG_HIVE);
+	return true;
+}
+
 void wm_apply_registry(void)
 {
 	unsigned v;

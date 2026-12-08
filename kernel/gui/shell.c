@@ -95,7 +95,7 @@ static const struct shell_cmd commands[] = {
 	{ "theme", "[name]", "show or switch the theme; `theme` alone lists them" },
 	{ "taskbar", "[dock <edge>|lock <on|off>|height <px>|menu]",
 	  "the bar: where it is docked, how thick it is, whether it is locked, and its own menu" },
-	{ "reg", "[set <path>\\<name>=<value>|get <key>|del <key>|save <file>|load <file>]",
+	{ "reg", "[set <path>\\<name>=<value>|get <key>|del <key>|save <file>|load <file>|init]",
 	  "the settings store: a value set here is a value the system reads" },
 	{ "max", "[n]", "maximize a window, or restore it; no number means the focused one" },
 	{ "glass", "[on|off]", "the Aero frame: the wallpaper blurred behind each window" },
@@ -935,6 +935,18 @@ static void cmd_reg(unsigned argc, char (*arg)[96])
 		return;
 	}
 	const char *sub = arg[1];
+	if (!strcmp(sub, "init")) {
+		/* The explicit act: a hive onto a data volume that has none. Nothing in the boot
+		 * path calls this, and a volume with no hive is refused there on purpose. */
+		char path[64];
+		if (wm_registry_init_volume(path, sizeof path))
+			outf("reg: a hive is on the volume at %s", path);
+		else {
+			ksnprintf(msg, sizeof(msg), "reg: no volume was initialised: %s", path);
+			problem(msg);
+		}
+		return;
+	}
 	if (!strcmp(sub, "set") && argc >= 3) {
 		char *eq = NULL;
 		for (char *p = arg[2]; *p; p++)

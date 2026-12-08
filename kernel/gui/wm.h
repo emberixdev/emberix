@@ -120,6 +120,8 @@ void wm_taskbar_reflow(void);
  * set at run time moves the bar at once), and wm_save_registry() records the bar as it stands. */
 #define WM_REG_TASKBAR "Software\\Emberix\\Taskbar"
 void wm_registry_boot(void);
+/* the explicit act: a hive on a data volume that has none; the path it wrote, or why it did not */
+bool wm_registry_init_volume(char *out, size_t cap);
 void wm_apply_registry(void);
 void wm_save_registry(void);
 
