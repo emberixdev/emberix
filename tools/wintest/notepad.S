@@ -17,7 +17,10 @@
  *           16 CreateMenu       17 AppendMenuW     18 SetMenu
  *   gdi32   0 TextOutW  1 Rectangle  2 CreateSolidBrush  3 DeleteObject
  *   kernel32 0 ExitProcess
- */
+  *
+ * GetClientRect takes a window handle, NOT the device context BeginPaint returns. The DC is 1
+ * and asking about it is asking about no window at all.
+*/
 	.section .iat, "aw", @progbits
 	.globl iat
 iat:	.space 192

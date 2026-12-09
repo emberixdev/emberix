@@ -22,7 +22,10 @@
  *
  * Everything is RIP-relative, so the image runs wherever the loader maps it. The code and its
  * data are one flat blob placed at RVA 0x1000; see tools/mkpexe2.py and tools/wintest/loop.ld.
- */
+  *
+ * GetClientRect takes a window handle, NOT the device context BeginPaint returns. The DC is 1
+ * and asking about it is asking about no window at all.
+*/
 	.section .iat, "aw", @progbits
 	.globl iat
 iat:	.space 192			/* the first table: user32 */

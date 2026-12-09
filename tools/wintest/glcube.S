@@ -29,7 +29,10 @@
  *
  * Exit codes: 0 the loop ended, 7 the GL wiring failed (pixel format, context, version string or
  * glGetError).
- */
+  *
+ * GetClientRect takes a window handle, NOT the device context BeginPaint returns. The DC is 1
+ * and asking about it is asking about no window at all.
+*/
 	.section .iat, "aw", @progbits
 	.globl iat
 iat:	.space 192

@@ -26,7 +26,10 @@
  *           12 FillRect         13 InvalidateRect  14 SetTextColor    15 SetBkColor
  *   gdi32   0 TextOutW
  *   kernel32 0 Sleep  1 ExitProcess
- */
+  *
+ * GetClientRect takes a window handle, NOT the device context BeginPaint returns. The DC is 1
+ * and asking about it is asking about no window at all.
+*/
 	.section .iat, "aw", @progbits
 	.globl iat
 iat:	.space 192
