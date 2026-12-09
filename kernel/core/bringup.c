@@ -711,8 +711,11 @@ bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t why
 		ksnprintf(why, whycap, "a program is already running (one Cup at a time)");
 		return false;
 	}
+	/* FILE, TIME, CUP, and SETTING: a program the person started from the shell may read and
+	 * write the settings store, which is the same authority the shell's own `reg` had. Nothing
+	 * else is granted, and the call still answers PROHIBITED when the Shape denies it. */
 	uint32_t caps = cup_cap_bit(SPARK_CAP_FILE) | cup_cap_bit(SPARK_CAP_TIME) |
-			cup_cap_bit(SPARK_CAP_CUP);
+			cup_cap_bit(SPARK_CAP_CUP) | cup_cap_bit(SPARK_CAP_SETTING);
 	if (!cup_create(&exe_cup, "exe", &rt_windows, &map_win32, caps)) {
 		ksnprintf(why, whycap, "no address space for the Cup");
 		return false;
@@ -737,6 +740,8 @@ bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t why
 			kprintf("[fail] gate: entry check: %s\n", gwhy);
 	}
 	win32_gate_begin(gate_user_ok, gate_exit);
+	/* after the reset, not before: the run starts with the line it was given and no other */
+	win32_cmdline_begin();
 	win32_gate_scratch(cup_scratch(&exe_cup));
 	kprintf("exe: PE mapped at %#llx, entry %#llx, %u user ranges, capabilities %#x\n",
 		(unsigned long long)exe_cup.image_base, (unsigned long long)exe_cup.entry,

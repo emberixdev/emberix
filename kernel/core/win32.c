@@ -2351,6 +2351,42 @@ static uint64_t __attribute__((ms_abi)) host_get_windows_directory(uint64_t buf,
 	return copy_out(buf, cap, "/Windows");
 }
 
+/* The line a program was started with. It belongs to the run, not to the system: the shell hands
+ * over the rest of the line it was typed on, and win32_paths_reset() clears it, so a program can
+ * never inherit the line another program was given.
+ *
+ * It is kept in two places because the ring-3 start clears the run's state after the shell has
+ * already said what the line is: win32_cmdline_next holds it until the new run begins, and
+ * win32_cmdline_begin() is what the loader calls once the reset is behind it. A program that is
+ * started with no line gets an empty one, because the next run clears the pending copy too. */
+static char win32_cmdline_next[WIN32_CMD_MAX] = "";
+
+static void copy_cmdline(char *dst, const char *src)
+{
+	size_t i = 0;
+	if (!src)
+		src = "";
+	while (src[i] && i + 1 < WIN32_CMD_MAX) {
+		dst[i] = src[i];
+		i++;
+	}
+	dst[i] = '\0';
+}
+
+void win32_set_cmdline(const char *line)
+{
+	copy_cmdline(win32_cmdline_next, line);
+	copy_cmdline(win32_cmdline, line);
+}
+
+/* Called by the loader once the run's state has been reset: the line the shell named before the
+ * start is the line this run sees, and it is not offered to a second run. */
+void win32_cmdline_begin(void)
+{
+	copy_cmdline(win32_cmdline, win32_cmdline_next);
+	copy_cmdline(win32_cmdline_next, "");
+}
+
 /* kernel32!GetCommandLineA(): the command line this run was given, which is empty until the
  * loader has one to give. An empty string is the truth here, not a made-up program name. */
 static uint64_t __attribute__((ms_abi)) host_get_command_line_a(void)

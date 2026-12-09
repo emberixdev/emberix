@@ -25,6 +25,7 @@
 #include "../time/etime.h"
 #include "cup.h"
 #include "ntver.h"
+#include "reg.h"
 #include "sched.h"
 #include <emberix/spark_gui.h>
 #include "../arch/x86_64/cpu.h"
@@ -113,6 +114,9 @@ static struct spark_ret do_file_open(struct cup *c, uint64_t path_ptr, uint64_t 
 
 /* The GUI's console owner, or 0. Weak: a host build of this file has no window manager. */
 extern unsigned sparkgui_console_owner(void) __attribute__((weak));
+/* The window manager's half of a setting: it reads the same store and puts the bar where the
+ * store says. Weak for the same reason - a build with no window manager has nothing to apply. */
+extern void wm_apply_registry(void) __attribute__((weak));
 
 static bool prov_is(const char *name, size_t len, const char *want, size_t want_len)
 {
@@ -316,6 +320,155 @@ static struct spark_ret do_con_free(void)
 	return ret(spark_gui->console_release(1) ? 1 : 0, 0);
 }
 
+/* ---- the settings store, for a program ---- */
+/*
+ * setting.get, setting.set and setting.list are the store's three verbs, and they are what a
+ * program edits the hive with. A key is one string, "path\name", because that is how the store
+ * names a value everywhere else and a program that has both halves in a buffer does not need a
+ * pointer and a length for each. The row a read fills in is the same shape for both get and
+ * list, so a program prints either one with the same code.
+ */
+#define SETTING_KEY_MAX (REG_PATH_MAX + REG_NAME_MAX + 2)
+
+struct spark_setting_row {
+	uint64_t type;                     /* 0 no such value, REG_DWORD, or REG_STRING */
+	char key[160];                     /* "path\name", as the store spells it */
+	char value[REG_STRING_MAX];        /* the value as text, number or words */
+};
+
+/* A NUL-terminated string out of the Cup, refused rather than run off the end when it does not
+ * end inside the cap. Copied a byte at a time, because that is the only length the kernel can
+ * trust until it has found the NUL. */
+static bool cup_text(const struct cup *c, char *out, size_t cap, uint64_t ptr)
+{
+	if (!ptr || cap == 0)
+		return false;
+	for (size_t i = 0; i < cap; i++) {
+		char ch;
+		if (!cup_copy_in(c, &ch, ptr + i, 1))
+			return false;
+		out[i] = ch;
+		if (!ch)
+			return true;
+	}
+	return false;
+}
+
+/* "path\name" -> the path and the name the store keeps them as. False when either half is
+ * empty, which is the store's own rule for a key. */
+static bool setting_split(char *key, char **path, char **name)
+{
+	char *slash = NULL;
+	for (char *p = key; *p; p++)
+		if (*p == '\\')
+			slash = p;
+	if (!slash || slash == key || !slash[1])
+		return false;
+	*slash = '\0';
+	*path = key;
+	*name = slash + 1;
+	return true;
+}
+
+/* One row, filled from the store's index. False when the index is past the end. */
+static bool setting_row(unsigned i, struct spark_setting_row *row)
+{
+	if (i >= reg_count())
+		return false;
+	memset(row, 0, sizeof(*row));
+	row->type = (uint64_t)reg_value_type(i);
+	ksnprintf(row->key, sizeof(row->key), "%s\\%s", reg_value_path(i), reg_value_name(i));
+	if (reg_value_type(i) == REG_DWORD)
+		ksnprintf(row->value, sizeof(row->value), "%u", reg_value_dword(i));
+	else
+		ksnprintf(row->value, sizeof(row->value), "%s", reg_value_string(i));
+	return true;
+}
+
+/* setting.get(key, row): the row for one key. v0 = OK or the error, v1 = the type. */
+static struct spark_ret do_setting_get(struct cup *c, uint64_t key_ptr, uint64_t row_ptr)
+{
+	char key[SETTING_KEY_MAX];
+	struct spark_setting_row row;
+	if (!cup_text(c, key, sizeof(key), key_ptr) || row_ptr == 0)
+		return ret(SPARK_E_INVALID, 0);
+	char *path = NULL, *name = NULL;
+	if (!setting_split(key, &path, &name))
+		return ret(SPARK_E_INVALID, 0);
+	memset(&row, 0, sizeof(row));
+	unsigned v = 0;
+	if (reg_get_dword(path, name, &v)) {
+		row.type = REG_DWORD;
+		ksnprintf(row.value, sizeof(row.value), "%u", v);
+	} else if (!reg_get_string(path, name, row.value, sizeof(row.value))) {
+		return ret(SPARK_E_NOT_FOUND, 0);
+	} else {
+		row.type = REG_STRING;
+	}
+	ksnprintf(row.key, sizeof(row.key), "%s\\%s", path, name);
+	if (!cup_copy_out(c, row_ptr, &row, sizeof(row)))
+		return ret(SPARK_E_PROHIBITED, 0);
+	return ret(SPARK_E_OK, row.type);
+}
+
+/* setting.set(key, value, type): write a value, or remove the name when there is no value and
+ * no type. v0 = OK or the error. */
+static struct spark_ret do_setting_set(struct cup *c, uint64_t key_ptr, uint64_t value_ptr,
+				       uint64_t type)
+{
+	char key[SETTING_KEY_MAX];
+	if (!cup_text(c, key, sizeof(key), key_ptr))
+		return ret(SPARK_E_INVALID, 0);
+	char *path = NULL, *name = NULL;
+	if (!setting_split(key, &path, &name))
+		return ret(SPARK_E_INVALID, 0);
+	/* A store with nothing to write removes the name: that is what reg delete is, and the
+	 * store's own delete is the only thing that can do it. */
+	if (value_ptr == 0 || type == 0) {
+		if (!reg_delete(path, name))
+			return ret(SPARK_E_NOT_FOUND, 0);
+		if (wm_apply_registry)
+			wm_apply_registry();
+		return ret(SPARK_E_OK, 0);
+	}
+	char value[REG_STRING_MAX];
+	if (!cup_text(c, value, sizeof(value), value_ptr))
+		return ret(SPARK_E_TOO_LARGE, 0);
+	if (type == REG_DWORD) {
+		unsigned v = 0;
+		for (const char *p = value; *p; p++) {
+			if (*p < '0' || *p > '9')
+				return ret(SPARK_E_INVALID, 0);
+			v = v * 10u + (unsigned)(*p - '0');
+		}
+		if (!reg_set_dword(path, name, v))
+			return ret(SPARK_E_NO_SPACE, 0);
+	} else if (type == REG_STRING) {
+		if (!reg_set_string(path, name, value))
+			return ret(SPARK_E_TOO_LARGE, 0);
+	} else {
+		return ret(SPARK_E_INVALID, 0);
+	}
+	/* A value written is a value in force: the bar and the theme read the same store, so a
+	 * program's write reaches the screen the same way the shell's own write did. */
+	if (wm_apply_registry)
+		wm_apply_registry();
+	return ret(SPARK_E_OK, 0);
+}
+
+/* setting.list(index, row): the row at that index. v0 = OK or NOT_FOUND past the end. */
+static struct spark_ret do_setting_list(struct cup *c, uint64_t index, uint64_t row_ptr)
+{
+	struct spark_setting_row row;
+	if (row_ptr == 0)
+		return ret(SPARK_E_INVALID, 0);
+	if (!setting_row((unsigned)index, &row))
+		return ret(SPARK_E_NOT_FOUND, 0);
+	if (!cup_copy_out(c, row_ptr, &row, sizeof(row)))
+		return ret(SPARK_E_PROHIBITED, 0);
+	return ret(SPARK_E_OK, row.type);
+}
+
 /* Stand-ins that exist only inside the cup: values the personality answers with, so no
  * process, no registry and no window manager has to exist for a program to ask about itself. */
 static struct spark_ret do_synthesize(struct cup *c, const char *name, size_t len, uint64_t a1,
@@ -392,6 +545,12 @@ struct spark_ret spark_dispatch(struct cup *c, unsigned id, uint64_t a0, uint64_
 	}
 	case SPARK_TIME_MONO:
 		return ret(0, eclock_monotonic_ns());
+	case SPARK_SETTING_GET:
+		return do_setting_get(c, a0, a1);
+	case SPARK_SETTING_SET:
+		return do_setting_set(c, a0, a1, a2);
+	case SPARK_SETTING_LIST:
+		return do_setting_list(c, a0, a1);
 	case SPARK_ROUTE_DECIDE:
 		return do_route_decide(c, a0, a1, a2, a3);
 	case SPARK_FILE_OPEN:

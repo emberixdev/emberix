@@ -686,7 +686,16 @@ static uint8_t *g_prog_img;
 
 /* A windowed PE .exe: the personality loads it and reports it. It does not run it yet, and
  * the report says why rather than pretending. */
+static void cmd_exe_line(const char *path, bool ring3, const char *line);
+
 static void cmd_exe(const char *path, bool ring3)
+{
+	cmd_exe_line(path, ring3, NULL);
+}
+
+/* The same, for a program that is given the rest of the line the person typed. The line is the
+ * run's own: the loader hands it to GetCommandLineA and the next run clears it. */
+static void cmd_exe_line(const char *path, bool ring3, const char *line)
 {
 	char p[96];
 	int node = resolve_path(path, p, sizeof(p));
@@ -733,9 +742,14 @@ static void cmd_exe(const char *path, bool ring3)
 	     (unsigned long long)r.entry);
 	outf("  %u imports resolved to thunks, %u denied, %u relocations", r.imports, r.denied,
 	     r.relocations);
+	/* The line the program is given is part of what the shell reports, so the person can see
+	 * what it was handed rather than guess. Nothing here parses it: it goes over whole. */
+	if (line)
+		outf("  it was given the line: %s", line);
 	if (ring3) {
 #ifndef HOST_TEST
 		char why[64];
+		win32_set_cmdline(line);
 		if (!win32_start_in_cup(blob, size, why, sizeof(why))) {
 			outf("  ring 3 start failed: %s", why);
 			return;
@@ -896,117 +910,40 @@ static void cmd_rm(const char *path_arg)
 	outf("removed %s", full);
 }
 
-/* The settings store, from the shell: set a value, read it back, list the lot, and put it in a
- * file or take it from one. A key is `path\name` and a set is `path\name=value` in one word, the
- * way the shell's own `set` writes NAME=value: a line splits into three words here, and a key and
- * its value belong together anyway. A value set here is applied at once, so a key something reads
- * is a change on the screen and not only a row in a table. */
-static bool split_key(char *key, char **path, char **name)
-{
-	char *slash = NULL;
-	for (char *p = key; *p; p++)
-		if (*p == '\\')
-			slash = p;
-	if (!slash || slash == key || !slash[1])
-		return false;
-	*slash = '\0';
-	*path = key;
-	*name = slash + 1;
-	return true;
-}
-
-static void cmd_reg(unsigned argc, char (*arg)[96])
+/* The settings store, from the shell. set, get, delete and list belong to /Apps/reg.exe, which
+ * parses the line itself; what is left here is the volume and the file: init puts a hive on a
+ * data volume that has none, save writes the store out, load reads one in. Those three are acts
+ * on a volume and a file, and a program has no path to either. */
+static void cmd_reg(unsigned argc, char (*arg)[96], const char *rest)
 {
 	char msg[160];
-	if (argc < 2) {
-		if (!reg_count()) {
-			out("The store is empty.");
-			return;
-		}
-		outf("%u values in the store:", reg_count());
-		for (unsigned i = 0; i < reg_count(); i++) {
-			if (reg_value_type(i) == REG_DWORD)
-				outf("  %s\\%s = %u", reg_value_path(i), reg_value_name(i),
-				     reg_value_dword(i));
-			else
-				outf("  %s\\%s = \"%s\"", reg_value_path(i), reg_value_name(i),
-				     reg_value_string(i));
-		}
+	const char *sub = argc > 1 ? arg[1] : "";
+	/* set, get, delete and list are /Apps/reg.exe's, not the shell's: the program is handed the
+	 * rest of the line as it was typed, so the argument model is reg.exe's and not the three
+	 * words this shell splits a line into. A bare `reg` lists, which is what it always did.
+	 * init, save and load stay here: they are acts on the volume and the hive file, and a
+	 * program has no path to either. */
+	if (!strcmp(sub, "init") || !strcmp(sub, "save") || !strcmp(sub, "load")) {
+		/* the volume and the file, below */
+	} else {
+		char line[160];           /* WIN32_CMD_MAX: the most GetCommandLineA carries */
+		ksnprintf(line, sizeof(line), "/Apps/reg.exe%s%s", rest[0] ? " " : "",
+			  rest[0] ? rest : " list");
+		cmd_exe_line("/Apps/reg.exe", true, line);
 		return;
 	}
-	const char *sub = arg[1];
 	if (!strcmp(sub, "init")) {
 		/* The explicit act: a hive onto a data volume that has none. Nothing in the boot
 		 * path calls this, and a volume with no hive is refused there on purpose. */
 		char path[64];
-		if (wm_registry_init_volume(path, sizeof path))
-			outf("reg: a hive is on the volume at %s", path);
+		if (wm_registry_init_volume(path, sizeof path)) {
+			if (reg_count())
+				outf("reg: wrote %u values to a new hive at %s", reg_count(), path);
+			else
+				outf("reg: wrote a new, empty hive at %s", path);
+		}
 		else {
-			ksnprintf(msg, sizeof(msg), "reg: no volume was initialised: %s", path);
-			problem(msg);
-		}
-		return;
-	}
-	if (!strcmp(sub, "set") && argc >= 3) {
-		char *eq = NULL;
-		for (char *p = arg[2]; *p; p++)
-			if (*p == '=')
-				eq = p;
-		if (!eq) {
-			problem("reg: set wants <path>\\<name>=<value>, "
-				"for example Software\\Emberix\\Taskbar\\Dock=2.");
-			return;
-		}
-		*eq = '\0';
-		const char *value = eq + 1;
-		char *path = NULL, *name = NULL;
-		if (!split_key(arg[2], &path, &name)) {
-			problem("reg: a key is a path and a name, like "
-				"Software\\Emberix\\Taskbar\\Dock.");
-			return;
-		}
-		/* digits are a number, anything else is words: the store keeps the difference so a
-		 * reader never has to guess what a value is */
-		bool num = value[0] != '\0';
-		for (const char *p = value; *p; p++)
-			if (*p < '0' || *p > '9')
-				num = false;
-		bool stored = num ? reg_set_dword(path, name, parse_uint(value))
-				  : reg_set_string(path, name, value);
-		if (!stored) {
-			ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
-			problem(msg);
-			return;
-		}
-		wm_apply_registry();
-		outf("set %s\\%s = %s", path, name, value);
-		return;
-	}
-	if ((!strcmp(sub, "get") || !strcmp(sub, "del")) && argc >= 3) {
-		char *path = NULL, *name = NULL;
-		if (!split_key(arg[2], &path, &name)) {
-			problem("reg: a key is a path and a name, like "
-				"Software\\Emberix\\Taskbar\\Dock.");
-			return;
-		}
-		if (!strcmp(sub, "del")) {
-			if (!reg_delete(path, name)) {
-				ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
-				problem(msg);
-				return;
-			}
-			wm_apply_registry();
-			outf("removed %s\\%s", path, name);
-			return;
-		}
-		unsigned v = 0;
-		char s[REG_STRING_MAX];
-		if (reg_get_dword(path, name, &v))
-			outf("%s\\%s = %u", path, name, v);
-		else if (reg_get_string(path, name, s, sizeof(s)))
-			outf("%s\\%s = \"%s\"", path, name, s);
-		else {
-			ksnprintf(msg, sizeof(msg), "reg: %s", reg_error());
+			ksnprintf(msg, sizeof(msg), "reg: %s; nothing was written", path);
 			problem(msg);
 		}
 		return;
@@ -1030,8 +967,9 @@ static void cmd_reg(unsigned argc, char (*arg)[96])
 		outf("loaded %u values from %s", reg_count(), arg[2]);
 		return;
 	}
-	problem("reg: say 'reg', 'reg set <path>\\<name>=<value>', 'reg get <key>', "
-		"'reg del <key>', 'reg save <file>' or 'reg load <file>'.");
+	problem("reg: say 'reg init', 'reg save <file>' or 'reg load <file>'. set, get, "
+		"delete and list are /Apps/reg.exe's: 'reg list', 'reg get <path> /v <name>', "
+		"'reg set <path> /v <name> /d <data>'.");
 }
 
 static void cmd_mkdir(const char *path_arg)
@@ -2544,7 +2482,7 @@ static void exec_one(const char *line)
 				"'taskbar height <px>' or 'taskbar menu'.");
 		}
 	} else if (!strcmp(cmd, "reg")) {
-		cmd_reg(argc, arg);
+		cmd_reg(argc, arg, rest);
 	} else if (!strcmp(cmd, "max")) {
 		int id = arg[1][0] ? parse_uint(arg[1]) : 0;
 		struct wm_window *w = id > 0 ? wm_find(id) : win();

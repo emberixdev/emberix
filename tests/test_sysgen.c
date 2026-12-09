@@ -41,10 +41,10 @@ int main(void)
 	CHECK(libs > 0);
 	CHECK(vfs_is_dir(libs));
 
-	/* one file per system library, plus the readme, the notes file, the icon pack, the .exe
-	 * the Win32 path runs, and the six driver files */
+	/* one file per system library, plus the readme, the notes file, the icon pack, the two
+	 * .exe files in /Apps, and the six driver files */
 	unsigned files = sysgen_files(readme);
-	CHECK(files == 12);
+	CHECK(files == 13);
 	CHECK(children(libs) == 2);                 /* kernel32.dll, user32.dll */
 
 	/* the readme is there and says something */
@@ -75,6 +75,16 @@ int main(void)
 		CHECK(hdr[0] == 'M' && hdr[1] == 'Z');
 	}
 
+	/* reg.exe is in the tree too, and it is a PE image as well: the shell runs it in ring 3 */
+	{
+		int rgx = vfs_find("/Apps/reg.exe");
+		CHECK(rgx > 0);
+		CHECK(vfs_size(rgx) > 512);
+		unsigned char hdr[2] = { 0, 0 };
+		CHECK(vfs_read(rgx, 0, hdr, 2) == 2);
+		CHECK(hdr[0] == 'M' && hdr[1] == 'Z');
+	}
+
 	/* the notes file exists, is empty, and the editor can write it */
 	int notes = vfs_find("/Home/notes.txt");
 	CHECK(notes > 0);
@@ -84,8 +94,8 @@ int main(void)
 
 	/* running it again rewrites the files instead of making a second copy of each */
 	int before = vfs_count();
-	/* the notes file is only created once, so a second pass writes eleven files, not twelve */
-	CHECK(sysgen_files(readme) == 11);
+	/* the notes file is only created once, so a second pass writes twelve files, not thirteen */
+	CHECK(sysgen_files(readme) == 12);
 	CHECK(vfs_count() == before);
 	CHECK(children(libs) == 2);
 	/* and the notes file it must not clobber keeps what was written to it */

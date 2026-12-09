@@ -22,6 +22,7 @@
 #include "../kernel/gui/wm.h"
 #include "../kernel/fs/vfs.h"
 #include "../kernel/core/ntver.h"
+#include "../kernel/core/reg.h"
 #include "../kernel/core/dll.h"
 #include "../kernel/image/image.h"
 #include <emberix/version.h>
@@ -32,6 +33,8 @@ extern const size_t builtin_img_logo_bmp_size;
 extern const uint8_t builtin_img_ember_png[];
 extern const size_t builtin_img_ember_png_size;
 extern const uint8_t builtin_testdll[];
+extern const uint8_t builtin_testreg[];
+extern const size_t builtin_testreg_size;
 extern const size_t builtin_testdll_size;
 extern const uint8_t builtin_cinderlights[];
 extern const size_t builtin_cinderlights_size;
@@ -45,6 +48,20 @@ static bool win_has(int id, const char *needle)
 		return false;
 	for (unsigned i = 0; i < w->lines; i++)
 		if (strstr(w->line[i], needle))
+			return true;
+	return false;
+}
+
+/* The shell wraps what it prints at the window's width, so a long report is two lines. This
+ * finds the line holding `head` and checks the line after it holds `tail`, which is what makes
+ * the check about the program's report and not about the echoed command above it. */
+static bool win_wraps(int id, const char *head, const char *tail)
+{
+	struct wm_window *w = wm_find(id);
+	if (!w)
+		return false;
+	for (unsigned i = 0; i + 1 < w->lines; i++)
+		if (strstr(w->line[i], head) && strstr(w->line[i + 1], tail))
 			return true;
 	return false;
 }
@@ -253,6 +270,51 @@ int main(void)
 	type_line("pe /nope.exe");
 	CHECK(win_has(sh, "pe: no such file"));
 	close_dialogs();
+
+	/* ---------- reg is a program, and it gets the line as it was typed ---------- */
+	{
+		int apps_dir = vfs_ensure_dir("/Apps");
+		CHECK(apps_dir >= 0);
+		int rgx = vfs_child(apps_dir, "reg.exe");
+		if (rgx < 0)
+			rgx = vfs_create(apps_dir, "reg.exe");
+		CHECK(rgx > 0);
+		CHECK(vfs_set_contents(rgx, builtin_testreg, builtin_testreg_size));
+
+		unsigned values_before = reg_count();
+		unsigned dock_before = 0;
+		bool had_dock = reg_get_dword("Software\\Emberix\\Taskbar", "Dock", &dock_before);
+
+		/* a bare `reg` is a list, and the line the program is handed is the line typed */
+		type_line("reg list");
+		CHECK(win_has(sh, "exe: /Apps/reg.exe"));
+		CHECK(win_has(sh, "it was given the line: /Apps/reg.exe list"));
+		/* Four words and a slash-switch: the shell's three-word split would have cut this to
+		 * "reg set Software\\Emberix\\Taskbar", so the whole line surviving is the test. The
+		 * window wraps the report at its own width, so the two halves are checked as the two
+		 * lines it prints; the words that would have been lost are in the second one. */
+		type_line("reg set Software\\Emberix\\Taskbar /v Dock /d 2");
+		CHECK(win_wraps(sh, "it was given the line: /Apps/reg.exe set "
+				    "Software\\Emberix\\Taskbar /v", "Dock /d 2"));
+		/* a value with a space keeps its quotes all the way to the program */
+		type_line("reg set Software\\Emberix\\Taskbar /v Name /d \"two words\"");
+		CHECK(win_wraps(sh, "it was given the line: /Apps/reg.exe set", "/d \"two words\""));
+		/* and the shell did none of it itself: the store is exactly as it was */
+		CHECK(reg_count() == values_before);
+		unsigned dock_now = 0;
+		CHECK(reg_get_dword("Software\\Emberix\\Taskbar", "Dock", &dock_now) == had_dock);
+		if (had_dock)
+			CHECK(dock_now == dock_before);
+
+		/* the three acts that stay in the shell: init is refused here for the right reason,
+		 * and the refusal says the volume was left alone */
+		type_line("reg init");
+		CHECK(win_has(sh, "reg: no data volume took a mount; nothing was written"));
+		/* the store verbs the shell used to do are gone from it, and it says where they are */
+		type_line("reg");
+		CHECK(win_has(sh, "it was given the line: /Apps/reg.exe list"));
+		close_dialogs();
+	}
 
 	/* ---------- the text editor types, saves, and reads back ---------- */
 	int note = vfs_create(home, "notes.txt");

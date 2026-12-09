@@ -16,6 +16,8 @@ extern const size_t builtin_testglcube_size __attribute__((weak));
 extern const uint8_t builtin_testspin[] __attribute__((weak));
 extern const uint8_t builtin_testonespark[] __attribute__((weak));
 extern const size_t builtin_testonespark_size __attribute__((weak));
+extern const uint8_t builtin_testreg[] __attribute__((weak));
+extern const size_t builtin_testreg_size __attribute__((weak));
 extern const uint8_t builtin_testconshell[] __attribute__((weak));
 extern const size_t builtin_testconshell_size __attribute__((weak));
 extern const size_t builtin_testspin_size __attribute__((weak));
@@ -185,6 +187,17 @@ unsigned sysgen_files(const char *readme_text)
 		if (op < 0)
 			op = vfs_create(apps, "onespark.exe");
 		if (op >= 0 && vfs_set_contents(op, builtin_testonespark, builtin_testonespark_size))
+			written++;
+	}
+
+	/* reg.exe: the settings store as a program of its own. The shell hands it the line it was
+	 * typed on and the program parses it, so a key, /v, /d and a value with a space in it all
+	 * survive the trip. */
+	if (apps >= 0 && builtin_testreg) {
+		int rg = vfs_child(apps, "reg.exe");
+		if (rg < 0)
+			rg = vfs_create(apps, "reg.exe");
+		if (rg >= 0 && vfs_set_contents(rg, builtin_testreg, builtin_testreg_size))
 			written++;
 	}
 

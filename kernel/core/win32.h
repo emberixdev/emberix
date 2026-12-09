@@ -62,6 +62,11 @@ bool win32_load(const uint8_t *image, size_t size, struct win32_result *out);
  * `why` when it never got that far.
  */
 bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
+/* The line the program about to start was given: GetCommandLineA answers with it, and
+ * win32_paths_reset() clears it, so no run inherits another's. */
+void win32_set_cmdline(const char *line);
+/* the loader's half: apply the line the shell named, once the new run has been reset */
+void win32_cmdline_begin(void);
 /* True once, when the program started by win32_start_in_cup has left: *exit_code is what it
  * exited with, and *faulted says whether it faulted instead of exiting. */
 bool win32_exe_finished(int *exit_code, bool *faulted);
