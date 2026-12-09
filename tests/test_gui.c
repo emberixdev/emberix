@@ -1115,6 +1115,31 @@ int main(void)
 		}
 	}
 
+	/* ---------- a click focuses the window it lands in ----------
+	 * The manager raises the window under the press, and wm_raise() is what sets the focus, so
+	 * these checks are the whole rule: the window a person clicked is the one that has the
+	 * keyboard, whichever way round they click. Compared by id, because raising moves the window
+	 * to the top of the array and every pointer into it is stale from then on. */
+	{
+		struct wm_window *a = wm_open("focus a", 40, 60, 200, 140, 0, false);
+		struct wm_window *b = wm_open("focus b", 300, 220, 200, 140, 0, false);
+		CHECK(a != NULL && b != NULL);
+		if (a && b) {
+			int aid = a->id, bid = b->id;
+			CHECK(wm_focused() && wm_focused()->id == bid);   /* the newest opens focused */
+			wm_mouse_buttons(a->x + a->w / 2, a->y + a->h / 2, true, false);
+			wm_mouse_buttons(a->x + a->w / 2, a->y + a->h / 2, false, false);
+			CHECK(wm_focused() && wm_focused()->id == aid);
+			struct wm_window *w = wm_find(bid);
+			CHECK(w != NULL);
+			if (w) {
+				wm_mouse_buttons(w->x + w->w / 2, w->y + w->h / 2, true, false);
+				wm_mouse_buttons(w->x + w->w / 2, w->y + w->h / 2, false, false);
+				CHECK(wm_focused() && wm_focused()->id == bid);
+			}
+		}
+	}
+
 	free(fb);
 	TEST_DONE();
 }
