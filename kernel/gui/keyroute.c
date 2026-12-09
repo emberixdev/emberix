@@ -50,10 +50,18 @@ void keyroute_dispatch(struct kbd_event ev)
 		ev.special = KBD_NONE;
 		ev.ch = ' ';
 	}
-	/* A console program owns the screen and the keyboard, which is what a text shell is.
+	struct wm_window *f = wm_focused();
+	struct app *a = f ? apps_find_window(f->id) : NULL;
+	/* A console program owns the screen and the keyboard while its own window is the focused
+	 * one, which is what a text shell is. A console that is merely running in the background
+	 * must not eat the keys meant for the window a person is typing in: a program started from
+	 * the shell could not be typed into at all, because this branch took every character before
+	 * the focused window was ever consulted. With nothing focused at all the console keeps the
+	 * keys, so a machine whose focus is lost cannot lose its keyboard with it.
 	 * F10 never reaches here: the desktop takes it first and leaves, so a console can never
 	 * take the machine away from the person at it. */
-	if (sparkgui_console_owned && sparkgui_console_owned()) {
+	if (sparkgui_console_owned && sparkgui_console_owned() &&
+	    (!f || (a && a->kind == APP_SHELL))) {
 		if (ev.special == KBD_NONE && ev.ch)
 			(void)sparkgui_console_key(1, (uint32_t)(unsigned char)ev.ch);
 		else if (ev.special != KBD_NONE)
@@ -81,7 +89,6 @@ void keyroute_dispatch(struct kbd_event ev)
 		wm_focus_next();
 		return;
 	}
-	struct wm_window *f = wm_focused();
 	/* The Start menu is the shell's, not the user's: it takes the arrows, Enter and Escape
 	 * while it is open, even though the keys stay with the window the user was typing in.
 	 * Ordinary characters fall through to that window, because the menu has no search box. */
@@ -89,7 +96,6 @@ void keyroute_dispatch(struct kbd_event ev)
 		return;
 	if (f && f->id == contextmenu_window() && contextmenu_key(to_gui_key(ev.special)))
 		return;
-	struct app *a = f ? apps_find_window(f->id) : NULL;
 	if (!a) {
 		/* a window a Win32 program opened has no app behind it: the character goes to its
 		 * window procedure as WM_CHAR (Backspace and Return are characters too) */

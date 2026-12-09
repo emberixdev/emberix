@@ -22,6 +22,18 @@
 
 static struct kbd_state ks;
 
+/* The console's Spark side is not linked into a host test. These stand in for it, so the rule
+ * about who owns the keyboard can be exercised here as well as in a boot. */
+static bool fake_console_owned;
+static int console_keys;
+bool sparkgui_console_owned(void) { return fake_console_owned; }
+bool sparkgui_console_key(uint8_t kind, uint32_t value)
+{
+	(void)kind; (void)value;
+	console_keys++;
+	return true;
+}
+
 static bool win_has(int id, const char *needle)
 {
 	struct wm_window *w = wm_find(id);
@@ -217,6 +229,32 @@ int main(void)
 	tap(0x11); tap(0x18); tap(0x13); tap(0x26); tap(0x20);   /* world */
 	tap(0x1C);                              /* Enter */
 	CHECK(win_has(sh, "hello world"));
+
+	/* ---------- the console owns the keyboard only while its window is the focused one ----------
+	 * The bug this covers: a program started from the shell could not be typed into at all,
+	 * because the console branch took every character before the focused window was consulted.
+	 * The two checks below are the two halves of the rule - the console keeps the keys while it
+	 * is the focused window, and gives them up when another window has the focus. */
+	fake_console_owned = true;
+	for (int i = 0; i < 8 && (!wm_focused() || wm_focused()->id != sh); i++)
+		wm_focus_next();
+	CHECK(wm_focused() && wm_focused()->id == sh);
+	{
+		int before_console = console_keys;
+		tap(0x1E);                              /* a */
+		CHECK(console_keys > before_console);    /* the focused console still gets it */
+	}
+	(void)app_open_files(vfs_find("/System"));
+	CHECK(apps_count() >= 2);
+	for (int i = 0; i < 8 && (!wm_focused() || wm_focused()->id == sh); i++)
+		wm_focus_next();
+	CHECK(wm_focused() && wm_focused()->id != sh);
+	{
+		int before_console = console_keys;
+		tap(0x1E);                              /* a */
+		CHECK(console_keys == before_console);   /* a background console does not eat it */
+	}
+	fake_console_owned = false;
 
 	TEST_DONE();
 }
