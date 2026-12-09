@@ -426,6 +426,15 @@ bool reg_migrate_file(const char *old_path, const char *new_path)
 	return true;
 }
 
+/* The cost of a save, measured on the host rather than guessed: this writes the whole store as
+ * one text file, so every save is a whole-file rewrite however little changed. A store of three
+ * values is a 110-byte file and one save is 5 sector writes of 512 bytes each - 2560 bytes onto
+ * the volume to change one value - and 6 the first time, when the file is created. The sector
+ * count is flat while the file fits one cluster and grows with the store after that. That is why
+ * a program's write saves once, on commit, and not once per keystroke: see the reg GUI and
+ * do_setting_set in spark_call.c. Measured with a temporary host bench over the writable FAT12
+ * floppy (tests/images/fat12-floppy.img), counting block-layer write calls; the number is the
+ * tree's, not a stopwatch's, and it is here so nobody has to measure it again to find out. */
 bool reg_save(const char *file_path)
 {
 	ok();
