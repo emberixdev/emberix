@@ -374,6 +374,8 @@ pt_tree_text:
 	lea	wbuf(%rip), %rdi
 	mov	$90, %edx
 	call	widen
+	mov	$21, %ecx		/* the tree column: 184 px wide, the text starts at 8 */
+	call	fit
 	mov	%rax, 0x20(%rsp)	/* the fifth argument: how many characters */
 	mov	%rbx, %rcx
 	mov	$8, %edx
@@ -525,6 +527,10 @@ pt_status_draw:
 	lea	wbuf(%rip), %rdi
 	mov	$90, %edx
 	call	widen
+	movl	0x78(%rsp), %ecx	/* the client's width */
+	sub	$8, %ecx		/* the text starts 8 px in */
+	shr	$3, %ecx		/* 8 px a character */
+	call	fit
 	mov	%rax, 0x20(%rsp)
 	mov	%rbx, %rcx
 	mov	$8, %edx
@@ -733,6 +739,23 @@ wd_loop:
 	jmp	wd_loop
 wd_done:
 	mov	%r9, %rax
+	ret
+
+/* fit: cut a widened line to what its column can hold, and say it was cut.
+ * in: %rax = characters, %ecx = how many fit, %rdi = the wide buffer
+ * out: %rax = characters to draw; the last three are "..." when anything was dropped. */
+fit:
+	cmp	%rcx, %rax
+	jbe	fit_done
+	mov	%rcx, %rax
+	cmp	$3, %rax
+	jb	fit_done
+	sub	$3, %rax
+	movw	$'.', (%rdi,%rax,2)
+	movw	$'.', 2(%rdi,%rax,2)
+	movw	$'.', 4(%rdi,%rax,2)
+	add	$3, %rax
+fit_done:
 	ret
 
 /* put_dec(rdi destination, rsi value): the decimal digits, NUL terminated; rax = the length */
