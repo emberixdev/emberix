@@ -822,7 +822,6 @@ static uint64_t __attribute__((ms_abi)) host_create_window(uint64_t exstyle, uin
 					height, WIN32_CUP_OWNER, false);
 	if (!win)
 		return 0;
-	wm_write_line(win, "opened by a PE .exe: user32!CreateWindowExW");
 	struct win32_window *sw = NULL;
 	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
 		if (!wwindows[i].used) {
