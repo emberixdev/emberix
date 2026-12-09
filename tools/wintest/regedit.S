@@ -322,7 +322,7 @@ paint:
 	lea	0x28(%rsp), %rdx
 	call	*iat+72(%rip)		/* BeginPaint(hwnd, &ps) */
 	mov	%rax, %rbx		/* the device context */
-	mov	%rbx, %rcx
+	mov	hwnd(%rip), %rcx
 	lea	0x70(%rsp), %rdx
 	call	*iat+88(%rip)		/* GetClientRect(hwnd, &rc) */
 	mov	0x7C(%rsp), %rax	/* rc.bottom */

@@ -434,6 +434,10 @@ struct win32_window {
 	uint32_t *back;                 /* ring-3 programs: the window's retained pixels */
 	struct surface bsurf;
 	int bw, bh;
+	/* The client rect the window manager hands this window to paint into. It is the only
+	 * honest answer to GetClientRect: bw and bh are the size the program asked for, which
+	 * includes the frame the window manager draws around the client area. */
+	int cw, ch;
 	bool paint_queued;
 };
 
@@ -707,6 +711,8 @@ static void win32_paint_window(struct surface *s, void *ctx, int x, int y, int w
 	if (!sw || !sw->used || !sw->wndproc || (!loaded_image && !sw->back))
 		return;
 	int top = y, hh = h;
+	sw->cw = w;
+	sw->ch = h;
 	if (sw->menu >= 0 && wmenus[sw->menu].used) {
 		/* the menu bar is the personality's: it is drawn above the program's client area and
 		 * a click on it becomes WM_COMMAND, which is what a real program expects */
@@ -2783,10 +2789,10 @@ static bool client_rect_of(uint64_t hwnd, int32_t r[4])
 		r[0] = r[1] = r[2] = r[3] = 0;
 		return false;
 	}
-	int bottom = w->bh - (w->menu >= 0 ? WIN32_MENU_H : 0);
+	int bottom = w->ch - (w->menu >= 0 ? WIN32_MENU_H : 0);
 	r[0] = 0;
 	r[1] = 0;
-	r[2] = w->bw;
+	r[2] = w->cw;
 	r[3] = bottom < 0 ? 0 : bottom;
 	return true;
 }
@@ -2797,9 +2803,10 @@ static uint64_t __attribute__((ms_abi)) host_get_client_rect(uint64_t hwnd, uint
 	if (!p)
 		return 0;
 	int32_t r[4];
-	if (!client_rect_of(hwnd, r))
+	if (!client_rect_of(hwnd, r)) {
 		kprintf("[warn] win32: GetClientRect asked about a window this layer does not "
 			"know: %#llx\n", (unsigned long long)hwnd);
+	}
 	if (!img_put_n(rc, r, sizeof(r)))
 		return 0;
 	return 1;
