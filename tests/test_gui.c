@@ -76,6 +76,16 @@ static int ink_in(int x0, int y0, int w, int h)
 	return n;
 }
 
+
+/* The message hook the click test installs: it records who the message was for. */
+static int hook_win, hook_owner;
+static void test_hook(uint32_t owner, int win, uint32_t msg, uint64_t wparam, uint64_t lparam)
+{
+	(void)msg; (void)wparam; (void)lparam;
+	hook_win = win;
+	hook_owner = (int)owner;
+}
+
 int main(void)
 {
 	fb = malloc((size_t)W * H * 4);
@@ -1112,6 +1122,26 @@ int main(void)
 			CHECK(pole_top > 0);
 			CHECK(pole_moves == 0);
 			free(wb);
+		}
+	}
+
+	/* ---------- a click says which window it was for ----------
+	 * The owner id alone cannot tell two windows of one program apart, so the message carries the
+	 * window. Two windows with the same owner, a click in the one underneath, and the hook must be
+	 * told the id of the window that was actually clicked. */
+	{
+		struct wm_window *a = wm_open("hook a", 60, 80, 180, 120, 0x57494e33u, false);
+		struct wm_window *b = wm_open("hook b", 300, 240, 180, 120, 0x57494e33u, false);
+		CHECK(a != NULL && b != NULL);
+		if (a && b) {
+			int aid = a->id;
+			hook_win = hook_owner = 0;
+			wm_set_message_hook(test_hook);
+			wm_mouse_buttons(a->x + a->w / 2, a->y + a->h / 2, true, false);
+			wm_mouse_buttons(a->x + a->w / 2, a->y + a->h / 2, false, false);
+			CHECK(hook_win == aid);
+			CHECK(hook_owner == (int)0x57494e33u);
+			wm_set_message_hook(0);
 		}
 	}
 

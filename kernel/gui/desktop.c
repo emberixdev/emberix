@@ -359,8 +359,10 @@ static struct mouse_state mouse;
 static bool mouse_has_wheel;
 
 /* A click in a window a program owns: the owner is a Cup id, and the message goes in its queue. */
-static void post_message_to_cup(uint32_t owner, uint32_t msg, uint64_t wparam, uint64_t lparam)
+static void post_message_to_cup(uint32_t owner, int win, uint32_t msg, uint64_t wparam,
+				uint64_t lparam)
 {
+	(void)win;      /* a Cup's queue is its own: the window is the program's business */
 	struct cup *c = cup_by_id(owner);
 	if (!c)
 		return;

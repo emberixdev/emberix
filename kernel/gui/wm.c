@@ -2278,7 +2278,10 @@ enum { TB_GRAB_NONE = 0, TB_GRAB_EDGE, TB_GRAB_BAR };
 static int tb_grab;
 
 static void (*close_hook)(int win);
-static void (*message_hook)(uint32_t owner, uint32_t msg, uint64_t wparam, uint64_t lparam);
+/* The window the message is for comes with it: the owner alone cannot tell two windows of the
+ * same program apart, and a message delivered to the wrong window looks like the program ignoring
+ * the person who clicked. */
+static void (*message_hook)(uint32_t owner, int win, uint32_t msg, uint64_t wparam, uint64_t lparam);
 static void (*start_hook)(void);
 static void (*context_hook)(int x, int y);
 
@@ -2475,8 +2478,8 @@ void wm_set_close_hook(void (*fn)(int win))
 	close_hook = fn;
 }
 
-void wm_set_message_hook(void (*fn)(uint32_t owner, uint32_t msg, uint64_t wparam,
-				    uint64_t lparam))
+void wm_set_message_hook(void (*fn)(uint32_t owner, int win, uint32_t msg, uint64_t wparam,
+			     uint64_t lparam))
 {
 	message_hook = fn;
 }
@@ -2729,7 +2732,7 @@ void wm_mouse_buttons(int x, int y, bool left, bool right)
 	/* A window that belongs to a program gets the click as a message: that is the only way a
 	 * program's own GetMessageW loop ever sees one. */
 	if (w->owner && message_hook)
-		message_hook(w->owner, WM_MSG_LBUTTONDOWN, 0,
+		message_hook(w->owner, w->id, WM_MSG_LBUTTONDOWN, 0,
 			     ((uint64_t)(uint32_t)(y - by) << 16) | (uint32_t)(x - bx));
 	if (w->click)
 		w->click(w->click_ctx, x - bx, y - by);

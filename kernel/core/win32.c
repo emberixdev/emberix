@@ -3552,17 +3552,25 @@ static bool click_to_message(struct win32_window *sw, int x, int y)
 }
 
 void win32_pump(void);
-static void host_window_message(uint32_t owner, uint32_t msg, uint64_t wparam, uint64_t lparam)
+/* The Win32 window that the window manager's window stands for. Every PE window has the same owner
+ * id, so the window id is the only thing that can tell two of them apart. */
+static struct win32_window *win_by_window(int id)
+{
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].win == id && wwindows[i].wndproc)
+			return &wwindows[i];
+	return NULL;
+}
+
+static void host_window_message(uint32_t owner, int win, uint32_t msg, uint64_t wparam,
+				uint64_t lparam)
 {
 	(void)wparam;
 	if (owner != WIN32_CUP_OWNER || msg != WM_MSG_LBUTTONDOWN)
 		return;
-	struct win32_window *sw = NULL;
-	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
-		if (wwindows[i].used && wwindows[i].wndproc) {
-			sw = &wwindows[i];
-			break;
-		}
+	/* The window that was clicked, not the first one in the table: with two programs' windows up,
+	 * the first one belongs to somebody else, and the click went there. */
+	struct win32_window *sw = win_by_window(win);
 	if (!sw)
 		return;
 	int x = (int)(lparam & 0xFFFF);

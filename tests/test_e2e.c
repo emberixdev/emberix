@@ -151,13 +151,16 @@ static void right_click_at(int x, int y)
 
 /* What the window manager posted to a program, if anything. */
 static uint32_t msg_owner, msg_id;
+static int msg_win;
 static uint64_t msg_lparam;
 static unsigned msg_count;
 
-static void record_message(uint32_t owner, uint32_t msg, uint64_t wparam, uint64_t lparam)
+static void record_message(uint32_t owner, int win, uint32_t msg, uint64_t wparam,
+			   uint64_t lparam)
 {
 	(void)wparam;
 	msg_owner = owner;
+	msg_win = win;
 	msg_id = msg;
 	msg_lparam = lparam;
 	msg_count++;
@@ -381,6 +384,7 @@ int main(void)
 	CHECK(pw != NULL);
 	int pid = pw->id;
 	msg_owner = 0;
+	msg_win = 0;
 	msg_id = 0;
 	msg_count = 0;
 	int qx = 0, qy = 0, qw = 0, qh = 0;
@@ -392,6 +396,7 @@ int main(void)
 	CHECK(at_x == qx + 10 && at_y == qy + 6);
 	CHECK(msg_count == 1);
 	CHECK(msg_owner == 7);                           /* the Cup id the window belongs to */
+	CHECK(msg_win == pid);                           /* and the window, not just its program */
 	CHECK(msg_id == WM_MSG_LBUTTONDOWN);
 	CHECK((int)(msg_lparam & 0xFFFFu) == at_x - qx); /* the click, in content coordinates */
 	CHECK((int)(msg_lparam >> 16) == at_y - qy);

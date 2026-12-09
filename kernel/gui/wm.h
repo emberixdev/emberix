@@ -242,8 +242,8 @@ void wm_set_close_hook(void (*fn)(int win));
 void wm_set_context_hook(void (*fn)(int x, int y));
 /* A click inside a window owned by a program (owner != 0) becomes a window message. The window
  * manager keeps no knowledge of what an owner is; the desktop turns the id into a Cup. */
-void wm_set_message_hook(void (*fn)(uint32_t owner, uint32_t msg, uint64_t wparam,
-				    uint64_t lparam));
+void wm_set_message_hook(void (*fn)(uint32_t owner, int win, uint32_t msg, uint64_t wparam,
+			     uint64_t lparam));
 /* The desktop's hook for a click on the start button. */
 void wm_set_start_hook(void (*fn)(void));
 
