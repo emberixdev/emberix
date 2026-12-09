@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <kernel.h>
+#include "../kernel/core/cup.h"
 
 char __kernel_start[1] __attribute__((weak));
 char __kernel_end[1] __attribute__((weak));
@@ -51,6 +52,24 @@ __attribute__((weak)) void console_clear(void) { }
  * both, so here it is a stub that returns 0 rather than a pretend call into the test's own
  * memory dressed up as one: a host test can check what the CRT decides, not that a callback
  * happened. Weak, so a test that wants to watch the call can define its own. */
+/* The Cup's capability bit, and the test for one, spelled exactly as kernel/core/cup.c spells
+ * them. cup.c itself owns the paging and the scheduler and is not linked into a host build, but
+ * the capability policy in win32.c is compiled in one - it is the one rule in the gate worth
+ * testing cheaply - and it asks this question. Keeping the answer here rather than a fixed "no"
+ * is what lets test_grants exercise the real predicate instead of a stand-in for it. */
+__attribute__((weak)) uint32_t cup_cap_bit(uint8_t cap)
+{
+	return cap == SPARK_CAP_NONE ? 0u : (1u << cap);
+}
+__attribute__((weak)) bool cup_has_cap(const struct cup *c, uint8_t cap)
+{
+	if (!c)
+		return false;
+	if (cap == SPARK_CAP_NONE)
+		return true;
+	return (c->caps & cup_cap_bit(cap)) != 0;
+}
+
 struct cup;
 __attribute__((weak)) struct cup *cup_current(void) { return 0; }
 __attribute__((weak)) uint64_t w32_callback_call(struct cup *c, uint64_t target)

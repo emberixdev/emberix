@@ -764,6 +764,8 @@ test: $(TESTS) $(B)/tests/gamesdump $(B)/tests/test_demoptr $(SHAPE_BINS) $(MAP_
 	@echo "== the demo's own pointers against the user-pointer rule"
 	@$(B)/tests/test_demoptr $(B)/user/demo.elf
 	@rm -f $(B)/test-failures
+	@echo "== tree: HEAD $$(git rev-parse --short HEAD)$$(git diff --quiet 2>/dev/null || echo ' + uncommitted changes')"
+	@echo "== newest test binary: $$(ls -t $(TESTS) | head -1) built $$(date -r $$(ls -t $(TESTS) | head -1) '+%Y-%m-%d %H:%M:%S')"
 	@for t in $(TESTS); do echo "== $$t"; EMBERIX_MAPS=$(B)/maps $$t || { echo "   !! $$t failed"; echo "$$t" >> $(B)/test-failures; }; done
 	@$(PYTHON) tools/shapec.py shapes/windows-classic.lua $(B)/shapes/again.flxt --var user=Sam >/dev/null && \
 	  cmp $(B)/shapes/again.flxt $(B)/shapes/windows-classic.flxt && echo "== shapec output is deterministic"
@@ -780,7 +782,7 @@ test: $(TESTS) $(B)/tests/gamesdump $(B)/tests/test_demoptr $(SHAPE_BINS) $(MAP_
 	@echo "== the volumes the writers left, judged by fsck.fat"
 	@sh tools/fsck-volumes.sh
 	@if [ -s $(B)/test-failures ]; then echo "== the tests that failed, in one list:"; sed 's/^/   /' $(B)/test-failures; echo "== $$(wc -l < $(B)/test-failures) of the test binaries above failed"; exit 1; fi
-	@echo "all host tests passed"
+	@echo "all host tests passed: HEAD $$(git rev-parse --short HEAD)$$(git diff --quiet 2>/dev/null || echo ' + uncommitted changes'), newest test binary $$(date -r $$(ls -t $(TESTS) | head -1) '+%Y-%m-%d %H:%M:%S')"
 
 # The shared core Lua files and the Cinder scripts, on a real Lua 5.4.
 lua-test:

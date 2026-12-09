@@ -15,6 +15,7 @@
 #include "../gpu/glapi.h"
 #include "ntver.h"
 #include "grants.h"
+#include "cup.h"   /* cup_has_cap: the capability policy below is compiled in host builds too */
 #include <emberix/spark_gui.h>
 
 #ifdef HOST_TEST
@@ -1408,10 +1409,13 @@ static const char *const gate_site_names[GS_COUNT] = {
 };
 #endif
 
+/* The Cup the gate is running for. Outside the guard below because the call path, w32_gate_call,
+ * is compiled in a host build too: a host test builds no entry page, so this stays NULL and a
+ * capability check sees a Cup with no caps - the same answer a call from an unknown Cup gets. */
+static struct cup *gate_cup;
 #ifndef HOST_TEST
 /* The gate's entry page (built by w32_gate_thunk below): what each slot dispatches to, and how
  * many calls the gate refused because they did not come from an entry the kernel wrote. */
-static struct cup *gate_cup;
 static uint32_t gate_slot_sel[CUP_GATE_SLOTS];
 static bool gate_slot_disp[CUP_GATE_SLOTS];
 static unsigned gate_slot_count;
@@ -3779,18 +3783,11 @@ static unsigned gate_index(const char *dll, const char *name)
 }
 
 /* The pe_load stub hook: bytes for one import, or 0 when the table has no such name. */
-#ifndef HOST_TEST
-/* ---- the gate's entry page ---------------------------------------------------------------- */
 
-/*
- * A program's import is a slot in one page of its own address space: fixed stride, read-only,
- * executable, written when the image is loaded and never afterwards. The entry carries its own
- * number in its own code, but the number the gate acts on comes from the RIP the syscall was made
- * at, checked against the bytes in that slot. So a register the program owns cannot choose a
- * binding: only an entry the kernel wrote can, and only for an import this image actually has.
- */
-#define GATE_STRIDE CUP_GATE_STRIDE
-
+/* ---- the capability policy ------------------------------------------------------------------ */
+/* Outside the host-build guard on purpose. The policy is the one part of the gate whose value is
+ * that it can be tested cheaply, so a host build keeps it whole: the same array, the same
+ * predicate, the same selfcheck. Only the entry page and the paging around it are kernel-only. */
 /* The capability each import answers to, filled from grants.c once, here, when the gate is set
  * up: the file surface answers to SPARK_CAP_FILE rather than to "the gate started this Cup". */
 static uint8_t binding_cap_of[BINDING_COUNT];
@@ -3806,6 +3803,18 @@ static bool binding_allowed(unsigned sel, const struct cup *c)
 	uint8_t cap = binding_cap_of[sel - 1];
 	return cap == SPARK_CAP_NONE || cup_has_cap(c, cap);
 }
+
+#ifndef HOST_TEST
+/* ---- the gate's entry page ---------------------------------------------------------------- */
+
+/*
+ * A program's import is a slot in one page of its own address space: fixed stride, read-only,
+ * executable, written when the image is loaded and never afterwards. The entry carries its own
+ * number in its own code, but the number the gate acts on comes from the RIP the syscall was made
+ * at, checked against the bytes in that slot. So a register the program owns cannot choose a
+ * binding: only an entry the kernel wrote can, and only for an import this image actually has.
+ */
+#define GATE_STRIDE CUP_GATE_STRIDE
 
 /* The check, run before every program starts: the imports that reach a file answer to
  * SPARK_CAP_FILE, a Cup without the bit is refused them, and a Cup with it is not. It calls the
