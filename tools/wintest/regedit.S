@@ -528,13 +528,17 @@ pt_status_draw:
 	lea	wbuf(%rip), %rdi
 	mov	$90, %edx
 	call	widen
-	/* The window is created 460 wide, so its client is 448, and this window cannot be resized.
-	 * GetClientRect cannot be used here: on this system it answers the rectangle the window is
-	 * being painted into, which on a partial repaint is smaller than the client, and a line
-	 * clamped to that would be cut short in the middle of the window. Measured: the same window
-	 * answered 272 and 448 in two consecutive paints. */
-	mov	$54, %ecx		/* (448 - 8) / 8, the characters the client holds */
+	mov	%rax, %r15		/* GetClientRect answers 1 on success, and it would eat this */
+	/* The window's client, asked for now that a window can grow: a maximised window holds the
+	 * whole sentence, a small one holds part of it and ends with an ellipsis. */
+	mov	hwnd(%rip), %rcx
+	lea	0x70(%rsp), %rdx
+	call	*iat+88(%rip)		/* GetClientRect(hwnd, &rc) */
+	movl	0x78(%rsp), %ecx	/* the client's width */
+	sub	$8, %ecx		/* the text starts 8 px in */
+	shr	$3, %ecx		/* the font is 8 px a character */
 	lea	wbuf(%rip), %rdi	/* the call above is allowed to clobber rdi, and it does */
+	mov	%r15, %rax		/* how many characters the line has */
 	call	fit
 	mov	%rax, 0x20(%rsp)
 	mov	%rbx, %rcx

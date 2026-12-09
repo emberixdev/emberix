@@ -719,6 +719,8 @@ static uint32_t gdi_rgb_from_colorref(uint32_t c)
 	return gui_rgb((uint8_t)(c & 0xFF), (uint8_t)((c >> 8) & 0xFF), (uint8_t)((c >> 16) & 0xFF));
 }
 
+static void queue_paint(struct win32_window *sw);
+
 /* A window's pixels are kept for it: the program draws into them and the desktop copies them out.
  * They are allocated at the window's creation size and grown here, because a window can grow - the
  * maximise button, or a screen change - and a buffer that never grows leaves the new area undrawn.
@@ -741,12 +743,18 @@ static bool grow_back(struct win32_window *sw, int w, int h)
 			"%d x %d\n", (unsigned)((size_t)w * (size_t)h * 4 / 1024), w, h, sw->bw, sw->bh);
 		return false;
 	}
+	/* what the program already drew stays where it was: the new area is white until the program
+	 * paints it, and a frame of blank window is not something to show on the way */
+	uint32_t white = gui_rgb(0xFF, 0xFF, 0xFF);
+	for (int i = 0; i < w * h; i++)
+		nb[i] = white;
+	for (int r = 0; r < sw->bh; r++)
+		for (int c = 0; c < sw->bw; c++)
+			nb[(size_t)r * (size_t)w + (size_t)c] = sw->back[(size_t)r * (size_t)sw->bw + (size_t)c];
 	gate_free(sw->back);
 	sw->back = nb;
 	sw->bw = w;
 	sw->bh = h;
-	for (int i = 0; i < w * h; i++)
-		sw->back[i] = gui_rgb(0xFF, 0xFF, 0xFF);
 	surf_init(&sw->bsurf, sw->back, w, h, w);
 	return true;
 }
@@ -775,8 +783,13 @@ static void win32_paint_window(struct surface *s, void *ctx, int x, int y, int w
 	/* Only a window that keeps its own pixels has anything to grow. A program painting straight
 	 * into the screen has no buffer here, and giving it one would send it down the retained path
 	 * where nothing paints it. */
-	if (sw->back && !grow_back(sw, tw, th))
-		return;                         /* the line above says which limit was hit */
+	if (sw->back) {
+		int had_w = sw->bw, had_h = sw->bh;
+		if (!grow_back(sw, tw, th))
+			return;                 /* the line above says which limit was hit */
+		if (sw->bw != had_w || sw->bh != had_h)
+			queue_paint(sw);        /* the program has a bigger client to paint */
+	}
 	sw->cw = tw;
 	sw->ch = th;
 	if (sw->menu >= 0 && wmenus[sw->menu].used) {
@@ -2867,10 +2880,22 @@ static bool client_rect_of(uint64_t hwnd, int32_t r[4])
 		r[0] = r[1] = r[2] = r[3] = 0;
 		return false;
 	}
-	int bottom = w->ch - (w->menu >= 0 ? WIN32_MENU_H : 0);
+	int cw = w->cw, ch = w->ch;
+	if (cw < 1 || ch < 1) {
+		/* Nothing has painted this window yet, so there is no measured client here. Answering
+		 * zero is a lie a program then lays itself out from; the rectangle the window manager
+		 * has laid the window out to is the honest answer, and it is the one it will paint
+		 * into. */
+		int tx = 0, ty = 0;
+		struct wm_window *ww = wm_find(w->win);
+		if (ww) {
+			wm_content_rect(ww, &tx, &ty, &cw, &ch);
+		}
+	}
+	int bottom = ch - (w->menu >= 0 ? WIN32_MENU_H : 0);
 	r[0] = 0;
 	r[1] = 0;
-	r[2] = w->cw;
+	r[2] = cw < 0 ? 0 : cw;
 	r[3] = bottom < 0 ? 0 : bottom;
 	return true;
 }
