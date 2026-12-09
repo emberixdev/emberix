@@ -719,14 +719,66 @@ static uint32_t gdi_rgb_from_colorref(uint32_t c)
 	return gui_rgb((uint8_t)(c & 0xFF), (uint8_t)((c >> 8) & 0xFF), (uint8_t)((c >> 16) & 0xFF));
 }
 
+/* A window's pixels are kept for it: the program draws into them and the desktop copies them out.
+ * They are allocated at the window's creation size and grown here, because a window can grow - the
+ * maximise button, or a screen change - and a buffer that never grows leaves the new area undrawn.
+ * The cap is the work area, which is the largest a window can be, so a window that cannot grow says
+ * which limit it hit rather than being drawn in half. */
+static bool grow_back(struct win32_window *sw, int w, int h)
+{
+	if (w <= sw->bw && h <= sw->bh)
+		return true;
+	int ax = 0, ay = 0, aw = 0, ah = 0;
+	wm_work_area(&ax, &ay, &aw, &ah);
+	if (aw > 0 && ah > 0 && (w > aw || h > ah)) {
+		kprintf("win32: a window may not grow past the work area (%d x %d): %d x %d asked for\n",
+			aw, ah, w, h);
+		return false;
+	}
+	uint32_t *nb = gate_alloc((size_t)w * (size_t)h * 4);
+	if (!nb) {
+		kprintf("win32: no memory for a window's pixels: %u KiB for %d x %d; the window keeps "
+			"%d x %d\n", (unsigned)((size_t)w * (size_t)h * 4 / 1024), w, h, sw->bw, sw->bh);
+		return false;
+	}
+	gate_free(sw->back);
+	sw->back = nb;
+	sw->bw = w;
+	sw->bh = h;
+	for (int i = 0; i < w * h; i++)
+		sw->back[i] = gui_rgb(0xFF, 0xFF, 0xFF);
+	surf_init(&sw->bsurf, sw->back, w, h, w);
+	return true;
+}
+
 static void win32_paint_window(struct surface *s, void *ctx, int x, int y, int w, int h)
 {
 	struct win32_window *sw = ctx;
 	if (!sw || !sw->used || !sw->wndproc || (!loaded_image && !sw->back))
 		return;
 	int top = y, hh = h;
-	sw->cw = w;
-	sw->ch = h;
+	/* The client the window has, not the one it is being animated through. A paint during the open
+	 * animation hands the program an in-between rectangle, and a program that lays out from
+	 * GetClientRect then lays out to a size it is about to grow out of. */
+	int tw = 0, th = 0;
+	struct wm_window *ww = wm_find(sw->win);
+	if (ww) {
+		int tx = 0, ty = 0;
+		wm_content_rect(ww, &tx, &ty, &tw, &th);
+	}
+	if (tw < 1 || th < 1) {
+		/* No window manager to ask, or a window it has not laid out yet: a program that cannot
+		 * be told a better rectangle still paints the one it was given. */
+		tw = w;
+		th = h;
+	}
+	/* Only a window that keeps its own pixels has anything to grow. A program painting straight
+	 * into the screen has no buffer here, and giving it one would send it down the retained path
+	 * where nothing paints it. */
+	if (sw->back && !grow_back(sw, tw, th))
+		return;                         /* the line above says which limit was hit */
+	sw->cw = tw;
+	sw->ch = th;
 	if (sw->menu >= 0 && wmenus[sw->menu].used) {
 		/* the menu bar is the personality's: it is drawn above the program's client area and
 		 * a click on it becomes WM_COMMAND, which is what a real program expects */
@@ -760,8 +812,12 @@ static void win32_paint_window(struct surface *s, void *ctx, int x, int y, int w
 	paint_surface = s;
 	paint_ox = x;
 	paint_oy = top;
-	paint_w = w;
-	paint_h = hh;
+	/* the area the program may draw in is the window's client, not the rectangle an animation is
+	 * passing through */
+	paint_w = tw;
+	paint_h = th - (sw->menu >= 0 ? WIN32_MENU_H : 0);
+	if (paint_h < 1)
+		paint_h = 1;
 	paint_in = true;
 	gdi_text_colour = gui_rgb(0x20, 0x20, 0x20);
 	gdi_bk_colour = gui_rgb(0xFF, 0xFF, 0xFF);
@@ -3583,6 +3639,54 @@ static void host_window_message(uint32_t owner, int win, uint32_t msg, uint64_t 
 	click_to_message(sw, x, y);
 	win32_pump();
 }
+
+#ifdef HOST_TEST
+/* What the layer believes a window is: the client rect the program is told, and the pixels kept for
+ * it. The suite needs both to see a window grow. */
+int win32_test_window_id(void)
+{
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].wndproc)
+			return wwindows[i].win;
+	return 0;
+}
+
+void win32_test_window_size(int *cw, int *ch, int *bw, int *bh)
+{
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].wndproc) {
+			if (cw)
+				*cw = wwindows[i].cw;
+			if (ch)
+				*ch = wwindows[i].ch;
+			if (bw)
+				*bw = wwindows[i].bw;
+			if (bh)
+				*bh = wwindows[i].bh;
+			return;
+		}
+}
+
+/* The growth rule on a window built here, so the cap can be reached without a screen: the same
+ * grow_back the paint path calls, on the same struct. */
+bool win32_test_grow(int from_w, int from_h, int to_w, int to_h, int *out_w, int *out_h)
+{
+	struct win32_window w;
+	memset(&w, 0, sizeof w);
+	w.bw = from_w;
+	w.bh = from_h;
+	w.back = gate_alloc((size_t)from_w * (size_t)from_h * 4);
+	if (!w.back)
+		return false;
+	bool ok = grow_back(&w, to_w, to_h);
+	if (out_w)
+		*out_w = w.bw;
+	if (out_h)
+		*out_h = w.bh;
+	gate_free(w.back);
+	return ok;
+}
+#endif
 
 bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
 {

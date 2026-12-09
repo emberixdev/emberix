@@ -28,6 +28,13 @@
 #include <emberix/version.h>
 #include "harness.h"
 
+/* The last line the kernel logged, from tests/hoststubs.c, and the two seams win32.c offers the
+ * host build: what it believes a window is, and the growth rule on a window built for the test. */
+extern char host_log_last[];
+int win32_test_window_id(void);
+void win32_test_window_size(int *cw, int *ch, int *bw, int *bh);
+bool win32_test_grow(int from_w, int from_h, int to_w, int to_h, int *out_w, int *out_h);
+
 extern const uint8_t builtin_img_logo_bmp[];
 extern const size_t builtin_img_logo_bmp_size;
 extern const uint8_t builtin_img_ember_png[];
@@ -873,6 +880,20 @@ int main(void)
 			CHECK(vfs_set_contents(hello, keep, keep_n));
 			smoke_run(&sr);
 			CHECK(sr.fail == 0);
+		}
+
+		/* and a window that cannot grow says which limit it hit */
+		{
+			int ax = 0, ay = 0, aw = 0, ah = 0;
+			wm_work_area(&ax, &ay, &aw, &ah);
+			CHECK(aw > 0 && ah > 0);
+			int gw = 0, gh = 0;
+			host_log_last[0] = 0;
+			CHECK(!win32_test_grow(40, 30, aw + 1, ah, &gw, &gh));
+			CHECK(gw == 40 && gh == 30);                 /* the buffer it had, untouched */
+			CHECK(strstr(host_log_last, "past the work area") != NULL);
+			CHECK(win32_test_grow(40, 30, aw, ah, &gw, &gh));
+			CHECK(gw == aw && gh == ah);
 		}
 
 		/* the Start menu is built from the tree: it lists both apps and runs one */
