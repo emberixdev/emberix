@@ -117,6 +117,10 @@ extern unsigned sparkgui_console_owner(void) __attribute__((weak));
 /* The window manager's half of a setting: it reads the same store and puts the bar where the
  * store says. Weak for the same reason - a build with no window manager has nothing to apply. */
 extern void wm_apply_registry(void) __attribute__((weak));
+/* And its other half: the store in memory is not the store on the disk. A value a program
+ * writes is a value the next boot has to find, so the write goes out to the hive the same way
+ * the shell's own writes do. Weak for the same reason. */
+extern void wm_save_registry(void) __attribute__((weak));
 
 static bool prov_is(const char *name, size_t len, const char *want, size_t want_len)
 {
@@ -429,6 +433,8 @@ static struct spark_ret do_setting_set(struct cup *c, uint64_t key_ptr, uint64_t
 			return ret(SPARK_E_NOT_FOUND, 0);
 		if (wm_apply_registry)
 			wm_apply_registry();
+		if (wm_save_registry)
+			wm_save_registry();
 		return ret(SPARK_E_OK, 0);
 	}
 	char value[REG_STRING_MAX];
@@ -449,10 +455,14 @@ static struct spark_ret do_setting_set(struct cup *c, uint64_t key_ptr, uint64_t
 	} else {
 		return ret(SPARK_E_INVALID, 0);
 	}
-	/* A value written is a value in force: the bar and the theme read the same store, so a
-	 * program's write reaches the screen the same way the shell's own write did. */
+	/* A value written is a value in force, and a value in force is a value on the disk: the bar
+	 * and the theme read the same store, so a program's write reaches the screen the way the
+	 * shell's own write did, and the hive the way the shell's own write did too. A store that is
+	 * only in memory is a store the next boot has never heard of. */
 	if (wm_apply_registry)
 		wm_apply_registry();
+	if (wm_save_registry)
+		wm_save_registry();
 	return ret(SPARK_E_OK, 0);
 }
 

@@ -706,7 +706,8 @@ SRC_test_gl     := $(SRC_test_gui) $(K)/gpu/gl.c
 SRC_test_vk     := $(SRC_test_gl) $(K)/gpu/vk.c
 TESTNAMES := test_format test_memmap test_acpi test_bios_abi test_boot test_pmm test_vmm test_heap \
   test_sparkgui   test_cinder test_pci test_inf test_display test_net test_netstack test_kjmp test_gate test_drvmgr test_etime test_path test_route test_spark test_apimap test_dll test_ntver test_gui test_vfs test_image test_apps test_theme test_kbd test_keyroute test_e2e test_vmmouse test_msgq test_mouse fuzz_mouse test_sysgen test_text test_icons fuzz_parsers fuzz_peload fuzz_kbd test_pe test_peload test_elf test_stress test_games test_exe test_ember test_gl test_vk test_glapi test_e1000 test_rtl8139 test_ac97 test_sched test_switch test_gdt test_usermap test_cupmem test_trap
-TESTNAMES := $(TESTNAMES) test_fbcon test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile test_logon test_reg
+SRC_test_grants := $(K)/core/grants.c
+TESTNAMES := $(TESTNAMES) test_grants test_fbcon test_pemod test_block test_ata test_part test_fat test_mount test_ntfs test_profile test_logon test_reg
 TESTS := $(patsubst %,$(B)/tests/%,$(TESTNAMES))
 # A test binary is one gcc call over the tree's sources and the headers they include, and a
 # one-step compile has no per-object .d to read back. So the dependency is named instead: every

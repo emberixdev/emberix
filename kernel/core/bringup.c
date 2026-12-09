@@ -32,6 +32,7 @@
 #include "../time/eclock.h"
 #include "../drivers/ata.h"
 #include "../console/fbcon.h"
+#include "grants.h"
 
 #define OK(...) do { console_set_color(COL_GOOD, COL_BG); kprintf("[ ok ] "); \
 	console_set_color(COL_FG, COL_BG); kprintf(__VA_ARGS__); } while (0)
@@ -705,17 +706,18 @@ static void exe_gate32_report(struct cup *c, unsigned accepted, unsigned page, u
 		(unsigned long long)c->gate_va, c->gate_slots);
 }
 
-bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap)
+bool win32_start_in_cup(const uint8_t *image, size_t size, const char *path, char *why,
+			size_t whycap)
 {
 	if (exe_used && cup_running(&exe_cup)) {
 		ksnprintf(why, whycap, "a program is already running (one Cup at a time)");
 		return false;
 	}
-	/* FILE, TIME, CUP, and SETTING: a program the person started from the shell may read and
-	 * write the settings store, which is the same authority the shell's own `reg` had. Nothing
-	 * else is granted, and the call still answers PROHIBITED when the Shape denies it. */
-	uint32_t caps = cup_cap_bit(SPARK_CAP_FILE) | cup_cap_bit(SPARK_CAP_TIME) |
-			cup_cap_bit(SPARK_CAP_CUP) | cup_cap_bit(SPARK_CAP_SETTING);
+	/* The grants come from the path the person started, and from nothing else (grants.c). A
+	 * program that is not the settings editor does not get SPARK_CAP_SETTING, so setting.*
+	 * answers it PROHIBITED and it can say so; the file surface answers to SPARK_CAP_FILE, so a
+	 * Cup that was handed a program without it cannot open a file either. */
+	uint32_t caps = win32_program_caps(path);
 	if (!cup_create(&exe_cup, "exe", &rt_windows, &map_win32, caps)) {
 		ksnprintf(why, whycap, "no address space for the Cup");
 		return false;
@@ -739,13 +741,21 @@ bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t why
 		else
 			kprintf("[fail] gate: entry check: %s\n", gwhy);
 	}
+	{
+		char gwhy[160] = "";
+		if (w32_gate_cap_selfcheck(gwhy, sizeof gwhy))
+			kprintf("[ ok ] gate: file authority: %s\n", gwhy);
+		else
+			kprintf("[fail] gate: file authority: %s\n", gwhy);
+	}
 	win32_gate_begin(gate_user_ok, gate_exit);
 	/* after the reset, not before: the run starts with the line it was given and no other */
 	win32_cmdline_begin();
 	win32_gate_scratch(cup_scratch(&exe_cup));
-	kprintf("exe: PE mapped at %#llx, entry %#llx, %u user ranges, capabilities %#x\n",
+	kprintf("exe: PE mapped at %#llx, entry %#llx, %u user ranges, capabilities %#x (%s)\n",
 		(unsigned long long)exe_cup.image_base, (unsigned long long)exe_cup.entry,
-		exe_cup.ranges, caps);
+		exe_cup.ranges, caps,
+		win32_program_may_set_setting(path) ? "the settings editor" : "no setting grant");
 	exe_used = true;
 	exe_reported = false;
 	cup_start(&exe_cup);
@@ -797,7 +807,8 @@ static void gate_sites_probe(void)
 		if (!progs[i].img)
 			continue;
 		char why[96] = "";
-		if (!win32_start_in_cup(progs[i].img, *progs[i].size, why, sizeof why)) {
+		if (!win32_start_in_cup(progs[i].img, *progs[i].size, progs[i].name, why,
+				       sizeof why)) {
 			console_set_color(COL_WARN, COL_BG);
 			kprintf("[skip] gate probe: %s did not start: %s\n", progs[i].name, why);
 			console_set_color(COL_FG, COL_BG);

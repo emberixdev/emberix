@@ -14,6 +14,7 @@
 #include "../fs/vfs.h"
 #include "../gpu/glapi.h"
 #include "ntver.h"
+#include "grants.h"
 #include <emberix/spark_gui.h>
 
 #ifdef HOST_TEST
@@ -3762,9 +3763,67 @@ static unsigned gate_index(const char *dll, const char *name)
  */
 #define GATE_STRIDE CUP_GATE_STRIDE
 
+/* The capability each import answers to, filled from grants.c once, here, when the gate is set
+ * up: the file surface answers to SPARK_CAP_FILE rather than to "the gate started this Cup". */
+static uint8_t binding_cap_of[BINDING_COUNT];
+/* Imports refused for want of a capability, so a boot can show the rule being applied. */
+static unsigned gate_cap_refusals;
+
+/* One rule, used by the call path and by the selfcheck, so the check cannot pass while the call
+ * path does something else. */
+static bool binding_allowed(unsigned sel, const struct cup *c)
+{
+	if (!sel || sel > BINDING_COUNT)
+		return false;
+	uint8_t cap = binding_cap_of[sel - 1];
+	return cap == SPARK_CAP_NONE || cup_has_cap(c, cap);
+}
+
+/* The check, run before every program starts: the imports that reach a file answer to
+ * SPARK_CAP_FILE, a Cup without the bit is refused them, and a Cup with it is not. It calls the
+ * same predicate the call path calls, so it cannot pass while the call path does something else. */
+bool w32_gate_cap_selfcheck(char *why, size_t whycap)
+{
+	static struct cup none, file;
+	memset(&none, 0, sizeof none);
+	memset(&file, 0, sizeof file);
+	file.caps = cup_cap_bit(SPARK_CAP_FILE);
+	unsigned sel = 0, files = 0;
+	for (unsigned i = 0; i < BINDING_COUNT; i++) {
+		if (binding_cap_of[i] == SPARK_CAP_FILE)
+			files++;
+		if (!strcmp(bindings[i].dll, "kernel32.dll") &&
+		    !strcmp(bindings[i].name, "CreateFileW"))
+			sel = i + 1;
+	}
+	if (!sel) {
+		ksnprintf(why, whycap, "CreateFileW is not a binding, so the file rule guards nothing");
+		return false;
+	}
+	if (files < 5) {
+		ksnprintf(why, whycap, "%u of the five file imports answer to SPARK_CAP_FILE, not %u",
+			  files, 5);
+		return false;
+	}
+	if (binding_allowed(sel, &none)) {
+		ksnprintf(why, whycap, "CreateFileW was allowed to a Cup with no SPARK_CAP_FILE");
+		return false;
+	}
+	if (!binding_allowed(sel, &file)) {
+		ksnprintf(why, whycap, "CreateFileW was refused a Cup that holds SPARK_CAP_FILE");
+		return false;
+	}
+	ksnprintf(why, whycap,
+		  "%u file imports answer to SPARK_CAP_FILE; CreateFileW refused without it, allowed "
+		  "with it", files);
+	return true;
+}
+
 void win32_gate_cup(struct cup *c)
 {
 	gate_cup = c;
+	for (unsigned i = 0; i < BINDING_COUNT; i++)
+		binding_cap_of[i] = win32_binding_cap(bindings[i].dll, bindings[i].name);
 	gate_slot_count = 0;
 	gate_refused_page = 0;
 	gate_refused_bytes = 0;
@@ -4578,6 +4637,12 @@ uint64_t w32_gate_call(unsigned sel, uint64_t a0, uint64_t a1, uint64_t a2, uint
 		return sw ? sw->wndproc : 0;
 	}
 	const struct win32_binding *b = &bindings[sel - 1];
+	/* A file import needs SPARK_CAP_FILE. Provenance is not a capability: a Cup that was started
+	 * with the grant can open files, and one that was not cannot, whoever started it. */
+	if (!binding_allowed(sel, gate_cup)) {
+		gate_cap_refusals++;
+		return 0;
+	}
 	if (b->fn == MSABI_CAST(host_exit_process)) {
 		last_run.exit_code = (int)a0;
 		last_run.ran = true;

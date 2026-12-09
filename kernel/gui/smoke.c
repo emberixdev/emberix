@@ -435,7 +435,7 @@ static void check_ring3(struct smoke_report *r)
 		size_t n = load(job[j].path);
 		if (!n) {
 			ksnprintf(f.why, sizeof(f.why), "missing or unreadable");
-		} else if (!win32_start_in_cup(blob, n, f.why, sizeof(f.why))) {
+		} else if (!win32_start_in_cup(blob, n, job[j].path, f.why, sizeof(f.why))) {
 			f.started = false;
 		} else {
 			f.started = true;
@@ -483,7 +483,7 @@ static void check_probes(struct smoke_report *r)
 		unsigned before = kernel_probe_lines;
 		size_t n = load(path);
 		char why[96] = "";
-		if (!n || !win32_start_in_cup(blob, n, why, sizeof(why))) {
+		if (!n || !win32_start_in_cup(blob, n, path, why, sizeof(why))) {
 			ran = false;
 		} else {
 			struct smoke_ring3_facts f;
@@ -534,7 +534,7 @@ static void check_kill(struct smoke_report *r)
 		add(r, "kill", SMOKE_UNSUPPORTED, "/Apps/spin.exe is missing or unreadable");
 		return;
 	}
-	if (!win32_start_in_cup(blob, n, why, sizeof(why))) {
+	if (!win32_start_in_cup(blob, n, "/Apps/spin.exe", why, sizeof(why))) {
 		add(r, "kill", SMOKE_FAIL, "the program did not start: %s", why);
 		return;
 	}

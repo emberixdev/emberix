@@ -61,7 +61,12 @@ bool win32_load(const uint8_t *image, size_t size, struct win32_result *out);
  * the Cup's own thread, so the desktop keeps drawing while the program runs. False + a reason in
  * `why` when it never got that far.
  */
-bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
+bool win32_start_in_cup(const uint8_t *image, size_t size, const char *path, char *why,
+			 size_t whycap);
+
+/* The gate's own check that a Win32 import answers to its capability: a file import is refused to
+ * a Cup without SPARK_CAP_FILE, and allowed to one with it. Run before every program starts. */
+bool w32_gate_cap_selfcheck(char *why, size_t whycap);
 /* The line the program about to start was given: GetCommandLineA answers with it, and
  * win32_paths_reset() clears it, so no run inherits another's. */
 void win32_set_cmdline(const char *line);

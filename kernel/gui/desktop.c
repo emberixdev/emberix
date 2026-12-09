@@ -536,7 +536,8 @@ static void desktop_start_clicked(void)
 extern uint32_t apic_timer_lvt(void);
 extern uint32_t apic_timer_count(void);
 extern bool apic_in_service(uint8_t vec);
-extern bool win32_start_in_cup(const uint8_t *image, size_t size, char *why, size_t whycap);
+extern bool win32_start_in_cup(const uint8_t *image, size_t size, const char *path, char *why,
+			       size_t whycap);
 
 static void launch_console_shell(void)
 {
@@ -565,7 +566,7 @@ static void launch_console_shell(void)
 		return;
 	}
 	char why[64];
-	if (!win32_start_in_cup(blob, size, why, sizeof(why))) {
+	if (!win32_start_in_cup(blob, size, "/Apps/shell.exe", why, sizeof(why))) {
 		/* the image is the program's for as long as it runs, so it is only freed when it did not
 		 * start at all */
 		kfree(blob);

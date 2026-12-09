@@ -750,7 +750,7 @@ static void cmd_exe_line(const char *path, bool ring3, const char *line)
 #ifndef HOST_TEST
 		char why[64];
 		win32_set_cmdline(line);
-		if (!win32_start_in_cup(blob, size, why, sizeof(why))) {
+		if (!win32_start_in_cup(blob, size, p, why, sizeof(why))) {
 			outf("  ring 3 start failed: %s", why);
 			return;
 		}
