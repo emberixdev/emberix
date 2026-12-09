@@ -26,6 +26,7 @@
 #include "cup.h"
 #include "ntver.h"
 #include "reg.h"
+#include "spark_file.h"
 #include "sched.h"
 #include <emberix/spark_gui.h>
 #include "../arch/x86_64/cpu.h"
@@ -88,16 +89,82 @@ static struct spark_ret do_route_decide(struct cup *c, uint64_t path_ptr, uint64
 	return ret((int64_t)r.action, r.target_len);
 }
 
-/* There is no filesystem yet. The Shape's answer is real; the open itself is not, and the
- * call says so with UNSUPPORTED instead of pretending to succeed. */
-static struct spark_ret do_file_open(struct cup *c, uint64_t path_ptr, uint64_t path_len)
+/* A path, copied in from the Cup into kernel memory: the tree is never handed a pointer the Cup
+ * could still be holding a way to change. */
+static bool file_path_in(struct cup *c, char *path, uint64_t ptr, uint64_t len)
 {
-	struct spark_ret d = do_route_decide(c, path_ptr, path_len, ACCESS_READ, 0);
+	if (len == 0 || len >= SPARK_FILE_PATH_MAX || !cup_copy_in(c, path, ptr, len))
+		return false;
+	path[len] = '\0';
+	return true;
+}
+
+/* The file calls run on the tree (spark_file.c). The Shape still answers first, on the path, with
+ * the access the open asks for: a write open is not a read open with a different number. */
+static struct spark_ret do_file_open(struct cup *c, uint64_t path_ptr, uint64_t path_len,
+				     uint64_t mode)
+{
+	char path[SPARK_FILE_PATH_MAX];
+	if (!file_path_in(c, path, path_ptr, path_len))
+		return ret(SPARK_E_INVALID, 0);
+	struct spark_ret d = do_route_decide(c, path_ptr, path_len,
+					     (mode & SPARK_OPEN_WRITE) ? ACCESS_WRITE : ACCESS_READ, 0);
 	if (d.v0 < 0)
 		return d;
 	if (d.v0 == ROUTE_DENY)
 		return ret(SPARK_E_PROHIBITED, 0);
-	return ret(SPARK_E_UNSUPPORTED, 0);
+	return ret(spark_file_open(c->id, path, (unsigned)mode), 0);
+}
+
+/* A read or a write moves the bytes through a kernel buffer a block at a time, so a program cannot
+ * hand the tree a pointer it does not own, and a call that wants a megabyte does not need a
+ * megabyte of kernel stack. */
+static struct spark_ret do_file_read(struct cup *c, int h, uint64_t buf, uint64_t want,
+				     uint64_t got_ptr)
+{
+	uint8_t tmp[256];
+	uint64_t done = 0;
+	while (done < want) {
+		size_t n = (size_t)(want - done);
+		if (n > sizeof tmp)
+			n = sizeof tmp;
+		int64_t got = spark_file_read(c->id, h, tmp, n);
+		if (got < 0)
+			return ret(got, 0);
+		if (got == 0)
+			break;
+		if (!cup_copy_out(c, buf + done, tmp, (size_t)got))
+			return ret(SPARK_E_PROHIBITED, 0);
+		done += (uint64_t)got;
+		if ((size_t)got < n)
+			break;
+	}
+	if (got_ptr && !cup_copy_out(c, got_ptr, &done, sizeof done))
+		return ret(SPARK_E_PROHIBITED, 0);
+	return ret((int64_t)done, 0);
+}
+
+static struct spark_ret do_file_write(struct cup *c, int h, uint64_t buf, uint64_t len,
+				      uint64_t done_ptr)
+{
+	uint8_t tmp[256];
+	uint64_t done = 0;
+	while (done < len) {
+		size_t n = (size_t)(len - done);
+		if (n > sizeof tmp)
+			n = sizeof tmp;
+		if (!cup_copy_in(c, tmp, buf + done, n))
+			return ret(SPARK_E_PROHIBITED, 0);
+		int64_t put = spark_file_write(c->id, h, tmp, n);
+		if (put < 0)
+			return ret(put, 0);
+		done += (uint64_t)put;
+		if ((size_t)put < n)
+			break;             /* the volume is full: the count says how much landed */
+	}
+	if (done_ptr && !cup_copy_out(c, done_ptr, &done, sizeof done))
+		return ret(SPARK_E_PROHIBITED, 0);
+	return ret((int64_t)done, 0);
 }
 
 /* ---- the console, as a Windows program sees it ---- */
@@ -564,7 +631,44 @@ struct spark_ret spark_dispatch(struct cup *c, unsigned id, uint64_t a0, uint64_
 	case SPARK_ROUTE_DECIDE:
 		return do_route_decide(c, a0, a1, a2, a3);
 	case SPARK_FILE_OPEN:
-		return do_file_open(c, a0, a1);
+		return do_file_open(c, a0, a1, a2);
+	case SPARK_FILE_CLOSE:
+		return ret(spark_file_close(c->id, (int)a0), 0);
+	case SPARK_FILE_READ:
+		return do_file_read(c, (int)a0, a1, a2, a3);
+	case SPARK_FILE_WRITE:
+		return do_file_write(c, (int)a0, a1, a2, a3);
+	case SPARK_FILE_SEEK:
+		return ret(spark_file_seek(c->id, (int)a0, (int64_t)a1, (unsigned)a2), 0);
+	case SPARK_FILE_STAT: {
+		char path[SPARK_FILE_PATH_MAX];
+		if (!file_path_in(c, path, a0, a1))
+			return ret(SPARK_E_INVALID, 0);
+		return ret(spark_file_stat(path), 0);
+	}
+	case SPARK_FILE_MAKE: {
+		char path[SPARK_FILE_PATH_MAX];
+		if (!file_path_in(c, path, a0, a1))
+			return ret(SPARK_E_INVALID, 0);
+		return ret(spark_file_make(path), 0);
+	}
+	case SPARK_FILE_REMOVE: {
+		char path[SPARK_FILE_PATH_MAX];
+		if (!file_path_in(c, path, a0, a1))
+			return ret(SPARK_E_INVALID, 0);
+		return ret(spark_file_remove(path), 0);
+	}
+	case SPARK_FILE_SYNC:
+		return ret(spark_file_sync(c->id, (int)a0), 0);
+	case SPARK_FILE_LIST:
+	case SPARK_FILE_RENAME:
+		/* The table gives file.list three arguments (path, length, and one more) and
+		 * file.rename three (two paths and nothing to say how long the second one is). A name
+		 * cannot be written back into a buffer whose size the kernel was never told, and a
+		 * second path cannot be read without its length. Both need their shape decided before
+		 * they are written, so they answer UNSUPPORTED and are counted, rather than guessing a
+		 * contract a program would then depend on. */
+		return ret(SPARK_E_UNSUPPORTED, 0);
 	case SPARK_GUI_WINDOW: {
 		char title[64];
 		if (!spark_gui)

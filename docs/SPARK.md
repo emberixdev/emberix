@@ -86,8 +86,19 @@ Honest status for this build (`0.4.0-m4`):
   lookups; the cost, capability and error data; the API maps and their resolver; the
   `SYSCALL` entry path and the per-Cup dispatch, which executes `sys.write`, `cup.self`,
   `cup.exit`, `time.now`, `time.mono` and `route.decide` for a program in ring 3.
-* **Dispatched but not implemented:** `file.open` returns `UNSUPPORTED` after the Shape's
-  answer, because there is no filesystem yet; every other call is `UNSUPPORTED` and counted.
+* **The file calls are real:** `file.open`, `file.close`, `file.read`, `file.write`, `file.seek`,
+  `file.stat`, `file.make`, `file.remove` and `file.sync` run on the tree (`vfs_*`) behind
+  `SPARK_CAP_FILE`, and a handle belongs to the Cup that opened it. Shapes: `file.open(path, len,
+  mode)` with mode 1 read, 2 write (a write handle starts at the end), 3 both, answering a handle;
+  `file.read(handle, buf, want, *got)` and `file.write(handle, buf, len, *done)`, both moving the
+  bytes through a kernel buffer; `file.seek(handle, offset, whence)` with whence 0 start, 1 here, 2
+  end, answering the new position; `file.stat(path, len)` answering the size; `file.make(path,
+  len)`; `file.remove(path, len)`, refused while a handle is open on it; `file.sync(handle)`, which
+  has nothing to flush because a write reaches the volume before the call returns.
+* **Still `UNSUPPORTED`, and counted:** `file.list` and `file.rename`. `file.list`'s three
+  arguments leave no room for both a buffer and its length, and `file.rename`'s three leave none for
+  the second path's length. Both need their shape decided before they are written: a name written
+  back into a buffer whose size the kernel was never told is a fault that cannot be undone later.
 * **Not run yet:** the ring 3 entry and the `syscall` path have never been booted (see
   `docs/USERSPACE.md` for how to bisect with the `noring3` image).
 * **Planned, deliberately not in the table:** `file.lock`, `message.poll`, `device.wait`,
