@@ -643,21 +643,24 @@ lp_done:
 
 /* row_matches(rdi row, rsi path): eax = 1 when the row's key is under that path */
 row_matches:
-	lea	8(%rdi), %rcx
+	lea	8(%rdi), %rcx		/* the row's key, "path\name" */
 	xor	%r9, %r9
 rm_loop:
-	movzbl	(%rcx,%r9), %eax
-	cmp	$'\\', %al
-	je	rm_end
+	movzbl	(%rsi,%r9), %eax	/* the path byte */
 	test	%al, %al
-	jz	rm_end
-	cmp	%al, (%rsi,%r9)
+	jz	rm_end			/* the path ran out: check the key's next byte */
+	movzbl	(%rcx,%r9), %edx
+	cmp	%al, %dl
 	jne	rm_no
 	inc	%r9
 	jmp	rm_loop
 rm_end:
-	cmpb	$0, (%rsi,%r9)
-	jne	rm_no
+	movzbl	(%rcx,%r9), %eax
+	test	%al, %al
+	jz	rm_yes			/* the key is the path */
+	cmp	$'\\', %al
+	jne	rm_no			/* a longer name that is not under it */
+rm_yes:
 	mov	$1, %eax
 	ret
 rm_no:
