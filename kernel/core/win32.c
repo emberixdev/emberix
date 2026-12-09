@@ -3737,7 +3737,7 @@ bool win32_type(unsigned ch)
 	 * looking at is worse than typing into nothing. With no Win32 window focused there is nothing
 	 * to type into, so this answers false rather than guessing at one. */
 	struct win32_window *sw = win_focused();
-	if (!sw || !kept_image)
+	if (!sw || !sw->used || !sw->wndproc)
 		return false;
 	struct msg c;
 	c.hwnd = sw->hwnd;
@@ -3746,7 +3746,15 @@ bool win32_type(unsigned ch)
 	c.lparam = 1;
 	if (!msgq_push(&sw->q, &c))
 		return false;
-	win32_pump();
+	/* A program the kernel is running itself has no loop of its own, so the message is dispatched
+	 * here. A program started from the shell does have one: it is a Cup with its own address space
+	 * and its own GetMessageW loop, which picks this up exactly as it picks up a click - the same
+	 * road, already proven by every click that works. Pumping for it would be the kernel calling
+	 * into a program that is already running. kept_image is the test for the first case, not a
+	 * test of whether a window can be typed into at all: it is NULL for every program a person
+	 * started from the shell, which is why typing never reached one. */
+	if (kept_image)
+		win32_pump();
 	return true;
 }
 
