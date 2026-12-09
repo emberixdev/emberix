@@ -21,6 +21,14 @@ int main(void)
 	CHECK(win32_program_may_set_setting("/Apps/reg.exe"));
 	CHECK(win32_program_caps("/Apps/reg.exe") == (BASE | BIT(SPARK_CAP_SETTING)));
 
+	/* The window on the same store is the same authority, and its own row: a program added to
+	 * this table is a decision, so the table names both of them and neither stands in for the
+	 * other. */
+	CHECK(win32_program_may_set_setting("/Apps/regedit.exe"));
+	CHECK(win32_program_caps("/Apps/regedit.exe") == (BASE | BIT(SPARK_CAP_SETTING)));
+	CHECK(!win32_program_may_set_setting("/Apps/regedit.exe.bak"));
+	CHECK(!win32_program_may_set_setting("/Apps/reged.exe"));
+
 	/* The same file as a person might type it: case does not decide a grant. */
 	CHECK(win32_program_may_set_setting("/apps/REG.EXE"));
 	CHECK(win32_program_caps("/apps/Reg.Exe") == (BASE | BIT(SPARK_CAP_SETTING)));

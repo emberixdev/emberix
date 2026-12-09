@@ -23,6 +23,7 @@
  * settings from inside a Cup, so the list stays short and every entry is a decision. */
 static const char *const setting_editors[] = {
 	"/Apps/reg.exe",
+	"/Apps/regedit.exe",
 };
 
 /* The Win32 imports that reach a file, and so answer to SPARK_CAP_FILE. An import not in this

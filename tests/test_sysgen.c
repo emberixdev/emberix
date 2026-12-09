@@ -44,7 +44,7 @@ int main(void)
 	/* one file per system library, plus the readme, the notes file, the icon pack, the two
 	 * .exe files in /Apps, and the six driver files */
 	unsigned files = sysgen_files(readme);
-	CHECK(files == 13);
+	CHECK(files == 14);
 	CHECK(children(libs) == 2);                 /* kernel32.dll, user32.dll */
 
 	/* the readme is there and says something */

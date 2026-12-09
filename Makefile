@@ -50,7 +50,7 @@ KSRC_C := $(wildcard kernel/*.c kernel/arch/x86_64/*.c kernel/console/*.c kernel
 KSRC_S := $(wildcard kernel/arch/x86_64/*.S)
 KOBJ := $(patsubst %.c,$(B)/%.o,$(KSRC_C)) $(patsubst %.S,$(B)/%.o,$(KSRC_S)) \
   $(B)/gen/shapes_builtin.o $(B)/gen/spark_table.o $(B)/gen/maps_builtin.o $(B)/gen/user_demo.o \
-  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testonespark_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testreg_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/testapi2_bin.o $(B)/gen/testapi3_bin.o $(B)/gen/testapi4_bin.o $(B)/gen/testapi5_bin.o $(B)/gen/testapi6_bin.o $(B)/gen/testapi6_32_bin.o $(B)/gen/images_builtin.o \
+  $(B)/gen/dll_builtin.o $(B)/gen/testdll_bin.o $(B)/gen/testexe_bin.o $(B)/gen/testnotepad_bin.o $(B)/gen/testspin_bin.o $(B)/gen/testonespark_bin.o $(B)/gen/testconshell_bin.o $(B)/gen/testreg_bin.o $(B)/gen/testregedit_bin.o $(B)/gen/testglcube_bin.o $(B)/gen/testfaultlow_bin.o $(B)/gen/testfaultkernel_bin.o $(B)/gen/testapi2_bin.o $(B)/gen/testapi3_bin.o $(B)/gen/testapi4_bin.o $(B)/gen/testapi5_bin.o $(B)/gen/testapi6_bin.o $(B)/gen/testapi6_32_bin.o $(B)/gen/images_builtin.o \
   $(B)/gen/font_ui.o $(B)/gen/icons_builtin.o $(B)/gen/cinder_apps_builtin.o
 
 # ---------- Shapes (compiled with the demo user "Sam") ----------
@@ -414,6 +414,31 @@ $(B)/gen/testreg_bin.c: $(B)/reg.pe tools/bin2c.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) tools/bin2c.py $@ testreg=$(B)/reg.pe
 
+# regedit.exe: the settings store in a window, in the shape regedit has. It reaches the store with
+# the same three Spark calls reg.exe uses, so there is one path to the store and not two.
+$(B)/wintest/regedit.o: tools/wintest/regedit.S
+	@mkdir -p $(dir $@)
+	$(CC) -c -mno-red-zone -fno-asynchronous-unwind-tables $< -o $@
+
+$(B)/wintest/regedit.bin: $(B)/wintest/regedit.o tools/wintest/loop.ld
+	ld -T tools/wintest/loop.ld -e _start -o $(B)/wintest/regedit.elf $<
+	objcopy -O binary -j .text -j .data $(B)/wintest/regedit.elf $@
+
+$(B)/regedit.pe: $(B)/wintest/regedit.bin tools/mkpexe2.py
+	$(PYTHON) tools/mkpexe2.py $@ $(B)/wintest/regedit.bin user32.dll!RegisterClassExW \
+	  user32.dll!CreateWindowExW user32.dll!ShowWindow user32.dll!UpdateWindow \
+	  user32.dll!GetMessageW user32.dll!TranslateMessage user32.dll!DispatchMessageW \
+	  user32.dll!PostQuitMessage user32.dll!DefWindowProcW \
+	  user32.dll!BeginPaint user32.dll!EndPaint user32.dll!GetClientRect \
+	  user32.dll!FillRect user32.dll!InvalidateRect user32.dll!SetTextColor \
+	  user32.dll!SetBkColor \
+	  gdi32.dll!TextOutW \
+	  kernel32.dll!Sleep kernel32.dll!ExitProcess
+
+$(B)/gen/testregedit_bin.c: $(B)/regedit.pe tools/bin2c.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/bin2c.py $@ testregedit=$(B)/regedit.pe
+
 # GlCube: a PE that imports opengl32.dll and draws a turning cube through it.
 $(B)/wintest/glcube.o: tools/wintest/glcube.S
 	@mkdir -p $(dir $@)
@@ -621,7 +646,7 @@ SRC_test_reg    := $(K)/core/reg.c $(K)/lib/format.c $(K)/fs/vfs.c $(VFS_MEM) $(
 SRC_test_text   := $(K)/gui/text.c $(K)/gui/draw.c $(K)/console/font8x16.c $(B)/gen/font_ui.c
 SRC_test_sysgen := $(K)/core/ntver.c $(K)/fs/sysgen.c $(K)/drivers/inf.c $(K)/fs/vfs.c $(VFS_MEM) $(K)/core/dll.c $(K)/core/personality.c $(K)/route/apimap.c \
   $(K)/core/spark.c $(K)/lib/format.c $(B)/gen/spark_table.c $(B)/gen/dll_builtin.c \
-  $(B)/gen/icons_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testreg_bin.c $(K)/fs/fat.c \
+  $(B)/gen/icons_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testreg_bin.c $(B)/gen/testregedit_bin.c $(K)/fs/fat.c \
   $(K)/block/block.c
 SRC_test_theme  := $(K)/gui/theme.c $(K)/core/profile.c
 SRC_test_kbd    := $(K)/gui/kbd.c
@@ -641,7 +666,7 @@ SRC_test_apps   := $(K)/gui/mark.c $(K)/core/version.c $(K)/core/profile.c $(K)/
   $(K)/gui/text.c $(B)/gen/font_ui.c $(K)/gui/icons.c $(B)/gen/icons_builtin.c \
   $(K)/image/image.c $(K)/image/bmp.c $(K)/image/png.c $(K)/image/inflate.c \
   $(K)/lib/format.c $(B)/gen/images_builtin.c $(B)/gen/testdll_bin.c \
-  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testspin_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testapi4_bin.c $(B)/gen/testapi5_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testreg_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
+  $(K)/core/ltrans.c $(B)/gen/testluacall_bin.c $(B)/gen/lua_dlls_builtin.c $(B)/gen/testexe_bin.c $(B)/gen/testloop_bin.c $(B)/gen/testnotepad_bin.c $(B)/gen/testspin_bin.c $(B)/gen/testapi_bin.c $(B)/gen/testapi2_bin.c $(B)/gen/testapi3_bin.c $(B)/gen/testapi4_bin.c $(B)/gen/testapi5_bin.c $(B)/gen/testglcube_bin.c $(B)/gen/testreg_bin.c $(B)/gen/testregedit_bin.c $(B)/gen/testfaultlow_bin.c $(B)/gen/testfaultkernel_bin.c $(K)/core/msgq.c \
   $(K)/core/reg.c $(K)/gui/barset.c \
   $(K)/core/memmap.c $(K)/mm/pmm.c $(K)/mm/heap.c \
   $(K)/time/etime.c $(K)/fs/fat.c

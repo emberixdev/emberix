@@ -17,6 +17,8 @@ extern const uint8_t builtin_testspin[] __attribute__((weak));
 extern const uint8_t builtin_testonespark[] __attribute__((weak));
 extern const size_t builtin_testonespark_size __attribute__((weak));
 extern const uint8_t builtin_testreg[] __attribute__((weak));
+extern const uint8_t builtin_testregedit[] __attribute__((weak));
+extern const size_t builtin_testregedit_size __attribute__((weak));
 extern const size_t builtin_testreg_size __attribute__((weak));
 extern const uint8_t builtin_testconshell[] __attribute__((weak));
 extern const size_t builtin_testconshell_size __attribute__((weak));
@@ -198,6 +200,16 @@ unsigned sysgen_files(const char *readme_text)
 		if (rg < 0)
 			rg = vfs_create(apps, "reg.exe");
 		if (rg >= 0 && vfs_set_contents(rg, builtin_testreg, builtin_testreg_size))
+			written++;
+	}
+
+	/* regedit.exe: the same store in a window. The tree is on the left and the values of the
+	 * selected key on the right, and a value typed there is written with the same setting.set. */
+	if (apps >= 0 && builtin_testregedit) {
+		int re = vfs_child(apps, "regedit.exe");
+		if (re < 0)
+			re = vfs_create(apps, "regedit.exe");
+		if (re >= 0 && vfs_set_contents(re, builtin_testregedit, builtin_testregedit_size))
 			written++;
 	}
 
