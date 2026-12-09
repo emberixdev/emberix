@@ -132,7 +132,7 @@ paint:					/* the desktop is drawing this window: fill its client area */
 	lea	0x28(%rsp), %rdx	/* PAINTSTRUCT */
 	call	*iat+72(%rip)		/* BeginPaint */
 	mov	%rax, %rbx
-	mov	%rbx, %rcx
+	mov	hwnd(%rip), %rcx	/* the window, not the DC: GetClientRect answers about a window */
 	lea	0x70(%rsp), %rdx	/* RECT */
 	call	*iat+88(%rip)		/* GetClientRect */
 	mov	%rbx, %rcx

@@ -102,8 +102,16 @@ int main(void)
 	/* CreateWindowExW became a window titled the way the program asked */
 	struct wm_window *win = find_title("Emberix Test");
 	CHECK(win != NULL);
-	if (win)
-		CHECK(window_has(win, "user32!CreateWindowExW"));
+	if (win) {
+		/* The proof that a PE created a window is the window itself: it is on the desktop with the
+		 * title the program asked for, it belongs to the program's Cup, and the desktop paints it
+		 * in the checks below. The kernel used to write "user32!CreateWindowExW" into the window's
+		 * own client area and this test looked for that line; that was debug output in the
+		 * product, so it is gone, and the proof lives here instead. */
+		CHECK(win->owner == WIN32_CUP_OWNER);
+		CHECK(!win->dialog);
+		CHECK(win->w > 0 && win->h > 0);
+	}
 
 	/* nothing of the program is left mapped in this process */
 	CHECK(!r.ran || r.base != 0);

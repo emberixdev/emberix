@@ -193,10 +193,11 @@ close:
 paint:
 	push	%rbx
 	sub	$0x98, %rsp
+	mov	%rcx, 0x80(%rsp)	/* the window, kept: GetClientRect answers about a window, not a DC */
 	lea	0x28(%rsp), %rdx
 	call	*iat+72(%rip)
 	mov	%rax, %rbx
-	mov	%rbx, %rcx
+	mov	0x80(%rsp), %rcx
 	lea	0x70(%rsp), %rdx
 	call	*iat+88(%rip)
 	mov	%rbx, %rcx

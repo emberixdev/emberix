@@ -94,8 +94,11 @@ int main(void)
 
 	/* running it again rewrites the files instead of making a second copy of each */
 	int before = vfs_count();
-	/* the notes file is only created once, so a second pass writes twelve files, not thirteen */
-	CHECK(sysgen_files(readme) == 12);
+	/* The notes file is only created once, so a second pass writes thirteen files, not fourteen.
+	 * It was twelve until regedit.exe joined the system tree; the count is here to catch a pass
+	 * that writes something twice, so it moves when a program is added, and the name of the newest
+	 * one is spelled out so the next change knows what moved it. */
+	CHECK(sysgen_files(readme) == 13);
 	CHECK(vfs_count() == before);
 	CHECK(children(libs) == 2);
 	/* and the notes file it must not clobber keeps what was written to it */
