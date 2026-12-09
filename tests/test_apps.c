@@ -33,6 +33,8 @@
 extern char host_log_last[];
 int win32_test_window_id(void);
 void win32_test_window_size(int *cw, int *ch, int *bw, int *bh);
+bool win32_test_grow_keeps(int from_w, int from_h, int to_w, int to_h);
+bool win32_test_client_rect(int32_t r[4]);
 bool win32_test_grow(int from_w, int from_h, int to_w, int to_h, int *out_w, int *out_h);
 
 extern const uint8_t builtin_img_logo_bmp[];
@@ -758,6 +760,18 @@ int main(void)
 				win32_pending_keys(NULL, 0);
 				win32_pending_clicks(NULL, 0);
 				CHECK(win32_run(nb, nn, &pr));
+				{
+					/* nothing has painted yet: GetClientRect must still answer the rectangle the
+					 * window manager laid the window out to, not 0x0 */
+					int32_t cr[4] = { -1, -1, -1, -1 };
+					CHECK(win32_test_client_rect(cr));
+					CHECK(cr[0] == 0 && cr[1] == 0 && cr[2] > 0 && cr[3] > 0);
+					int cx = 0, cy = 0, cwid = 0, chei = 0;
+					struct wm_window *cw0 = wm_find(win32_test_window_id());
+					CHECK(cw0 != NULL);
+					wm_content_rect(cw0, &cx, &cy, &cwid, &chei);
+					CHECK(cr[2] == cwid);
+				}
 				static uint32_t px[800 * 600];
 				struct surface sc;
 				surf_init(&sc, px, 800, 600, 800);
@@ -893,6 +907,8 @@ int main(void)
 			CHECK(gw == 40 && gh == 30);                 /* the buffer it had, untouched */
 			CHECK(strstr(host_log_last, "past the work area") != NULL);
 			CHECK(win32_test_grow(40, 30, aw, ah, &gw, &gh));
+			/* what the program drew survives the growth, and the new area is white */
+			CHECK(win32_test_grow_keeps(40, 30, 120, 90));
 			CHECK(gw == aw && gh == ah);
 		}
 

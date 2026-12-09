@@ -3711,6 +3711,40 @@ bool win32_test_grow(int from_w, int from_h, int to_w, int to_h, int *out_w, int
 	gate_free(w.back);
 	return ok;
 }
+
+/* Grow a window whose top-left pixel is marked: the mark must survive, and the new area is white. */
+bool win32_test_grow_keeps(int from_w, int from_h, int to_w, int to_h)
+{
+	struct win32_window w;
+	memset(&w, 0, sizeof w);
+	w.bw = from_w;
+	w.bh = from_h;
+	w.back = gate_alloc((size_t)from_w * (size_t)from_h * 4);
+	if (!w.back)
+		return false;
+	uint32_t mark = gui_rgb(0x12, 0x34, 0x56), white = gui_rgb(0xFF, 0xFF, 0xFF);
+	for (int i = 0; i < from_w * from_h; i++)
+		w.back[i] = white;
+	w.back[0] = mark;
+	w.back[(size_t)(from_h - 1) * (size_t)from_w + (size_t)(from_w - 1)] = mark;
+	bool ok = grow_back(&w, to_w, to_h);
+	if (ok)
+		ok = w.back[0] == mark &&
+		     w.back[(size_t)(from_h - 1) * (size_t)to_w + (size_t)(from_w - 1)] == mark &&
+		     w.back[(size_t)(to_h - 1) * (size_t)to_w + (size_t)(to_w - 1)] == white &&
+		     w.back[(size_t)(from_h - 1) * (size_t)to_w + (size_t)from_w] == white;
+	gate_free(w.back);
+	return ok;
+}
+
+/* GetClientRect's answer for the live window, through the same function the import calls. */
+bool win32_test_client_rect(int32_t r[4])
+{
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].wndproc)
+			return client_rect_of(wwindows[i].hwnd, r);
+	return false;
+}
 #endif
 
 bool win32_run(const uint8_t *image, size_t size, struct win32_result *out)
