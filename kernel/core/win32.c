@@ -686,6 +686,19 @@ static struct win32_window *win_first(void)
 	return NULL;
 }
 
+/* The Win32 window the person is looking at: the one whose window manager window has the focus.
+ * A typed character is meant for that window and for no other. */
+static struct win32_window *win_focused(void)
+{
+	struct wm_window *f = wm_focused();
+	if (!f)
+		return NULL;
+	for (unsigned i = 0; i < WIN32_WINDOWS; i++)
+		if (wwindows[i].used && wwindows[i].win == f->id)
+			return &wwindows[i];
+	return NULL;
+}
+
 /* ---- GDI: what a program draws into, and where -------------------------------------------------
  *
  * A window is painted by the desktop, not by the program's own timing: wm_render calls the paint
@@ -3719,7 +3732,11 @@ void win32_pump(void)
 /* A character typed while a program's window has the focus. */
 bool win32_type(unsigned ch)
 {
-	struct win32_window *sw = win_first();
+	/* The character goes to the focused window, not to the first one in the table: a program
+	 * started from the shell is not the first window, and typing into a window the person is not
+	 * looking at is worse than typing into nothing. With no Win32 window focused there is nothing
+	 * to type into, so this answers false rather than guessing at one. */
+	struct win32_window *sw = win_focused();
 	if (!sw || !kept_image)
 		return false;
 	struct msg c;
