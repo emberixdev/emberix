@@ -52,6 +52,10 @@ __attribute__((weak)) void console_clear(void) { }
  * both, so here it is a stub that returns 0 rather than a pretend call into the test's own
  * memory dressed up as one: a host test can check what the CRT decides, not that a callback
  * happened. Weak, so a test that wants to watch the call can define its own. */
+/* The serial port a kernel line goes to. A host build has no port; the line goes to stderr with the
+ * rest of the log, so a test can read it. Weak, so a test that wants to capture it can. */
+__attribute__((weak)) void serial_putc(char c) { fputc(c, stderr); }
+
 /* The Cup's capability bit, and the test for one, spelled exactly as kernel/core/cup.c spells
  * them. cup.c itself owns the paging and the scheduler and is not linked into a host build, but
  * the capability policy in win32.c is compiled in one - it is the one rule in the gate worth
