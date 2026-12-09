@@ -125,6 +125,9 @@ static int64_t sg_open(uint32_t owner, const char *title, int64_t w, int64_t h)
 		wm_set_click(win, sg_click, a);
 		return win->id;
 	}
+	/* Same rule as the window table: the slots are fixed, so the refusal names the limit. */
+	kprintf("gui: no app window left: %d Spark apps at once; close one and open another\n",
+		SG_MAX_APPS);
 	return 0;
 }
 

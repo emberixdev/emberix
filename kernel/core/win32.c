@@ -849,6 +849,11 @@ static uint64_t __attribute__((ms_abi)) host_create_window(uint64_t exstyle, uin
 			break;
 		}
 	if (!sw) {
+		/* The host's window table is fixed too. CreateWindowEx returns 0 either way, but a
+		 * program that is out of slots is a different thing from a program that is wrong, and the
+		 * log should say which one happened. */
+		kprintf("win32: no window slot left: a PE program may have %d windows at once\n",
+			WIN32_WINDOWS);
 		wm_close(win->id);
 		return 0;
 	}

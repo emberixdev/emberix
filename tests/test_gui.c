@@ -18,6 +18,9 @@
 #include "../kernel/gui/controls.h"
 #include "harness.h"
 
+/* The last line the kernel logged, from tests/hoststubs.c: a refusal has to say something. */
+extern char host_log_last[];
+
 #define W 320
 #define H 200
 
@@ -1168,6 +1171,24 @@ int main(void)
 				CHECK(wm_focused() && wm_focused()->id == bid);
 			}
 		}
+	}
+
+	/* ---------- a full window table refuses, and says which limit it hit ---------- */
+	{
+		int ids[WM_MAX_WINDOWS];
+		int opened = 0;
+		for (;;) {
+			struct wm_window *w = wm_open("fill", 10, 10, 70, 70, 0, false);
+			if (!w)
+				break;
+			ids[opened++] = w->id;
+		}
+		CHECK(opened <= WM_MAX_WINDOWS);
+		host_log_last[0] = 0;
+		CHECK(wm_open("overflow", 10, 10, 70, 70, 0, false) == NULL);
+		CHECK(strstr(host_log_last, "no window left") != NULL);   /* not a silent NULL */
+		for (int i = 0; i < opened; i++)
+			wm_close(ids[i]);
 	}
 
 	free(fb);

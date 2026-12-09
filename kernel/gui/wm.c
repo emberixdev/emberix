@@ -264,8 +264,13 @@ static void scroll_to_end(struct wm_window *w)
 struct wm_window *wm_open(const char *title, int x, int y, int w, int h, uint32_t owner,
 			  bool dialog)
 {
-	if (count >= WM_MAX_WINDOWS)
+	if (count >= WM_MAX_WINDOWS) {
+		/* A fixed table, on purpose: this system's point is memory it can account for, so the
+		 * answer to a full table is to say so, not to grow the array. */
+		kprintf("wm: no window left: the window manager keeps %d at once; close one and try again\n",
+			WM_MAX_WINDOWS);
 		return NULL;
+	}
 	/* the smallest window that can hold a title and one line of text */
 	if (w < 3 * GUI_FONT_W + 2 * WM_PAD + 2 * WM_BORDER)
 		w = 3 * GUI_FONT_W + 2 * WM_PAD + 2 * WM_BORDER;

@@ -673,6 +673,24 @@ tested against fakes, and only a boot can say whether the numbers match the mach
 | OpenGL/Vulkan | not started. The honest plan is a software rasteriser behind a small OpenGL 1.x/2.x subset and a Vulkan-shaped entry layer, written from the Khronos specs, no Mesa code. |
 | Shell | pipes, redirection, variables, aliases and scripting are not written. |
 
+## Fixed ceilings, and why they stay fixed
+Every table below is a fixed array with one number in a `#define`. None of them is a placeholder for a
+dynamic one. This is an OS whose whole claim is memory it can account for on a constrained chip, so a
+table sized to the machine and a clean refusal beats an array that grows because four felt tight. What
+was missing was the refusal: a program asking for one slot too many got a zero back and nothing else, so
+the person in front of the screen saw nothing happen. Each of them now names the limit it hit and what to
+do about it.
+
+| limit | where | value | hit by | the line it logs |
+| --- | --- | --- | --- | --- |
+| `WM_MAX_WINDOWS` | `kernel/gui/wm.c` | 8 | a ninth window, any program | `wm: no window left: the window manager keeps 8 at once; close one and try again` |
+| `APP_MAX` | `kernel/gui/apps.c` | 8 | the shell's ninth app | `apps: no app slot left: the shell keeps 8 at once; close one and try again` |
+| `SG_MAX_APPS` | `kernel/gui/sparkgui.c` | 4 | a Spark program's fifth `gui.open` | `gui: no app window left: 4 Spark apps at once; close one and open another` |
+| `WIN32_WINDOWS` | `kernel/core/win32.c` | 4 | a PE program's fifth `CreateWindowExW` | `win32: no window slot left: a PE program may have 4 windows at once` |
+
+test_gui fills the window table and asserts the refusal is not silent: `wm_open` returns NULL and the
+last log line says which limit was hit.
+
 ## Order of work from here
 
 0. Cinder as the app language. **Done:** the compiled app format and the machine, `/Apps` and the

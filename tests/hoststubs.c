@@ -11,11 +11,18 @@ char __kernel_end[1] __attribute__((weak));
 
 /* The kernel's log line, on stderr: a unit test has no text console to write to, and a line
  * that a kernel file prints at startup is part of what the test is looking at. */
+/* The last line the kernel logged. A test reads it back to check that a refusal says which limit
+ * it hit: a refusal that prints nothing is a program that quietly does nothing. */
+char host_log_last[256];
+
 int kprintf(const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
 	int n = vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	va_start(ap, fmt);
+	vsnprintf(host_log_last, sizeof(host_log_last), fmt, ap);
 	va_end(ap);
 	return n;
 }

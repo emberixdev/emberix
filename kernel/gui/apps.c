@@ -48,8 +48,12 @@ struct app *apps_find_window(int win)
 
 struct app *apps_open(enum app_kind kind)
 {
-	if (count >= APP_MAX)
+	if (count >= APP_MAX) {
+		/* The same rule as the window table: a fixed array that says which limit it hit. */
+		kprintf("apps: no app slot left: the shell keeps %d at once; close one and try again\n",
+			APP_MAX);
 		return NULL;
+	}
 	struct app *a = &table[count++];
 	memset(a, 0, sizeof(*a));
 	a->kind = kind;
