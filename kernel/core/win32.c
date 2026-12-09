@@ -2771,13 +2771,35 @@ static uint64_t __attribute__((ms_abi)) host_end_paint(uint64_t hwnd, uint64_t p
 	return 1;
 }
 
+/* The client rect of one window, worked out from that window and nothing else. The paint globals
+ * are the last surface painted, which is not the same thing as the window a program is asking
+ * about, and a program that lays itself out against the wrong one puts its text where the user
+ * cannot see it. A handle this layer does not know answers zeros: a plausible number is worse than
+ * none, because the program goes on to trust it. */
+static bool client_rect_of(uint64_t hwnd, int32_t r[4])
+{
+	struct win32_window *w = win_by_hwnd(hwnd);
+	if (!w) {
+		r[0] = r[1] = r[2] = r[3] = 0;
+		return false;
+	}
+	int bottom = w->bh - (w->menu >= 0 ? WIN32_MENU_H : 0);
+	r[0] = 0;
+	r[1] = 0;
+	r[2] = w->bw;
+	r[3] = bottom < 0 ? 0 : bottom;
+	return true;
+}
+
 static uint64_t __attribute__((ms_abi)) host_get_client_rect(uint64_t hwnd, uint64_t rc)
 {
-	(void)hwnd;
 	uint8_t *p = img_at(rc);
 	if (!p)
 		return 0;
-	int32_t r[4] = { 0, 0, paint_w, paint_h };
+	int32_t r[4];
+	if (!client_rect_of(hwnd, r))
+		kprintf("[warn] win32: GetClientRect asked about a window this layer does not "
+			"know: %#llx\n", (unsigned long long)hwnd);
 	if (!img_put_n(rc, r, sizeof(r)))
 		return 0;
 	return 1;
